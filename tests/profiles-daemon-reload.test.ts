@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
+import * as p from '@clack/prompts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHoisted } from './test-helpers.js';
+
+const daemon = createHoisted(() => ({
+  restart: vi.fn<(cliPath: string) => Promise<boolean>>(),
+}));
+
+vi.mock('../src/daemon/index.js', () => ({
+  restartDaemonIfRunning: daemon.restart,
+}));
+
+import { runCatalogCommand } from '../src/cli/args.js';
+import { runProfilesCommand } from '../src/cli/profiles-command.js';
+import {
+  loadPreferences,
+  savePreferences,
+  setModelProfile,
+} from '../src/config/config.js';
+import type { ModelProfile } from '../src/types.js';
+
+const profile: ModelProfile = {
+  savedAt: '2026-08-23T00:00:00.000Z',
+  favoriteModels: [{ providerId: 'provider', modelId: 'model' }],
+  modelAliases: [{ name: 'fast', providerId: 'provider', modelId: 'model' }],
+  builtinModelOverrides: { sonnet: 'fast' },
+};
+
+let root: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'clodex-profile-reload-'));
+  process.env['CLODEX_HOME'] = join(root, 'home');
+  daemon.restart.mockReset();
+  setModelProfile('work', profile);
+  savePreferences({
+    favoriteModels: [],
+    modelAliases: [],
+    builtinModelOverrides: {},
+  });
+});
+
+afterEach(() => {
+  delete process.env['CLODEX_HOME'];
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('profile daemon reload', () => {
+  it('waits for a running daemon to reload after applying a profile', async () => {
+    daemon.restart.mockImplementation(async () => {
+      expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
+      return true;
+    });
+
+    expect(await runCatalogCommand(
+      () => runProfilesCommand(['use', 'work']),
+      '/tmp/clodex-cli.js',
+    )).toBe(0);
+    expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
+    expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
+  });
+
+  it('does not start a daemon when none is running', async () => {
+    daemon.restart.mockResolvedValue(false);
+
+    expect(await runCatalogCommand(
+      () => runProfilesCommand(['use', 'work']),
+      '/tmp/clodex-cli.js',
+    )).toBe(0);
+    expect(daemon.restart).toHaveBeenCalledOnce();
+  });
+
+  it('fails clearly when reload fails but keeps the profile applied', async () => {
+    daemon.restart.mockRejectedValue(new Error('replacement did not become ready'));
+    const error = vi.spyOn(p.log, 'error').mockImplementation(() => {});
+
+    try {
+      expect(await runCatalogCommand(
+        () => runProfilesCommand(['use', 'work']),
+        '/tmp/clodex-cli.js',
+      )).toBe(1);
+      expect(error).toHaveBeenCalledWith(
+        'Saved the catalog, but the Clodex daemon could not reload it: replacement did not become ready',
+      );
+      expect(loadPreferences()).toMatchObject({
+        activeModelProfile: 'work',
+        modelAliases: profile.modelAliases,
+        builtinModelOverrides: profile.builtinModelOverrides,
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+});

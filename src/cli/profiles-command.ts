@@ -213,7 +213,7 @@ export async function runProfilesCommand(args: string[]): Promise<number> {
     const result = await applyModelProfile(name);
     if (result.status === 'missing') return reportMissing();
     p.log.success(`Applied profile "${name}": ${aliasSummary(result.profile)}`);
-    p.log.info('New launches use this routing. Running sessions and standalone servers keep their startup snapshot.');
+    p.log.info('Running sessions and standalone servers keep their startup snapshot.');
     return 0;
   }
 

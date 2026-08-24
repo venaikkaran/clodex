@@ -29,4 +29,6 @@ always wins over the saved value.
 Clodex validates remaps against the route table a daemon or server loaded at
 startup. A stale target is skipped. Running processes keep their startup
 snapshot; restart a standalone server after changing profiles. Profile changes
-made through the command restart a running persistent daemon.
+made through the command restart a running persistent daemon and wait for its
+replacement. If that reload fails, the command reports failure but leaves the
+profile applied; restart the daemon before the next launch.

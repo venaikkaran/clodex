@@ -31,11 +31,12 @@ export async function runCatalogCommand(
     const restarted = await restartDaemonIfRunning(cliPath);
     if (restarted) p.log.info('Reloaded the persistent daemon catalog.');
   } catch (error) {
-    p.log.warn(
+    p.log.error(
       `Saved the catalog, but the Clodex daemon could not reload it: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
+    return 1;
   }
   return result;
 }
