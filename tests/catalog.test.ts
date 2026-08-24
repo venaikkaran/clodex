@@ -262,10 +262,11 @@ describe('localModelToRoute', () => {
         upstreamModelId: 'gpt-5.6-luna',
         npm: '@ai-sdk/openai',
         useResponsesLite: true,
+        compHash: 'family-56',
       }],
     };
     const route = localModelToRoute(provider, provider.models[0]!);
-    expect(route).toMatchObject({ useResponsesLite: true });
+    expect(route).toMatchObject({ useResponsesLite: true, compHash: 'family-56' });
   });
 
   it('passes through custom endpoint headers for catalog routes', () => {

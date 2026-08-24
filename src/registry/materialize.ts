@@ -142,6 +142,7 @@ export function cachedModelToLocal(
     reasoning: cached.reasoning ?? modelsDev?.reasoning,
     interleavedReasoningField: cached.interleavedReasoningField ?? modelsDev?.interleaved?.field,
     useResponsesLite: cached.useResponsesLite,
+    compHash: cached.compHash,
     modalities: cached.modalities,
     compatibility: cached.compatibility,
     anthropicAuthMode: resolveAnthropicAuthMode(provider),

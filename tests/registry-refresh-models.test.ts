@@ -195,7 +195,7 @@ describe('registry/refresh-models', () => {
       expect(mockRegistry.providers[0]?.modelsCache?.models[0]?.id).toBe('gpt-5.6-sol');
     });
 
-    it('captures the use_responses_lite flag from the live Codex endpoint', async () => {
+    it('captures compaction and Responses-Lite metadata from the live Codex endpoint', async () => {
       const mockRegistry: ProviderRegistry = {
         version: 1,
         providers: [{
@@ -215,7 +215,13 @@ describe('registry/refresh-models', () => {
         ok: true,
         json: async () => ({
           models: [
-            { slug: 'gpt-5.6-luna', title: 'GPT-5.6 Luna', context_window: 272_000, use_responses_lite: true },
+            {
+              slug: 'gpt-5.6-luna',
+              title: 'GPT-5.6 Luna',
+              context_window: 272_000,
+              use_responses_lite: true,
+              comp_hash: 'family-56',
+            },
             {
               slug: 'gpt-5.6-sol',
               title: 'GPT-5.6 Sol',
@@ -223,6 +229,7 @@ describe('registry/refresh-models', () => {
               max_context_window: 1_100_000,
               effective_context_window_percent: 90,
               max_output_tokens: 64_000,
+              compHash: 'family-56',
             },
             { slug: 'gpt-5.6-terra', title: 'GPT-5.6 Terra', context_window: 272_000 },
           ],
@@ -238,6 +245,7 @@ describe('registry/refresh-models', () => {
       const sol = models.find(m => m.id === 'gpt-5.6-sol');
       const terra = models.find(m => m.id === 'gpt-5.6-terra');
       expect(luna?.useResponsesLite).toBe(true);
+      expect(luna?.compHash).toBe('family-56');
       expect(luna?.contextWindow).toBe(272_000);
       expect(luna?.maxContextWindow).toBe(872_000);
       expect(sol).toMatchObject({
@@ -246,6 +254,7 @@ describe('registry/refresh-models', () => {
         effectiveContextPercent: 90,
         maxOutputTokens: 64_000,
         pricingBoundary: 272_000,
+        compHash: 'family-56',
       });
       expect(terra?.contextWindow).toBe(272_000);
       expect(terra?.maxContextWindow).toBe(872_000);

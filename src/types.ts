@@ -56,6 +56,8 @@ export interface LocalProviderModel {
   interleavedReasoningField?: string;
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
+  /** OpenAI OAuth metadata hash for native-compaction compatibility. */
+  compHash?: string;
   /** OpenCode Zen free-tier models only. */
   isFree?: boolean;
   freeStatus?: FreeStatus;

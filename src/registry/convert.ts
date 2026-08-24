@@ -24,6 +24,7 @@ function modelToCached(model: LocalProviderModel): CachedModel {
     reasoning: model.reasoning,
     interleavedReasoningField: model.interleavedReasoningField,
     useResponsesLite: model.useResponsesLite,
+    compHash: model.compHash,
     modalities: model.modalities,
     compatibility: model.compatibility,
   };

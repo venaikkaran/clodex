@@ -80,6 +80,8 @@ interface OpenAiModelEntry {
   max_output_tokens?: number;
   /** Backend flag: model needs the Responses-Lite shape. */
   useResponsesLite?: boolean;
+  /** Backend compatibility hash for native compacted state. */
+  compHash?: string;
 }
 
 interface OpenAiModelPayload {
@@ -112,10 +114,11 @@ function readContextFields(m: DiagnosticRecord): Pick<
   };
 }
 
-/** Read the Responses-Lite capability flag off a raw model entry. */
-function readCapabilityFlags(m: DiagnosticRecord): Pick<OpenAiModelEntry, 'useResponsesLite'> {
+/** Read trusted capability metadata off a raw OpenAI OAuth model entry. */
+function readCapabilityFlags(m: DiagnosticRecord): Pick<OpenAiModelEntry, 'useResponsesLite' | 'compHash'> {
   return {
     useResponsesLite: optionalBoolean(m['use_responses_lite']),
+    compHash: optionalString(m, 'comp_hash') ?? optionalString(m, 'compHash'),
   };
 }
 
@@ -167,6 +170,7 @@ function buildDynamicOAuthModel(entry: OpenAiModelEntry, seedById: Map<string, C
         ?? seed.effectiveContextPercent,
       maxOutputTokens: entry.max_output_tokens ?? seed.maxOutputTokens,
       useResponsesLite: entry.useResponsesLite ?? seed.useResponsesLite,
+      compHash: entry.compHash,
     };
   }
   const { id } = entry;
@@ -187,6 +191,7 @@ function buildDynamicOAuthModel(entry: OpenAiModelEntry, seedById: Map<string, C
     npm: '@ai-sdk/openai',
     reasoning: modelPrefersResponsesApi(id),
     useResponsesLite: entry.useResponsesLite,
+    compHash: entry.compHash,
   };
 }
 

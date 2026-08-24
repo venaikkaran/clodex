@@ -411,6 +411,8 @@ export interface ProxyRoute {
   interleavedReasoningField?: string;
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
+  /** OpenAI OAuth metadata hash for native-compaction compatibility. */
+  compHash?: string;
   compatibility?: ModelRuntimeCompatibility;
   /** Proven template authority for a non-default Anthropic auth envelope. */
   anthropicAuthMode?: AnthropicAuthMode;
