@@ -660,6 +660,66 @@ async function requireReachableProxyServer(
   throw new Error(`Proxy did not become reachable on 127.0.0.1:${boundPort}`);
 }
 
+async function forwardAnthropicTokenCount({
+  req,
+  res,
+  body,
+  route,
+  requestedModelId,
+  upstreamUrl,
+  apiKey,
+  authType,
+  effortPolicy,
+  reportEffortDiagnostic,
+  signal,
+  plog,
+}: {
+  req: Request;
+  res: HttpResponseWriter;
+  body: AnthropicRequest;
+  route: ProxyRoute;
+  requestedModelId: string | undefined;
+  upstreamUrl: string;
+  apiKey: string;
+  authType: 'api' | 'oauth' | 'none';
+  effortPolicy: UnsupportedEffortPolicy;
+  reportEffortDiagnostic: (diagnostic: string | undefined) => string | undefined;
+  signal: AbortSignal;
+  plog: ProxyLog;
+}): Promise<void> {
+  if (!apiKey && authType !== 'none') {
+    anthropicError(res, 401, 'Missing API key');
+    return;
+  }
+  const forwardBody = applyProxyRouteEffort(res, body, route, effortPolicy, reportEffortDiagnostic);
+  if (!forwardBody) return;
+  const targetUrl = `${upstreamUrl}/v1/messages/count_tokens`;
+  const capability = anthropicRouteCapability(req, requestedModelId, route);
+  const suppression = resolveNativeIdentitySuppression(upstreamUrl);
+  plog(() =>
+    `anthropic token-count: model=${route.realModelId}, auth=${authType}, `
+    + `native-identity=suppressed(${suppression.reason}), `
+    + `capability-beta=${resolveCapabilityBetaTokens({ ...capability, url: targetUrl, body: forwardBody }).join('|') || 'none'}`,
+  );
+  try {
+    await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, {
+      authType,
+      anthropicAuthMode: route.anthropicAuthMode,
+      log: message => plog(message),
+      extraHeaders: route.headers,
+      capability,
+      refreshToken: route.refreshToken,
+      onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) return;
+    const message = error instanceof UpstreamUnreachableError ? error.message : String(error);
+    plog(() => `anthropic token-count error: ${message}`);
+    anthropicError(res, 502, message);
+  }
+}
+
 export async function startProxyCatalog(
   routes: ProxyRoute[],
   defaultAliasId: string,
@@ -881,38 +941,12 @@ export async function startProxyCatalog(
       const usesSdkAdapter = isSdkMigratedNpm(route.npm);
 
       if (messagesEndpoint === 'count_tokens') {
-        if (!apiKey && routeAuthType !== 'none') {
-          anthropicError(res, 401, 'Missing API key');
-          return;
-        }
-
-        const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
-        if (!forwardBody) return;
-        const targetUrl = `${upstreamUrl}/v1/messages/count_tokens`;
-        const capability = anthropicRouteCapability(req, isString(originalModel) ? originalModel : undefined, route);
-        const suppression = resolveNativeIdentitySuppression(upstreamUrl);
-        plog(() =>
-          `anthropic token-count: model=${route.realModelId}, auth=${routeAuthType}, `
-          + `native-identity=suppressed(${suppression.reason}), `
-          + `capability-beta=${resolveCapabilityBetaTokens({ ...capability, url: targetUrl, body: forwardBody }).join('|') || 'none'}`,
-        );
-        try {
-          await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, {
-            authType: routeAuthType,
-            anthropicAuthMode: route.anthropicAuthMode,
-            log: message => plog(message),
-            extraHeaders: route.headers,
-            capability,
-            refreshToken: route.refreshToken,
-            onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
-            signal: clientAbort.signal,
-          });
-        } catch (err) {
-          if (clientAbort.signal.aborted) return;
-          const message = err instanceof UpstreamUnreachableError ? err.message : String(err);
-          plog(() => `anthropic token-count error: ${message}`);
-          anthropicError(res, 502, message);
-        }
+        await forwardAnthropicTokenCount({
+          req, res, body: anthropicBody, route, upstreamUrl, apiKey,
+          requestedModelId: isString(originalModel) ? originalModel : undefined,
+          authType: routeAuthType, effortPolicy, reportEffortDiagnostic,
+          signal: clientAbort.signal, plog,
+        });
         return;
       }
 

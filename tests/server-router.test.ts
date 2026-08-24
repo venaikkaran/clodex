@@ -553,8 +553,7 @@ it('logs inference routing metadata without request content', async () => {
         thinking: { type: 'adaptive', display: 'omitted' },
       },
     });
-    expect((upstream.requests[0]?.body as { thinking?: object }).thinking)
-      .not.toHaveProperty('budget_tokens');
+    expect(upstream.requests[0]?.body).not.toHaveProperty('thinking.budget_tokens');
   });
 
   it('forwards anonymous Anthropic-native messages without authentication headers', async () => {
