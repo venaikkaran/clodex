@@ -611,12 +611,13 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     }
   }, 20_000);
 
-  it('rewrites unsupported effort after decoding first-party request bytes', async () => {
+  it('rewrites unsupported effort in compressed first-party token counts', async () => {
     const certificates = ensureHttpProxyCertificates();
     let receivedBody = Buffer.alloc(0);
     let receivedEncoding: string | undefined;
     let receivedLength: string | undefined;
     let receivedTransferEncoding: string | undefined;
+    let receivedPath: string | undefined;
     const origin = https.createServer({
       key: certificates.serverKey,
       cert: certificates.serverCert,
@@ -628,6 +629,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       receivedEncoding = req.headers['content-encoding'];
       receivedLength = req.headers['content-length'];
       receivedTransferEncoding = req.headers['transfer-encoding'];
+      receivedPath = req.url;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{}');
     });
@@ -642,14 +644,14 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     try {
       const encodedBody = gzipSync(JSON.stringify({
         model: 'claude-sonnet-4-6',
-        output_config: { effort: 'max' },
+        output_config: { effort: 'xhigh', format: { type: 'json_schema' } },
         messages: [{ role: 'user', content: 'hello' }],
       }));
       const secure = await connectMitm(proxy.port, certificates.caCert);
       let response = '';
       secure.on('data', chunk => { response += chunk.toString(); });
       secure.write([
-        'POST /v1/messages HTTP/1.1',
+        'POST /v1/messages/count_tokens HTTP/1.1',
         'Host: api.anthropic.com',
         'Authorization: Bearer subscription-oauth-token',
         'Content-Type: application/json',
@@ -669,11 +671,52 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       expect(receivedEncoding).toBeUndefined();
       expect(receivedTransferEncoding).toBeUndefined();
       expect(receivedLength).toBe(String(receivedBody.length));
+      expect(receivedPath).toBe('/v1/messages/count_tokens');
       const forwarded = JSON.parse(receivedBody.toString());
       expect(forwarded).toMatchObject({
-        thinking: { type: 'adaptive', effort: 'high' },
+        thinking: { type: 'adaptive' },
+        output_config: {
+          effort: 'high',
+          format: { type: 'json_schema' },
+        },
       });
-      expect(forwarded.output_config).toBeUndefined();
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  });
+
+  it('rejects unsupported first-party token-count effort under exact policy', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let upstreamRequests = 0;
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (_req, res) => {
+      upstreamRequests += 1;
+      res.end('{}');
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      effortPolicy: 'exact',
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const response = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages/count_tokens',
+        JSON.stringify({
+          model: 'claude-sonnet-4-6',
+          output_config: { effort: 'xhigh' },
+          messages: [{ role: 'user', content: 'count this' }],
+        }),
+      );
+      expect(response).toContain('400 Bad Request');
+      expect(upstreamRequests).toBe(0);
     } finally {
       await proxy.close();
       await new Promise<void>(resolve => origin.close(() => resolve()));

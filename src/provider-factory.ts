@@ -384,6 +384,8 @@ export interface ReasoningCapabilities {
 }
 
 const ANTHROPIC_EFFORT_LEVELS = ['low', 'medium', 'high'] as const;
+const ANTHROPIC_ADAPTIVE_EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const;
+const ANTHROPIC_XHIGH_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const OPENAI_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const;
 const GPT_56_EFFORT_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const GEMINI_EFFORT_LEVELS = ['low', 'medium', 'high'] as const;
@@ -421,16 +423,29 @@ function includesString<const Values extends readonly string[]>(
   return values.some(candidate => candidate === value);
 }
 
-/** Claude adaptive-thinking models (opus/sonnet/haiku 4.6+, fable, mythos). */
+function isClaudeLegacyEffortModel(modelId: string): boolean {
+  return /^claude-opus-4-5(?:[-@]|$)/i.test(modelId);
+}
+
+function isClaudeAdaptiveEffortModel(modelId: string): boolean {
+  return /^claude-(?:sonnet-4-6|opus-4-(?:6|7|8)|opus-5|fable-5|sonnet-5)(?:[-@]|$)/i
+    .test(modelId);
+}
+
 function isClaudeReasoningModel(modelId: string): boolean {
-  const lower = modelId.toLowerCase();
-  if (!lower.startsWith('claude-')) return false;
-  if (lower.includes('fable') || lower.includes('mythos')) return true;
-  const m = lower.match(/claude-(?:opus|sonnet|haiku)-(\d+)-(\d+)/);
-  if (!m) return false;
-  const major = Number(m[1]);
-  const minor = Number(m[2]);
-  return major > 4 || (major === 4 && minor >= 6);
+  return isClaudeLegacyEffortModel(modelId) || isClaudeAdaptiveEffortModel(modelId);
+}
+
+function isClaudeXhighEffortModel(modelId: string): boolean {
+  return /^claude-(?:opus-4-(?:7|8)|opus-5|fable-5|sonnet-5)(?:[-@]|$)/i.test(modelId);
+}
+
+function claudeEffortLevels(modelId: string): readonly string[] {
+  return isClaudeLegacyEffortModel(modelId)
+    ? ANTHROPIC_EFFORT_LEVELS
+    : isClaudeXhighEffortModel(modelId)
+    ? ANTHROPIC_XHIGH_EFFORT_LEVELS
+    : ANTHROPIC_ADAPTIVE_EFFORT_LEVELS;
 }
 
 function isGeminiReasoningModel(modelId: string): boolean {
@@ -571,7 +586,7 @@ function deepSeekEffortProviderOptions(
   };
 }
 
-function mapCodexEffortToAnthropic(effort: string): string | undefined {
+function mapCodexEffortToAnthropic(effort: string, modelId: string): string | undefined {
   switch (effort) {
     case 'none':
     case 'minimal':
@@ -580,14 +595,13 @@ function mapCodexEffortToAnthropic(effort: string): string | undefined {
     case 'medium':
       return 'medium';
     case 'high':
+      return 'high';
     case 'xhigh':
+      return isClaudeXhighEffortModel(modelId) ? 'xhigh' : 'max';
     case 'max':
-      return effort === 'xhigh' ? 'high' : effort === 'max' ? 'max' : 'high';
+      return 'max';
     default:
-      if (includesString(ANTHROPIC_EFFORT_LEVELS, effort)) {
-        return effort;
-      }
-      return undefined;
+      return claudeEffortLevels(modelId).includes(effort) ? effort : undefined;
   }
 }
 
@@ -730,7 +744,7 @@ export function getReasoningCapabilities(
     const isClaude = isClaudeReasoningModel(modelId);
     if (isClaude || metadata?.reasoning) {
       return {
-        levels: [...ANTHROPIC_EFFORT_LEVELS],
+        levels: isClaude ? [...claudeEffortLevels(modelId)] : [...ANTHROPIC_EFFORT_LEVELS],
         defaultLevel: 'high',
         supportsSummaries: true,
         mode: 'controllable',
@@ -963,9 +977,14 @@ export function effortProviderOptions(
 
   if (npm === '@ai-sdk/anthropic' || npm === VERTEX_ANTHROPIC_NPM) {
     if (!modelId || !isClaudeReasoningModel(modelId)) return undefined;
-    const mapped = mapCodexEffortToAnthropic(effort);
+    const mapped = mapCodexEffortToAnthropic(effort, modelId);
     return mapped
-      ? { anthropic: { thinking: { type: 'adaptive', effort: mapped } } }
+      ? {
+          anthropic: {
+            ...(!isClaudeLegacyEffortModel(modelId) && { thinking: { type: 'adaptive' } }),
+            effort: mapped,
+          },
+        }
       : undefined;
   }
 

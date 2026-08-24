@@ -291,7 +291,15 @@ async function routeRequest(
     }
 
     if (req.method === 'POST' && pathname === '/anthropic/v1/messages/count_tokens') {
-      await handleAnthropicCountTokens(req, res, options, plog);
+      await handleAnthropicMessages(
+        req,
+        res,
+        options,
+        modelCache,
+        plog,
+        reportEffortDiagnostic,
+        'count_tokens',
+      );
       return;
     }
 
@@ -301,71 +309,6 @@ async function routeRequest(
   }
 }
 
-async function handleAnthropicCountTokens(
-  req: Request,
-  res: HttpResponseWriter,
-  options: ServerOptions,
-  plog: PLog,
-): Promise<void> {
-  const body = await readJson(req);
-  if (!body || !isAnthropicRequest(body)) {
-    sendJson(res, 400, { error: { message: 'Invalid JSON body' } });
-    return;
-  }
-
-  const model = lookupModel(res, options.catalog, body.model);
-  if (!model) {
-    plog(`model not found: ${body.model}`);
-    return;
-  }
-  if (model.modelFormat !== 'anthropic' && model.modelFormat !== 'openai') {
-    sendJson(res, 400, { error: { message: `Unsupported model format: ${model.modelFormat}` } });
-    return;
-  }
-
-  if (model.modelFormat !== 'anthropic' || model.compatibility?.supportsCountTokens === false) {
-    const inputTokens = estimateAnthropicInputTokens(body);
-    plog(() => `token-count: local estimate model=${body.model} input_tokens=${inputTokens}`);
-    res.setHeader('x-relay-token-count-source', 'local-estimate');
-    sendJson(res, 200, { input_tokens: inputTokens });
-    return;
-  }
-
-  if (model.baseUrl && !/^https?:\/\//i.test(model.baseUrl)) {
-    sendJson(res, 400, { error: { message: 'Invalid provider baseUrl: must be http:// or https://' } });
-    return;
-  }
-  if (!model.baseUrl) {
-    sendJson(res, 400, { error: { message: `Model ${model.id} has no Anthropic baseUrl configured` } });
-    return;
-  }
-
-  let apiKey: string;
-  try {
-    apiKey = await resolveModelApiKey(model, options.apiKey);
-  } catch (error) {
-    sendJson(res, 401, { error: { message: error instanceof Error ? error.message : String(error) } });
-    return;
-  }
-
-  const authType = model.authType ?? 'api';
-  const isOAuth = authType === 'oauth';
-  const refreshToken = isOAuth && model.providerId && model.authRef
-    ? (rejectedAccessToken: string) => resolveModelApiKey(model, options.apiKey, rejectedAccessToken)
-    : undefined;
-  const countTokensUrl = `${model.baseUrl}/v1/messages/count_tokens`;
-  const forwardBody = diagnosticRecord({ ...body, model: upstreamModelId(model) });
-  plog(() => `anthropic-count-tokens -> ${countTokensUrl} oauth=${isOAuth}`);
-  await relayAnthropicMessages(res, countTokensUrl, forwardBody, apiKey, false, {
-    inboundBeta: req.headers.get('anthropic-beta') ?? undefined,
-    authType,
-    log: message => plog(message),
-    extraHeaders: model.headers,
-    refreshToken,
-    onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
-  });
-}
-
 async function handleAnthropicMessages(
   req: Request,
   res: HttpResponseWriter,
@@ -373,6 +316,7 @@ async function handleAnthropicMessages(
   modelCache: LanguageModelCache,
   plog: PLog,
   reportEffortDiagnostic: ReportEffortDiagnostic,
+  endpoint: 'messages' | 'count_tokens' = 'messages',
 ): Promise<void> {
   const body = await readJson(req);
   if (!body || !isAnthropicRequest(body)) {
@@ -383,6 +327,14 @@ async function handleAnthropicMessages(
   const model = lookupModel(res, options.catalog, body.model);
   if (!model) {
     plog(`model not found: ${body.model}`);
+    return;
+  }
+  if (endpoint === 'count_tokens'
+    && (model.modelFormat !== 'anthropic' || model.compatibility?.supportsCountTokens === false)) {
+    const inputTokens = estimateAnthropicInputTokens(body);
+    plog(() => `token-count: local estimate model=${body.model} input_tokens=${inputTokens}`);
+    res.setHeader('x-relay-token-count-source', 'local-estimate');
+    sendJson(res, 200, { input_tokens: inputTokens });
     return;
   }
   const requestId = randomUUID();
@@ -401,7 +353,7 @@ async function handleAnthropicMessages(
     });
   }
 
-  plog(() => `anthropic-messages model=${body.model} format=${model.modelFormat} npm=${model.npm ?? 'none'} stream=${body.stream}`);
+  plog(() => `anthropic-${endpoint} model=${body.model} format=${model.modelFormat} npm=${model.npm ?? 'none'} stream=${body.stream}`);
 
   if (model.modelFormat === 'anthropic') {
     if (model.baseUrl && !/^https?:\/\//i.test(model.baseUrl)) {
@@ -412,7 +364,7 @@ async function handleAnthropicMessages(
       sendJson(res, 400, { error: { message: `Model ${model.id} has no Anthropic baseUrl configured` } });
       return;
     }
-    const messagesUrl = `${model.baseUrl}/v1/messages`;
+    const messagesUrl = `${model.baseUrl}/v1/messages${endpoint === 'count_tokens' ? '/count_tokens' : ''}`;
     let apiKey: string;
     try {
       apiKey = await resolveModelApiKey(model, options.apiKey);
@@ -423,7 +375,7 @@ async function handleAnthropicMessages(
       return;
     }
     const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
-    const clientWantsStream = Boolean(body.stream);
+    const clientWantsStream = endpoint === 'messages' && Boolean(body.stream);
     const modelId = upstreamModelId(model);
     const npm = model.npm ?? '@ai-sdk/anthropic';
     const reasoningMetadata = {
@@ -459,19 +411,21 @@ async function handleAnthropicMessages(
     const authType = model.authType ?? 'api';
     const isOAuth = authType === 'oauth';
 
-    auditInference(options, {
-      requestId,
-      modelId: body.model,
-      effort: anthropicEffortFromRequest(body) ?? model.defaultEffort,
-      claudeSessionId,
-      provider: inferenceProvider(model),
-      route: 'passthrough',
-      requestPreview: getLatestMessagePreview(body.messages, body.system),
-    });
+    if (endpoint === 'messages') {
+      auditInference(options, {
+        requestId,
+        modelId: body.model,
+        effort: anthropicEffortFromRequest(body) ?? model.defaultEffort,
+        claudeSessionId,
+        provider: inferenceProvider(model),
+        route: 'passthrough',
+        requestPreview: getLatestMessagePreview(body.messages, body.system),
+      });
+    }
 
     let effectiveBeta = inboundBeta;
     let claudeCodeSessionId: string | undefined;
-    if (isOAuth) {
+    if (isOAuth && endpoint === 'messages') {
       const seed = model.providerId ?? upstreamModelId(model);
       const identity = injectClaudeIdentity(forwardBody, model.providerData, seed);
       if (model.providerId === 'claude-code') injectClaudeCodeBillingSystemLine(forwardBody);
@@ -496,7 +450,7 @@ async function handleAnthropicMessages(
       extraHeaders: model.headers,
       refreshToken,
       onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
-      onUpstreamError: options.inferenceLogPath
+      onUpstreamError: endpoint === 'messages' && options.inferenceLogPath
         ? (statusCode, errorContent) => writeInferenceResponseErrorLog(options.inferenceLogPath!, {
             requestId,
             modelId: body.model,

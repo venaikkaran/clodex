@@ -32,6 +32,41 @@ describe('models alias command', () => {
     expect(loadPreferences()).toMatchObject({ effortPolicy: 'up', favoriteModels: favorites });
   });
 
+  it('keeps the interactive effort selector available without providers', async () => {
+    savePreferences({ favoriteModels: [], effortPolicy: 'provider-default' });
+    const select = vi.spyOn(p, 'select')
+      .mockResolvedValueOnce('__effort_policy__')
+      .mockResolvedValueOnce('up')
+      .mockResolvedValueOnce('__done__');
+
+    try {
+      expect(await runModelsCommand()).toBe(0);
+      expect(loadPreferences().effortPolicy).toBe('up');
+      expect(select.mock.calls[0]?.[0]).toMatchObject({
+        options: expect.arrayContaining([
+          expect.objectContaining({
+            value: '__effort_policy__',
+            label: 'Unsupported effort policy: Provider default',
+          }),
+        ]),
+      });
+      expect(select.mock.calls[1]?.[0]).toMatchObject({
+        message: 'Unsupported effort policy',
+        initialValue: 'provider-default',
+      });
+      expect(select.mock.calls[2]?.[0]).toMatchObject({
+        options: expect.arrayContaining([
+          expect.objectContaining({
+            value: '__effort_policy__',
+            label: 'Unsupported effort policy: Round up',
+          }),
+        ]),
+      });
+    } finally {
+      select.mockRestore();
+    }
+  });
+
   it('reports inactive catalog aliases with their exact saved spellings', () => {
     const warn = vi.spyOn(p.log, 'warn').mockImplementation(() => {});
 

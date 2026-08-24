@@ -411,7 +411,7 @@ export async function runClaudeCommand(
 
   if (dryRun) {
     const formatDesc = selectedModel.modelFormat === 'anthropic'
-      ? 'direct passthrough'
+      ? 'via local passthrough proxy'
       : 'via SDK adapter proxy';
     const endpoint = selectedModel.modelFormat === 'anthropic'
       ? (selectedModel.baseUrl ?? '(unknown)')
@@ -443,16 +443,14 @@ export async function runClaudeCommand(
   let proxyHandle: ProxyHandle | null = null;
   let childEnv: NodeJS.ProcessEnv;
 
-  const isOAuthAnthropic = selectedModel.modelFormat === 'anthropic' && activeProvider.authType === 'oauth';
-  const usesAnthropicProxy = selectedModel.modelFormat === 'anthropic' &&
-    (isOAuthAnthropic || anonymousProvider);
+  const usesAnthropicProxy = selectedModel.modelFormat === 'anthropic';
 
   // Static provider headers remain part of the proxied endpoint contract,
   // including OAuth routes. Anonymous dispatch filters credential-bearing
   // names at the final boundary while retaining non-credential metadata.
   if (usesAnthropicProxy) {
-    // The passthrough proxy owns upstream authentication for OAuth and strips it
-    // entirely for explicitly anonymous Anthropic endpoints.
+    // The passthrough proxy owns upstream authentication and strips it entirely
+    // for explicitly anonymous Anthropic endpoints.
     try {
       proxyHandle = await startProxy(
         selectedModel.baseUrl ?? 'https://api.anthropic.com',
@@ -480,15 +478,6 @@ export async function runClaudeCommand(
       selectedModel.id,
       proxyHandle.token,
       proxyHandle.port,
-      selectedModel.contextWindow,
-      false,
-    );
-  } else if (selectedModel.modelFormat === 'anthropic') {
-    childEnv = buildChildEnv(
-      selectedModel.baseUrl!,
-      selectedModel.id,
-      launchApiKey ?? '',
-      undefined,
       selectedModel.contextWindow,
       false,
     );
@@ -549,9 +538,6 @@ export async function runClaudeCommand(
     );
   }
 
-  if (selectedModel.modelFormat === 'anthropic' && !usesAnthropicProxy) {
-    childEnv['CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'] = '1';
-  }
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
 
   const debugLogPath = prepareClaudeTraceLog();
@@ -563,7 +549,7 @@ export async function runClaudeCommand(
     claudeCodeClientModelId(selectedModel.id, selectedModel.contextWindow),
     [...traceArgs, ...claudeArgs],
   );
-  await proxyHandle?.close();
+  await proxyHandle.close();
   if (trace) printTraceLog(debugLogPath);
   return exitCode;
 }

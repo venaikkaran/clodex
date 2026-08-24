@@ -1228,7 +1228,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
 
       let anthropicBody = rawBody;
       let rewrittenAnthropicBody = false;
-      if (messagesEndpoint === 'messages' && parsed && isString(parsed.model)) {
+      if (parsed && isString(parsed.model)) {
         const npm = '@ai-sdk/anthropic';
         const reasoningMetadata = {
           upstreamModelId: parsed.model,

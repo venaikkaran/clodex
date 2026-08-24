@@ -5,27 +5,27 @@ import {
 import { isObject, isString } from '../runtime/type-guards.js';
 import type { EffortResolution } from './effort-policy.js';
 
-interface AnthropicThinking {
-  type: 'adaptive';
+interface AnthropicWireEffort {
+  thinking?: { type: 'adaptive'; display?: 'omitted' | 'summarized' };
   effort: string;
 }
 
-function nativeThinking(
+function nativeEffort(
   npm: string,
   modelId: string,
   metadata: ReasoningMetadata | undefined,
   effort: string | undefined,
-): AnthropicThinking | undefined {
+): AnthropicWireEffort | undefined {
   if (!effort) return undefined;
   const options = effortProviderOptions(npm, effort, modelId, metadata);
   const anthropic = options?.anthropic;
   if (!isObject(anthropic)) return undefined;
-  if (!('thinking' in anthropic)) return undefined;
+  if (!('effort' in anthropic) || !isString(anthropic.effort)) return undefined;
+  if (!('thinking' in anthropic)) return { effort: anthropic.effort };
   const thinking = anthropic.thinking;
   if (!isObject(thinking) || Array.isArray(thinking)) return undefined;
   if (!('type' in thinking) || thinking.type !== 'adaptive') return undefined;
-  if (!('effort' in thinking) || !isString(thinking.effort)) return undefined;
-  return { type: 'adaptive', effort: thinking.effort };
+  return { thinking: { type: 'adaptive' }, effort: anthropic.effort };
 }
 
 /** Translate one resolved global effort into an Anthropic Messages request. */
@@ -42,19 +42,30 @@ export function applyAnthropicRequestEffort<
   if (!resolution) return body;
   const controlsThinking = resolution.outcome !== 'no-effort-control';
   const outputConfig = body.output_config;
-  if (!controlsThinking && outputConfig?.effort === undefined) return body;
+  const wire = controlsThinking
+    ? nativeEffort(npm, modelId, metadata, resolution.resolved)
+    : undefined;
+  if (!wire && outputConfig?.effort === undefined) return body;
 
   const transformed: Body & { thinking?: unknown } = { ...body };
-  if (outputConfig?.effort !== undefined) {
-    const rest = { ...outputConfig };
-    delete rest.effort;
-    if (Object.keys(rest).length > 0) transformed.output_config = rest;
-    else delete transformed.output_config;
+  // SAFETY: The rewrite preserves every caller-owned output_config field and only
+  // replaces the optional effort field declared by the generic constraint.
+  const rewrittenOutputConfig = { ...outputConfig } as OutputConfig;
+  delete rewrittenOutputConfig.effort;
+  if (wire) rewrittenOutputConfig.effort = wire.effort;
+  if (Object.keys(rewrittenOutputConfig).length > 0) {
+    transformed.output_config = rewrittenOutputConfig;
+  } else {
+    delete transformed.output_config;
   }
-  if (controlsThinking) {
-    delete transformed.thinking;
-    const thinking = nativeThinking(npm, modelId, metadata, resolution.resolved);
-    if (thinking) transformed.thinking = thinking;
+  if (wire?.thinking) {
+    const display = isObject(body.thinking)
+      && !Array.isArray(body.thinking)
+      && 'display' in body.thinking
+      && (body.thinking.display === 'omitted' || body.thinking.display === 'summarized')
+      ? body.thinking.display
+      : undefined;
+    transformed.thinking = { ...wire.thinking, ...(display && { display }) };
   }
   return transformed;
 }

@@ -389,39 +389,47 @@ describe('SDK anonymous route handling', () => {
     expect(res.body).not.toContain('Missing API key');
   });
 
-  it('translates resolved effort on an Anthropic passthrough route', async () => {
-    const route: ProxyRoute = {
-      aliasId: 'anthropic-native__claude-sonnet-4-6',
-      realModelId: 'claude-sonnet-4-6',
-      displayName: 'Claude Sonnet 4.6',
-      upstreamUrl: 'https://anthropic.example',
-      apiKey: 'provider-key',
-      modelFormat: 'anthropic',
-      providerId: 'anthropic',
-    };
+  it('enforces effort on a single-route API-key Anthropic proxy', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       id: 'msg_effort', type: 'message', role: 'assistant', content: [],
       usage: { input_tokens: 1, output_tokens: 1 },
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     stubTestGlobal('fetch', fetchMock);
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    const handle = await startProxyCatalog(
-      [route], route.aliasId, false, undefined, undefined, undefined,
-      undefined, undefined, 0, undefined, undefined, { effortPolicy: 'down' },
+    const handle = await startProxy(
+      'https://anthropic.example',
+      'claude-sonnet-4-6',
+      false,
+      undefined,
+      {
+        modelFormat: 'anthropic',
+        providerId: 'anthropic',
+        authType: 'api',
+        headers: { 'X-Plan': 'coding' },
+      },
+      'provider-key',
+      { effortPolicy: 'down' },
     );
     try {
       const response = await postToProxy(handle.port, handle.token, {
-        model: route.aliasId,
-        output_config: { effort: 'max' },
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'xhigh', format: { type: 'json_schema' } },
         messages: [{ role: 'user', content: 'hi' }],
       });
       expect(response.status).toBe(200);
       expect(response.headers['x-clodex-effort-resolution']).toContain('resolved=high');
       // SAFETY: The test fixture defines the asserted runtime shape.
       const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const headers = new Headers(init.headers);
+      expect(headers.get('authorization')).toBe('Bearer provider-key');
+      expect(headers.get('x-api-key')).toBe('provider-key');
+      expect(headers.get('x-plan')).toBe('coding');
       const forwarded = JSON.parse(String(init.body));
-      expect(forwarded.thinking).toEqual({ type: 'adaptive', effort: 'high' });
-      expect(forwarded.output_config).toBeUndefined();
+      expect(forwarded.thinking).toEqual({ type: 'adaptive' });
+      expect(forwarded.output_config).toEqual({
+        effort: 'high',
+        format: { type: 'json_schema' },
+      });
       expect(stderr).toHaveBeenCalledOnce();
     } finally {
       await handle.close();
@@ -980,7 +988,7 @@ describe('token counting', () => {
     }
   });
 
-  it('forwards native Anthropic token counts with the real upstream model id', async () => {
+  it('applies effort policy to native Anthropic token counts', async () => {
     const fetchMock = vi.fn(async () => new Response('{"input_tokens":17}', {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -995,24 +1003,54 @@ describe('token counting', () => {
       modelFormat: 'anthropic',
       providerId: 'anthropic',
     };
-    const handle = await startProxyCatalog([route], route.aliasId, false);
+    const handle = await startProxyCatalog(
+      [route], route.aliasId, false, undefined, undefined, undefined,
+      undefined, undefined, 0, undefined, undefined, { effortPolicy: 'down' },
+    );
 
     try {
       const res = await postToProxy(handle.port, handle.token, {
         model: route.aliasId,
+        output_config: { effort: 'xhigh', format: { type: 'json_schema' } },
+        thinking: { type: 'enabled', budget_tokens: 1024, display: 'omitted' },
         messages: [{ role: 'user', content: 'count upstream' }],
       }, undefined, '/v1/messages/count_tokens');
 
       expect(res.status).toBe(200);
+      expect(res.headers['x-clodex-effort-resolution']).toContain('resolved=high');
       expect(JSON.parse(res.body)).toEqual({ input_tokens: 17 });
       expect(fetchMock).toHaveBeenCalledWith(
         'https://api.anthropic.com/v1/messages/count_tokens',
         expect.objectContaining({
-          body: expect.stringContaining('"model":"claude-sonnet-4-6"'),
+          body: expect.any(String),
         }),
       );
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(String(init.body))).toEqual({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'high', format: { type: 'json_schema' } },
+        thinking: { type: 'adaptive', display: 'omitted' },
+        messages: [{ role: 'user', content: 'count upstream' }],
+      });
     } finally {
       await handle.close();
+    }
+
+    const exact = await startProxyCatalog(
+      [route], route.aliasId, false, undefined, undefined, undefined,
+      undefined, undefined, 0, undefined, undefined, { effortPolicy: 'exact' },
+    );
+    try {
+      const res = await postToProxy(exact.port, exact.token, {
+        model: route.aliasId,
+        output_config: { effort: 'xhigh' },
+        messages: [{ role: 'user', content: 'count upstream' }],
+      }, undefined, '/v1/messages/count_tokens');
+      expect(res.status).toBe(400);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await exact.close();
       restoreTestGlobals();
     }
   });

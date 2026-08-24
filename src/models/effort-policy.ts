@@ -41,11 +41,12 @@ export interface EffortResolution {
 }
 
 export class EffortResolutionError extends Error {
-  readonly statusCode = 400;
+  readonly statusCode: 400 | 500;
 
-  constructor(message: string) {
+  constructor(message: string, statusCode: 400 | 500 = 400) {
     super(message);
     this.name = 'EffortResolutionError';
+    this.statusCode = statusCode;
   }
 }
 
@@ -71,7 +72,14 @@ export function isUnsupportedEffortPolicy(value: string): value is UnsupportedEf
 }
 
 function canonicalLevels(capabilities: ReasoningCapabilities): CanonicalEffortLevel[] {
-  return CANONICAL_EFFORT_LEVELS.filter(level => capabilities.levels.includes(level));
+  if (capabilities.levels.some(level => !isCanonicalEffortLevel(level))) {
+    throw new EffortResolutionError(
+      'Model effort capabilities contain a non-canonical level.',
+      500,
+    );
+  }
+  const supported = new Set(capabilities.levels);
+  return CANONICAL_EFFORT_LEVELS.filter(level => supported.has(level));
 }
 
 function equivalentLevel(
@@ -102,6 +110,9 @@ export function resolveEffort(
     throw new EffortResolutionError(
       `Unknown effort level. Expected one of: ${CANONICAL_EFFORT_LEVELS.join(', ')}.`,
     );
+  }
+  if (!isUnsupportedEffortPolicy(policy)) {
+    throw new EffortResolutionError('Configured effort policy is invalid.', 500);
   }
   const requested = requestedEffort;
   const levels = canonicalLevels(capabilities);

@@ -397,6 +397,7 @@ choose. Adjusted requests include `x-clodex-effort-resolution`; Clodex prints at
 most 32 unique, privacy-safe adjustment warnings per running server. Native
 Anthropic routes use adaptive thinking plus `output_config.effort`. Policy
 changes reload a running daemon. Standalone servers keep their startup policy.
+Native message and token-count requests use the same policy.
 
 ### `clodex providers [subcommand]`
 

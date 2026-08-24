@@ -134,16 +134,45 @@ describe('maxToolsForNpm', () => {
 describe('getReasoningCapabilities', () => {
   it('returns anthropic levels for claude-sonnet-4-6', () => {
     const caps = getReasoningCapabilities('@ai-sdk/anthropic', 'claude-sonnet-4-6');
-    expect(caps.levels).toEqual(['low', 'medium', 'high']);
+    expect(caps.levels).toEqual(['low', 'medium', 'high', 'max']);
     expect(caps.defaultLevel).toBe('high');
     expect(caps.supportsSummaries).toBe(true);
   });
 
   it('returns anthropic levels for Vertex Claude models', () => {
     const caps = getReasoningCapabilities(VERTEX_ANTHROPIC_NPM, 'claude-sonnet-4-6');
-    expect(caps.levels).toEqual(['low', 'medium', 'high']);
+    expect(caps.levels).toEqual(['low', 'medium', 'high', 'max']);
     expect(caps.defaultLevel).toBe('high');
     expect(caps.wireFormat).toEqual({ kind: 'anthropic-thinking' });
+  });
+
+  it.each([
+    'claude-opus-4-7',
+    'claude-opus-4-8-20260501',
+    'claude-opus-5',
+    'claude-fable-5',
+    'claude-sonnet-5-20260101',
+  ])('advertises xhigh for documented Claude family %s', modelId => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels)
+      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
+  it.each([
+    'claude-sonnet-4-6',
+    'claude-opus-4-6-20260101',
+  ])('advertises max but not xhigh for Claude family %s', modelId => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels)
+      .toEqual(['low', 'medium', 'high', 'max']);
+  });
+
+  it('advertises effort without adaptive thinking for Claude Opus 4.5', () => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', 'claude-opus-4-5').levels)
+      .toEqual(['low', 'medium', 'high']);
+    expect(effortProviderOptions(
+      '@ai-sdk/anthropic',
+      'high',
+      'claude-opus-4-5',
+    )).toEqual({ anthropic: { effort: 'high' } });
   });
 
   it('returns empty levels for non-reasoning anthropic model', () => {
@@ -151,6 +180,14 @@ describe('getReasoningCapabilities', () => {
     expect(caps.levels).toEqual([]);
     expect(caps.defaultLevel).toBe('');
     expect(caps.supportsSummaries).toBe(false);
+  });
+
+  it.each([
+    'claude-haiku-4-6',
+    'claude-mythos-5',
+    'claude-opus-6',
+  ])('does not invent effort support for undocumented Claude family %s', modelId => {
+    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels).toEqual([]);
   });
 
   it('returns high/off only for mistral-large', () => {
@@ -330,7 +367,31 @@ describe('effortProviderOptions + deepMergeProviderOptions', () => {
 
   it('maps Vertex Claude effort to Anthropic thinking options', () => {
     expect(effortProviderOptions(VERTEX_ANTHROPIC_NPM, 'medium', 'claude-sonnet-4-6')).toEqual({
-      anthropic: { thinking: { type: 'adaptive', effort: 'medium' } },
+      anthropic: { thinking: { type: 'adaptive' }, effort: 'medium' },
+    });
+  });
+
+  it('keeps Claude max and documented xhigh distinct on the wire', () => {
+    expect(effortProviderOptions(
+      '@ai-sdk/anthropic',
+      'max',
+      'claude-sonnet-4-6',
+    )).toEqual({
+      anthropic: { thinking: { type: 'adaptive' }, effort: 'max' },
+    });
+    expect(effortProviderOptions(
+      '@ai-sdk/anthropic',
+      'xhigh',
+      'claude-opus-4-7',
+    )).toEqual({
+      anthropic: { thinking: { type: 'adaptive' }, effort: 'xhigh' },
+    });
+    expect(effortProviderOptions(
+      '@ai-sdk/anthropic',
+      'xhigh',
+      'claude-sonnet-4-6',
+    )).toEqual({
+      anthropic: { thinking: { type: 'adaptive' }, effort: 'max' },
     });
   });
 });

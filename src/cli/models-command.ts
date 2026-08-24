@@ -395,6 +395,7 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
 
   if (favoriteProviders.length === 0) {
     p.log.warn('No providers found. You can still configure routing and effort policy.');
+    p.log.info(`${pc.dim('Add a provider with ')}${pc.cyan('clodex providers')}${pc.dim('.')}`);
   }
 
   // Build a flat name lookup: "providerId:modelId" → display label
@@ -470,6 +471,10 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       }
       if (atCap) {
         p.log.warn(`Limit of ${maxFavorites} favorites reached — remove one first.`);
+        continue;
+      }
+      if (favoriteProviders.length === 0) {
+        p.log.warn('No providers found — add one with `clodex providers` first.');
         continue;
       }
 

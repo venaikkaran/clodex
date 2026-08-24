@@ -446,16 +446,41 @@ it('logs inference routing metadata without request content', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: 'claude-sonnet-4-6',
-        output_config: { effort: 'max' },
+        output_config: { effort: 'xhigh', format: { type: 'json_schema' } },
         messages: [{ role: 'user', content: 'hi' }],
       }),
     });
     expect(roundedResponse.status).toBe(200);
     expect(roundedResponse.headers.get('x-clodex-effort-resolution')).toContain('resolved=high');
     expect(upstream.requests[0]?.body).toMatchObject({
-      thinking: { type: 'adaptive', effort: 'high' },
+      thinking: { type: 'adaptive' },
+      output_config: {
+        effort: 'high',
+        format: { type: 'json_schema' },
+      },
     });
-    expect(upstream.requests[0]?.body.output_config).toBeUndefined();
+
+    const roundedCount = await fetch(`${rounded.url}/anthropic/v1/messages/count_tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'xhigh', format: { type: 'json_schema' } },
+        thinking: { type: 'adaptive', display: 'summarized' },
+        messages: [{ role: 'user', content: 'count this' }],
+      }),
+    });
+    expect(roundedCount.status).toBe(200);
+    expect(roundedCount.headers.get('x-clodex-effort-resolution')).toContain('resolved=high');
+    expect(upstream.requests[1]).toMatchObject({
+      url: '/v1/messages/count_tokens',
+      body: {
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'high', format: { type: 'json_schema' } },
+        thinking: { type: 'adaptive', display: 'summarized' },
+        messages: [{ role: 'user', content: 'count this' }],
+      },
+    });
 
     const exact = await startTestServer({ catalog, effortPolicy: 'exact' });
     const exactResponse = await fetch(`${exact.url}/anthropic/v1/messages`, {
@@ -463,12 +488,22 @@ it('logs inference routing metadata without request content', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: 'claude-sonnet-4-6',
-        output_config: { effort: 'max' },
+        output_config: { effort: 'xhigh' },
         messages: [{ role: 'user', content: 'hi' }],
       }),
     });
     expect(exactResponse.status).toBe(400);
-    expect(upstream.requests).toHaveLength(1);
+    const exactCount = await fetch(`${exact.url}/anthropic/v1/messages/count_tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'xhigh' },
+        messages: [{ role: 'user', content: 'count this' }],
+      }),
+    });
+    expect(exactCount.status).toBe(400);
+    expect(upstream.requests).toHaveLength(2);
   });
 
   it('forwards anonymous Anthropic-native messages without authentication headers', async () => {

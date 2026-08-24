@@ -849,7 +849,8 @@ export async function startProxyCatalog(
         }
 
         const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
-        const forwardBody = { ...anthropicBody, model: route.realModelId };
+        const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
+        if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages/count_tokens`;
         try {
           await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, {

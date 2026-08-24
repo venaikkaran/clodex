@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'bun:test';
+import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import type { LanguageModelUsage } from 'ai';
 import {
@@ -675,6 +676,45 @@ describe('translateRequest', () => {
       includeThoughts: true,
       thinkingBudget: 8192,
     });
+  });
+
+  it('serializes Anthropic effort in output_config with adaptive thinking', async () => {
+    let requestBody: JsonObject | undefined;
+    const provider = createAnthropic({
+      apiKey: 'synthetic-test-key',
+      fetch: async (_input, init) => {
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        requestBody = JSON.parse(String(init?.body)) as JsonObject;
+        return new Response(JSON.stringify({
+          type: 'message',
+          id: 'msg_effort_test',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const params = translateRequest({
+      model: 'claude-sonnet-4-6',
+      output_config: { effort: 'max' },
+      messages: [{ role: 'user', content: 'hi' }],
+    }, '@ai-sdk/anthropic');
+
+    expect(params.providerOptions?.anthropic).toEqual({
+      thinking: { type: 'adaptive' },
+      effort: 'max',
+    });
+    await generateAnthropicResponse(
+      provider('claude-sonnet-4-6'),
+      params,
+      'claude-sonnet-4-6',
+    );
+
+    expect(requestBody?.thinking).toEqual({ type: 'adaptive' });
+    expect(requestBody?.output_config).toEqual({ effort: 'max' });
+    expect(requestBody?.thinking).not.toHaveProperty('effort');
   });
 
   it('maps GPT-5.5 output_config.effort without dropping OpenAI store/include', () => {

@@ -13,6 +13,7 @@ import {
 } from '../src/models/effort-policy.js';
 import { applyAnthropicRequestEffort } from '../src/models/anthropic-effort.js';
 import type { ReasoningCapabilities } from '../src/provider-factory.js';
+import type { UnsupportedEffortPolicy } from '../src/models/effort-policy.js';
 
 function capabilities(levels: string[], defaultLevel = ''): ReasoningCapabilities {
   return {
@@ -48,6 +49,34 @@ describe('effort policy', () => {
     }
   });
 
+  it('rejects malformed runtime policy and capability levels', () => {
+    // SAFETY: Exercise runtime validation that callers can bypass after TypeScript erasure.
+    const invalidPolicy = 'nearest' as UnsupportedEffortPolicy;
+    try {
+      resolveEffort('high', sparse, invalidPolicy);
+      throw new Error('Expected invalid policy to be rejected');
+    } catch (error) {
+      if (!(error instanceof EffortResolutionError)) throw error;
+      expect(error.statusCode).toBe(500);
+      expect(error.message).toBe('Configured effort policy is invalid.');
+      expect(error.message).not.toContain('nearest');
+    }
+
+    const levels = ['low', 'turbo'];
+    try {
+      resolveEffort('low', capabilities(levels), 'provider-default');
+      throw new Error('Expected malformed capabilities to be rejected');
+    } catch (error) {
+      if (!(error instanceof EffortResolutionError)) throw error;
+      expect(error.statusCode).toBe(500);
+      expect(error.message).toBe(
+        'Model effort capabilities contain a non-canonical level.',
+      );
+      expect(error.message).not.toContain('turbo');
+    }
+    expect(levels).toEqual(['low', 'turbo']);
+  });
+
   it('omits, rounds, saturates, or rejects an unsupported level', () => {
     expect(resolveEffort('low', sparse, 'provider-default')).toEqual({
       requested: 'low',
@@ -78,7 +107,11 @@ describe('effort policy', () => {
   });
 
   it('omits effort for a target with no control under every policy', () => {
-    const body = { model: 'plain', output_config: { effort: 'high', format: 'json' } };
+    const body = {
+      model: 'plain',
+      output_config: { effort: 'high', format: 'json' },
+      thinking: { type: 'enabled', budget_tokens: 2048 },
+    };
     for (const policy of UNSUPPORTED_EFFORT_POLICIES) {
       const resolution = resolveEffort('high', capabilities([]), policy);
       expect(resolution).toEqual({
@@ -90,7 +123,9 @@ describe('effort policy', () => {
         '@ai-sdk/anthropic',
         'plain',
       )).toEqual({
-        model: 'plain', output_config: { format: 'json' },
+        model: 'plain',
+        output_config: { format: 'json' },
+        thinking: { type: 'enabled', budget_tokens: 2048 },
       });
     }
   });
@@ -103,7 +138,11 @@ describe('effort policy', () => {
   });
 
   it('translates resolved effort to Anthropic thinking and keeps other output config', () => {
-    const body = { model: 'claude', output_config: { effort: 'max', format: 'json' } };
+    const body = {
+      model: 'claude',
+      output_config: { effort: 'max', format: 'json' },
+      thinking: { type: 'enabled', budget_tokens: 1024, display: 'omitted' as const },
+    };
     const resolution = resolveEffort('max', capabilities(['low', 'medium', 'high']), 'down');
     expect(applyAnthropicRequestEffort(
       body,
@@ -112,10 +151,46 @@ describe('effort policy', () => {
       'claude-sonnet-4-6',
     )).toEqual({
       model: 'claude',
-      output_config: { format: 'json' },
-      thinking: { type: 'adaptive', effort: 'high' },
+      output_config: { format: 'json', effort: 'high' },
+      thinking: { type: 'adaptive', display: 'omitted' },
     });
     expect(body.output_config.effort).toBe('max');
+  });
+
+  it('removes only effort when provider-default handles off', () => {
+    const resolution = resolveEffort(
+      'off',
+      capabilities(['low', 'medium', 'high']),
+      'provider-default',
+    );
+    expect(applyAnthropicRequestEffort(
+      {
+        model: 'claude',
+        output_config: { effort: 'off', format: 'json' },
+        thinking: { type: 'enabled', budget_tokens: 1024 },
+      },
+      resolution,
+      '@ai-sdk/anthropic',
+      'claude-sonnet-4-6',
+    )).toEqual({
+      model: 'claude',
+      output_config: { format: 'json' },
+      thinking: { type: 'enabled', budget_tokens: 1024 },
+    });
+  });
+
+  it('sends Opus 4.5 effort without changing manual thinking', () => {
+    const body = {
+      model: 'claude-opus-4-5',
+      output_config: { effort: 'high', format: 'json' },
+      thinking: { type: 'enabled', budget_tokens: 2048 },
+    };
+    expect(applyAnthropicRequestEffort(
+      body,
+      resolveEffort('high', capabilities(['low', 'medium', 'high'])),
+      '@ai-sdk/anthropic',
+      'claude-opus-4-5',
+    )).toEqual(body);
   });
 
   it('keeps diagnostics short and limited to closed policy values', () => {
