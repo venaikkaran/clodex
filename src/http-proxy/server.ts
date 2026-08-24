@@ -264,6 +264,7 @@ function adapterNodeHeaders(
   contentLength: number,
   requestId: string | undefined,
   launchTicket: string | undefined,
+  routeHandoffToken: string | undefined,
 ): http.OutgoingHttpHeaders {
   const headers: http.OutgoingHttpHeaders = {
     'Content-Type': 'application/json',
@@ -278,6 +279,7 @@ function adapterNodeHeaders(
   if (clientBeta.length > 0) headers[ANTHROPIC_BETA_HEADER] = clientBeta.join(',');
   if (requestId) headers['x-relay-request-id'] = requestId;
   if (launchTicket) headers['x-clodex-launch-ticket'] = launchTicket;
+  if (routeHandoffToken) headers['x-clodex-route-handoff'] = routeHandoffToken;
   return headers;
 }
 
@@ -286,6 +288,7 @@ function adapterFetchHeaders(
   adapterToken: string,
   requestId: string | undefined,
   launchTicket: string | undefined,
+  routeHandoffToken: string | undefined,
 ): Headers {
   const headers = new Headers({
     'Content-Type': 'application/json',
@@ -299,6 +302,7 @@ function adapterFetchHeaders(
   if (clientBeta.length > 0) headers.set(ANTHROPIC_BETA_HEADER, clientBeta.join(','));
   if (requestId) headers.set('x-relay-request-id', requestId);
   if (launchTicket) headers.set('x-clodex-launch-ticket', launchTicket);
+  if (routeHandoffToken) headers.set('x-clodex-route-handoff', routeHandoffToken);
   return headers;
 }
 
@@ -648,6 +652,7 @@ function forwardToAdapter(
   isLocalShutdown: () => boolean = () => false,
   launchTicket?: string,
   shutdownSignal?: AbortSignal,
+  routeHandoffToken?: string,
 ): Promise<void> {
   if (adapterRequest === http.request) {
     return forwardToAdapterWithFetch(
@@ -659,6 +664,7 @@ function forwardToAdapter(
       isLocalShutdown,
       launchTicket,
       shutdownSignal,
+      routeHandoffToken,
     );
   }
   return new Promise(resolve => {
@@ -788,6 +794,7 @@ function forwardToAdapter(
         rawBody.length,
         lifecycle?.requestId,
         launchTicket,
+        routeHandoffToken,
       ),
     }, upstreamRes => {
       adapterResponse = upstreamRes;
@@ -887,6 +894,7 @@ async function forwardToAdapterWithFetch(
   isLocalShutdown: () => boolean,
   launchTicket?: string,
   shutdownSignal?: AbortSignal,
+  routeHandoffToken?: string,
 ): Promise<void> {
   const startedAt = Date.now();
   let lastActivityAt = startedAt;
@@ -975,7 +983,13 @@ async function forwardToAdapterWithFetch(
   try {
     const response = await fetch(`http://127.0.0.1:${adapter.port}${req.url ?? '/'}`, {
       method: 'POST',
-      headers: adapterFetchHeaders(req, adapter.token, lifecycle?.requestId, launchTicket),
+      headers: adapterFetchHeaders(
+        req,
+        adapter.token,
+        lifecycle?.requestId,
+        launchTicket,
+        routeHandoffToken,
+      ),
       body: new Uint8Array(rawBody),
       signal: abort.signal,
     });
@@ -1292,27 +1306,33 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         // Claude Code resolves context windows from the response model field, so
         // substituting the canonical route id here breaks its window lookup for
         // patched/alias model ids (wrong auto-compact threshold → agent death).
-        await forwardToAdapter(
-          req,
-          res,
-          adapterBody,
-          adapter,
-          options.adapterRequest,
-          adapterAgent,
-          messagesEndpoint === 'messages' && options.inferenceLogPath
-            ? {
-                logPath: options.inferenceLogPath,
-                requestId,
-                claudeSessionId,
-                modelId: isString(parsed?.model) ? parsed.model : 'unknown',
-                provider: route.providerId ?? route.aliasId.split(':')[1] ?? 'unknown',
-                progressIntervalMs: options.responseProgressIntervalMs ?? INFERENCE_PROGRESS_INTERVAL_MS,
-              }
-            : undefined,
-          () => shuttingDown,
-          launchTicket,
-          shutdownController.signal,
-        );
+        const routeHandoff = adapter.createRouteHandoff?.(route);
+        try {
+          await forwardToAdapter(
+            req,
+            res,
+            adapterBody,
+            adapter,
+            options.adapterRequest,
+            adapterAgent,
+            messagesEndpoint === 'messages' && options.inferenceLogPath
+              ? {
+                  logPath: options.inferenceLogPath,
+                  requestId,
+                  claudeSessionId,
+                  modelId: isString(parsed?.model) ? parsed.model : 'unknown',
+                  provider: route.providerId ?? route.aliasId.split(':')[1] ?? 'unknown',
+                  progressIntervalMs: options.responseProgressIntervalMs ?? INFERENCE_PROGRESS_INTERVAL_MS,
+                }
+              : undefined,
+            () => shuttingDown,
+            launchTicket,
+            shutdownController.signal,
+            routeHandoff?.token,
+          );
+        } finally {
+          routeHandoff?.release();
+        }
         return;
       }
 

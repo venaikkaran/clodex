@@ -367,6 +367,11 @@ function anthropicError(res: HttpResponseWriter, status: number, message: string
 export interface ProxyHandle {
   port: number;
   token: string;
+  /** Pin one already-resolved outer-proxy request to this exact route. */
+  createRouteHandoff?: (route: ProxyRoute) => {
+    token: string;
+    release: () => void;
+  };
   /** Atomically replace the live model catalog without interrupting in-flight requests. */
   replaceCatalog: (
     routes: ProxyRoute[],
@@ -619,6 +624,32 @@ function createProxyCatalogState(
   };
 }
 
+function createRouteHandoffs() {
+  const routes = new Map<string, ProxyRoute>();
+  return {
+    resolve: (token: string) => routes.get(token),
+    create: (route: ProxyRoute) => {
+      const token = randomUUID();
+      routes.set(token, route);
+      return { token, release: () => { routes.delete(token); } };
+    },
+  };
+}
+
+function resolveProxyRequestRoute(
+  catalog: ProxyCatalogState,
+  requestedModel: string,
+  headers: Headers,
+  handoffs: ReturnType<typeof createRouteHandoffs>,
+): ProxyRoute | undefined {
+  const handoffToken = headers.get('x-clodex-route-handoff') ?? undefined;
+  if (handoffToken !== undefined) {
+    const handedOff = handoffs.resolve(handoffToken);
+    if (handedOff) return handedOff;
+  }
+  return lookupRoute(catalog.byAlias, requestedModel);
+}
+
 /** Multi-model proxy: routes each request by body.model to the correct upstream. */
 async function runSdkRequestWithRecovery(
   run: () => Promise<void>,
@@ -758,6 +789,7 @@ export async function startProxyCatalog(
   const proxyToken = getOrCreateProxyToken();
   silenceSdkWarnings();
   let catalog = createProxyCatalogState(routes, defaultAliasId, modelAliases);
+  const routeHandoffs = createRouteHandoffs();
   const plog = makeProxyLog(debug, debugLogPath);
   const reportEffortDiagnostic = createEffortDiagnosticReporter(diagnostic => plog(() => `effort-resolution ${diagnostic}`));
 
@@ -857,9 +889,7 @@ export async function startProxyCatalog(
       const relayRequestId = forwardedRequestId ?? randomUUID();
 
       // Per-request route resolution: look up the alias, fall back to default
-      const resolvedRoute = isString(originalModel)
-        ? lookupRoute(requestCatalog.byAlias, originalModel)
-        : undefined;
+      const resolvedRoute = resolveProxyRequestRoute(requestCatalog, originalModel, req.headers, routeHandoffs);
       const configuredModelUnavailable = isString(originalModel)
         && (
           normalizeRouteLookupId(originalModel).startsWith('clodex:')
@@ -1358,6 +1388,7 @@ export async function startProxyCatalog(
   return {
     port: boundPort,
     token: proxyToken,
+    createRouteHandoff: routeHandoffs.create,
     replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases) => {
       catalog = createProxyCatalogState(
         nextRoutes,

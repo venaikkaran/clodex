@@ -513,6 +513,87 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     }
   });
 
+  it('keeps an in-flight request on its resolved route across replacement', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const oldRoute = {
+      aliasId: 'clodex:test:old',
+      realModelId: 'old-model',
+      displayName: 'Old',
+      upstreamUrl: '',
+      apiKey: 'unused',
+      modelFormat: 'openai' as const,
+      npm: '@ai-sdk/openai-compatible',
+      providerId: 'test',
+    };
+    const newRoute = {
+      ...oldRoute,
+      aliasId: 'clodex:test:new',
+      realModelId: 'new-model',
+      displayName: 'New',
+    };
+    let pauseOld!: () => void;
+    const oldPaused = new Promise<void>(resolve => { pauseOld = resolve; });
+    let resumeOld!: () => void;
+    const oldResume = new Promise<void>(resolve => { resumeOld = resolve; });
+    const resolvedModels: string[] = [];
+    const proxy = await startHttpProxy({
+      routes: [oldRoute],
+      modelAliases: [{ name: 'old', routeId: oldRoute.aliasId }],
+      optimizeTranslatedRequest: async context => {
+        if (context.route === oldRoute) {
+          pauseOld();
+          await oldResume;
+        }
+        return context.body;
+      },
+      resolveRouteForRequest: async route => {
+        resolvedModels.push(route.realModelId);
+        throw new Error(`resolved ${route.realModelId}`);
+      },
+    });
+
+    try {
+      const oldRequest = requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'old', messages: [] }),
+      );
+      await oldPaused;
+
+      proxy.replaceCatalog([newRoute], newRoute.aliasId, [
+        { name: 'new', routeId: newRoute.aliasId },
+        { name: 'old', unavailableReason: 'route replaced' },
+      ]);
+      resumeOld();
+
+      expect(await oldRequest).toContain('resolved old-model');
+      expect(resolvedModels).toEqual(['old-model']);
+
+      const removed = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'old', messages: [] }),
+      );
+      expect(removed).toContain('400 Bad Request');
+      expect(removed).toContain('route replaced');
+      expect(resolvedModels).toEqual(['old-model']);
+
+      const current = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'new', messages: [] }),
+      );
+      expect(current).toContain('resolved new-model');
+      expect(resolvedModels).toEqual(['old-model', 'new-model']);
+    } finally {
+      resumeOld();
+      await proxy.close();
+    }
+  });
+
   it('releases both sides of a passthrough CONNECT tunnel when upstream closes', async () => {
     const upstream = net.createServer(socket => socket.end());
     const upstreamPort = await listen(upstream);
