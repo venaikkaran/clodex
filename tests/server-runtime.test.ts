@@ -65,8 +65,8 @@ describe('server runtime state file', () => {
 
   it('round-trips proxy and endpoint records through register and read', () => {
     const alwaysAlive = { isAlive: () => true };
-    const proxy = proxyState({ pid: 999998 });
-    const endpoint = endpointState({ pid: 999999 });
+    const proxy = proxyState({ pid: 999998, nativeContextOwner: true });
+    const endpoint = endpointState({ pid: 999999, nativeContextOwner: false });
     registerServerRuntimeState(proxy, env, alwaysAlive);
     registerServerRuntimeState(endpoint, env, alwaysAlive);
 
@@ -161,6 +161,10 @@ describe('parseServerRuntimeStates', () => {
     expect(parseServerRuntimeStates(JSON.stringify({ ...proxyState(), port: 0 }))).toEqual([]);
     expect(parseServerRuntimeStates(JSON.stringify({ ...proxyState(), port: 70000 }))).toEqual([]);
     expect(parseServerRuntimeStates(JSON.stringify({ ...proxyState(), pid: -1 }))).toEqual([]);
+    expect(parseServerRuntimeStates(JSON.stringify({
+      ...proxyState(),
+      nativeContextOwner: 'yes',
+    }))).toEqual([]);
   });
 
   it('rejects a proxy-mode record without a usable caPath', () => {

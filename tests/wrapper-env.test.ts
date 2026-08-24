@@ -134,6 +134,44 @@ describe('computeWrapperEnv', () => {
     expect(env['CLODEX_INJECTED_BUILTINS']).toBeUndefined();
   });
 
+  it('sets or clears native context ownership from server discovery', () => {
+    const owned = computeWrapperEnv(baseEnv, {
+      mode: 'endpoint',
+      port: 4242,
+      pid: process.pid,
+      nativeContextOwner: true,
+      startedAt: '2026-07-20T00:00:00.000Z',
+    });
+    const unowned = computeWrapperEnv({
+      ...baseEnv,
+      CLODEX_NATIVE_CONTEXT_OWNER: '1',
+    }, {
+      mode: 'proxy',
+      port: 17645,
+      pid: process.pid,
+      caPath: '/home/u/.clodex/http-proxy/clodex-ca.pem',
+      nativeContextOwner: false,
+      startedAt: '2026-07-20T00:00:00.000Z',
+    });
+
+    expect(owned['CLODEX_NATIVE_CONTEXT_OWNER']).toBe('1');
+    expect(unowned['CLODEX_NATIVE_CONTEXT_OWNER']).toBeUndefined();
+  });
+
+  it('treats a legacy runtime record without ownership as unowned', () => {
+    const env = computeWrapperEnv({
+      ...baseEnv,
+      CLODEX_NATIVE_CONTEXT_OWNER: '1',
+    }, {
+      mode: 'endpoint',
+      port: 4242,
+      pid: process.pid,
+      startedAt: '2026-07-20T00:00:00.000Z',
+    });
+
+    expect(env['CLODEX_NATIVE_CONTEXT_OWNER']).toBeUndefined();
+  });
+
   it('preserves a larger Claude stream idle timeout', () => {
     const state: ServerRuntimeState = {
       mode: 'endpoint',

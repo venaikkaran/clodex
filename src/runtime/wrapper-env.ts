@@ -121,6 +121,9 @@ export function computeWrapperEnv(
 
   clearInheritedBuiltinOverrides(env, baseEnv);
 
+  delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
+  if (state.nativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+
   if (state.mode === 'proxy') {
     // Selective MITM: claude keeps its own Anthropic credentials; the proxy
     // routes clodex:/alias models to OpenAI and passes everything else through.

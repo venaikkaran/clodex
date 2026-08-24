@@ -142,6 +142,7 @@ async function main(): Promise<void> {
         port: daemon.port,
         builtinModelOverrides: daemon.builtinModelOverrides,
         startedAt: daemon.startedAt,
+        nativeContextOwner: process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1',
       }
     : undefined;
   const mustUseDaemon = Boolean(
@@ -186,7 +187,9 @@ async function main(): Promise<void> {
         method: 'POST',
         body: {
           ...(requestedAccount && { accountId: requestedAccount }),
-          nativeCompaction: process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1',
+          nativeCompaction: launchTicket
+            ? process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1'
+            : process.env['CLODEX_OPENAI_COMPACTION']?.trim() !== '0',
         },
         socketPath: daemon.controlSocketPath,
         timeoutMs: 5_000,

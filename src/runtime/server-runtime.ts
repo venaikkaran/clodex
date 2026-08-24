@@ -24,7 +24,7 @@
 // creating a private server. `clodex server --no-discovery` (or
 // CLODEX_NO_DISCOVERY=1) opts a standalone server out of registration entirely.
 
-import { isNumber, isObject, isString } from './type-guards.js';
+import { isBoolean, isNumber, isObject, isString } from './type-guards.js';
 import {
   closeSync,
   mkdirSync,
@@ -44,6 +44,8 @@ export interface ServerRuntimeState {
   mode: 'endpoint' | 'proxy';
   port: number;
   pid: number;
+  /** True only when every selectable route uses Clodex native compaction. */
+  nativeContextOwner?: boolean;
   /** Proxy mode only: absolute path to the CA bundle a client must trust. */
   caPath?: string;
   /** Built-in remaps validated against this process's immutable route table. */
@@ -107,6 +109,9 @@ function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
   const pid = record['pid'];
   if (!isNumber(pid) || !Number.isInteger(pid) || pid <= 0) return null;
   const startedAt = isString(record['startedAt']) ? record['startedAt'] : '';
+  const nativeContextOwner = record['nativeContextOwner'];
+  if (nativeContextOwner !== undefined && !isBoolean(nativeContextOwner)) return null;
+  const ownership = nativeContextOwner === undefined ? {} : { nativeContextOwner };
 
   const caPath = record['caPath'];
   const builtinModelOverrides = parseBuiltinModelOverrides(record['builtinModelOverrides']);
@@ -117,6 +122,7 @@ function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
       mode,
       port: record['port'],
       pid,
+      ...ownership,
       caPath,
       startedAt,
     };
@@ -127,6 +133,7 @@ function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
     mode,
     port: record['port'],
     pid,
+    ...ownership,
     startedAt,
   };
   if (builtinModelOverrides) state.builtinModelOverrides = builtinModelOverrides;

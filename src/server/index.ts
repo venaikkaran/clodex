@@ -60,6 +60,7 @@ import {
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import { httpProxyModelId } from '../http-proxy/routes.js';
+import { catalogSupportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
 
 interface ServerRunConfig {
   exposedProviders: string[] | null;
@@ -504,6 +505,15 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
     message => p.log.warn(message),
     normalizeRouteLookupId,
   );
+  const nativeContextOwner = catalogSupportsOpenAiNativeCompaction(models.map(model => ({
+    providerId: model.providerId,
+    authType: model.authType,
+    modelFormat: model.modelFormat,
+    npm: model.npm,
+    realModelId: upstreamModelId(model),
+    useResponsesLite: model.useResponsesLite,
+    contextWindow: model.contextWindow,
+  })));
   const server = await startServer({
     host,
     port: options.port ?? DEFAULT_SERVER_PORT,
@@ -559,6 +569,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
       port: server.port,
       pid: process.pid,
       builtinModelOverrides,
+      nativeContextOwner,
       startedAt: new Date().toISOString(),
     });
   }

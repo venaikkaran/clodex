@@ -383,13 +383,16 @@ describe('clodex-claude process wrapper', () => {
   it('shares one daemon account ticket across direct and inherited workflow launches', async () => {
     const proxy = await openLoopbackServer();
     const controlSocketPath = join(testRoot, 'clodex.sock');
-    const requests: Array<{ accountId?: string }> = [];
+    const requests: Array<{ accountId?: string; nativeCompaction?: boolean }> = [];
     const control = createHttpServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       // SAFETY: The local control fixture sends this exact account payload.
       requests.push(chunks.length
-        ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as { accountId?: string }
+        ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            accountId?: string;
+            nativeCompaction?: boolean;
+          }
         : {});
       const body = JSON.stringify({
         ticket: 'ticket-for-two',
@@ -456,7 +459,6 @@ describe('clodex-claude process wrapper', () => {
           '0',
           '--clodex-account=Two',
         ],
-        { CLODEX_NATIVE_CONTEXT_OWNER: '1' },
       );
       expect(first.code).toBe(0);
       // SAFETY: The test fixture defines the asserted runtime shape.
@@ -474,14 +476,55 @@ describe('clodex-claude process wrapper', () => {
       expect(firstLaunch.nativeContextOwner).toBeNull();
       expect(firstLaunch.args).toEqual([]);
 
-      const inherited = await runWrapper(
-        [process.execPath, ticketHelper, ticketMarker, '0'],
-        { CLODEX_LAUNCH_TICKET: 'ticket-for-two' },
+      const optedOut = await runWrapper(
+        [
+          process.execPath,
+          ticketHelper,
+          ticketMarker,
+          '0',
+          '--clodex-account=Two',
+        ],
+        { CLODEX_OPENAI_COMPACTION: '0' },
       );
-      expect(inherited.code).toBe(0);
-      expect(requests).toHaveLength(1);
+      expect(optedOut.code).toBe(0);
+
+      const reattached = await runWrapper(
+        [
+          process.execPath,
+          ticketHelper,
+          ticketMarker,
+          '0',
+          '--clodex-account=Two',
+        ],
+        {
+          CLODEX_LAUNCH_TICKET: 'ticket-for-two',
+          CLODEX_NATIVE_CONTEXT_OWNER: '1',
+          CLODEX_OPENAI_COMPACTION: '0',
+        },
+      );
+      expect(reattached.code).toBe(0);
+      expect(requests).toEqual([
+        { accountId: 'Two', nativeCompaction: true },
+        { accountId: 'Two', nativeCompaction: false },
+        { accountId: 'Two', nativeCompaction: true },
+      ]);
       expect(JSON.parse(readFileSync(ticketMarker, 'utf8'))).toMatchObject({
         ticket: 'ticket-for-two',
+        nativeContextOwner: null,
+      });
+
+      const inherited = await runWrapper(
+        [process.execPath, ticketHelper, ticketMarker, '0'],
+        {
+          CLODEX_LAUNCH_TICKET: 'ticket-for-two',
+          CLODEX_NATIVE_CONTEXT_OWNER: '1',
+        },
+      );
+      expect(inherited.code).toBe(0);
+      expect(requests).toHaveLength(3);
+      expect(JSON.parse(readFileSync(ticketMarker, 'utf8'))).toMatchObject({
+        ticket: 'ticket-for-two',
+        nativeContextOwner: '1',
       });
     } finally {
       await Promise.all([

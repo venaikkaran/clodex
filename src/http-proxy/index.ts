@@ -25,6 +25,7 @@ import type { BuiltinModelOverrides } from '../types.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
+import { catalogSupportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
 
 export interface LoadedHttpProxyRoutes extends HttpProxyRouteResult {
   favoriteCount: number;
@@ -311,6 +312,7 @@ export async function runHttpProxyServerCommand(
         message => console.log(pc.yellow(`  ${message}`)),
         normalizeRouteLookupId,
       ),
+      nativeContextOwner: catalogSupportsOpenAiNativeCompaction(loaded.routes),
       startedAt: new Date().toISOString(),
     });
   }

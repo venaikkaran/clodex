@@ -26,6 +26,8 @@ const state = createHoisted(() => ({
   startMode: 'quick' as 'configure' | 'quick' | null,
   // SAFETY: The test fixture defines the asserted runtime shape.
   modelAliases: [] as Array<{ name: string; providerId: string; modelId: string }>,
+  // SAFETY: Tests replace this with registry-shaped provider fixtures.
+  registryProviders: [] as any[],
   // SAFETY: The test fixture defines the asserted runtime shape.
   startServerOptions: null as any,
   close: vi.fn<() => Promise<void>>(async () => undefined),
@@ -69,25 +71,7 @@ vi.mock('../src/config/config.js', () => ({
 }));
 
 vi.mock('../src/registry/load.js', () => ({
-  loadRegistryProviders: vi.fn(async () => [
-    {
-      id: 'zen',
-      name: 'OpenCode Zen',
-      apiKey: 'real-key',
-      models: [
-        {
-          id: 'claude-test',
-          name: 'Claude Test',
-          family: 'claude',
-          brand: 'Claude',
-          modelFormat: 'anthropic' as const,
-          upstreamModelId: 'claude-test',
-          baseUrl: 'https://api.anthropic.com',
-          contextWindow: 200000,
-        },
-      ],
-    },
-  ]),
+  loadRegistryProviders: vi.fn(async () => state.registryProviders),
 }));
 
 vi.mock('../src/server/prompts.js', () => ({
@@ -148,6 +132,21 @@ describe('runServerCommand', () => {
     state.maskGatewayIds = true;
     state.startMode = 'configure';
     state.modelAliases = [];
+    state.registryProviders = [{
+      id: 'zen',
+      name: 'OpenCode Zen',
+      apiKey: 'real-key',
+      models: [{
+        id: 'claude-test',
+        name: 'Claude Test',
+        family: 'claude',
+        brand: 'Claude',
+        modelFormat: 'anthropic',
+        upstreamModelId: 'claude-test',
+        baseUrl: 'https://api.anthropic.com',
+        contextWindow: 200000,
+      }],
+    }];
     state.startServerOptions = null;
     state.close.mockClear();
     state.askServerStartMode.mockClear();
@@ -203,8 +202,77 @@ describe('runServerCommand', () => {
       mode: 'endpoint',
       port: 17645,
       pid: process.pid,
+      nativeContextOwner: false,
     }));
     expect(discovery.unregister).toHaveBeenCalledOnce();
+  });
+
+  it('advertises native ownership only for a fully compatible catalog', async () => {
+    state.registryProviders = [{
+      id: 'openai-oauth',
+      name: 'OpenAI (ChatGPT)',
+      apiKey: 'oauth-token',
+      authType: 'oauth',
+      models: [{
+        id: 'gpt-5.6-sol',
+        name: 'GPT-5.6 Sol',
+        family: 'gpt',
+        brand: 'OpenAI',
+        modelFormat: 'openai',
+        upstreamModelId: 'gpt-5.6-sol',
+        npm: '@ai-sdk/openai',
+        contextWindow: 400000,
+      }],
+    }];
+    const { runServerCommand } = await import('../src/server/index.js');
+    const result = runServerCommand();
+    await waitForCondition(() => expect(state.startServerOptions).not.toBeNull());
+    process.emit('SIGINT');
+
+    await expect(result).resolves.toBe(0);
+    expect(discovery.register).toHaveBeenCalledWith(expect.objectContaining({
+      nativeContextOwner: true,
+    }));
+  });
+
+  it('does not advertise native ownership for a mixed catalog', async () => {
+    state.registryProviders = [{
+      id: 'openai-oauth',
+      name: 'OpenAI (ChatGPT)',
+      apiKey: 'oauth-token',
+      authType: 'oauth',
+      models: [
+        {
+          id: 'gpt-5.6-sol',
+          name: 'GPT-5.6 Sol',
+          family: 'gpt',
+          brand: 'OpenAI',
+          modelFormat: 'openai',
+          upstreamModelId: 'gpt-5.6-sol',
+          npm: '@ai-sdk/openai',
+          contextWindow: 400000,
+        },
+        {
+          id: 'gpt-5.6-terra',
+          name: 'GPT-5.6 Terra',
+          family: 'gpt',
+          brand: 'OpenAI',
+          modelFormat: 'openai',
+          upstreamModelId: 'gpt-5.6-terra',
+          npm: '@ai-sdk/openai',
+          contextWindow: 400000,
+        },
+      ],
+    }];
+    const { runServerCommand } = await import('../src/server/index.js');
+    const result = runServerCommand();
+    await waitForCondition(() => expect(state.startServerOptions).not.toBeNull());
+    process.emit('SIGINT');
+
+    await expect(result).resolves.toBe(0);
+    expect(discovery.register).toHaveBeenCalledWith(expect.objectContaining({
+      nativeContextOwner: false,
+    }));
   });
 
   it('reports exact inactive aliases and passes only accepted names to the server', async () => {
