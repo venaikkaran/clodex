@@ -18,6 +18,7 @@ describe('Responses standalone compaction', () => {
     expect(supportsOpenAiNativeCompaction('gpt-5.6-luna', true)).toBe(true);
     expect(supportsOpenAiNativeCompaction('gpt-5.6-luna')).toBe(false);
     expect(supportsOpenAiNativeCompaction('gpt-5.6-sol', true)).toBe(false);
+    expect(supportsOpenAiNativeCompaction('gpt-5.6-terra')).toBe(false);
     expect(supportsOpenAiNativeCompaction('gpt-future-unproven')).toBe(false);
   });
 

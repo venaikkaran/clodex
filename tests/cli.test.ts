@@ -77,6 +77,14 @@ describe('catalogUsesNativeContextOwner', () => {
     }], enabled)).toBe(false);
     expect(catalogUsesNativeContextOwner([], enabled)).toBe(false);
   });
+
+  it('owns a single proven Responses-Lite Luna route', () => {
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      realModelId: 'gpt-5.6-luna',
+      useResponsesLite: true,
+    }])).toBe(true);
+  });
 });
 
 describe('parseArgs', () => {

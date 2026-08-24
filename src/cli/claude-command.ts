@@ -541,6 +541,7 @@ export async function runClaudeCommand(
         npm: selectedModel.npm,
         realModelId: selectedModel.upstreamModelId,
         contextWindow: selectedModel.contextWindow,
+        useResponsesLite: selectedModel.useResponsesLite,
       }]),
     );
   }

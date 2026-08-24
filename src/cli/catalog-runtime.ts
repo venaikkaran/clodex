@@ -10,8 +10,7 @@ import {
   printTraceLog,
 } from '../observability/trace-log.js';
 import {
-  resolveOpenAiCompactionThreshold,
-  supportsOpenAiNativeCompactionRoute,
+  catalogSupportsOpenAiNativeCompaction,
 } from '../oauth/responses-compaction.js';
 import type { BuiltinModelOverrides } from '../types.js';
 import { shouldUseOpenAiResponsesEndpoint } from '../provider-factory.js';
@@ -43,9 +42,7 @@ export function catalogUsesNativeContextOwner(
   >>,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return catalogRoutes.length > 0 && catalogRoutes.every(route =>
-    supportsOpenAiNativeCompactionRoute(route)
-    && resolveOpenAiCompactionThreshold(route.contextWindow, env) !== undefined);
+  return catalogSupportsOpenAiNativeCompaction(catalogRoutes, env);
 }
 
 export async function launchClaudeViaCatalog(

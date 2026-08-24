@@ -42,6 +42,7 @@ import {
   type XaiUsageSnapshot,
 } from './xai-usage.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
+import { catalogSupportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
 
 const LAUNCH_TICKET_TTL_MS = 30 * 24 * 60 * 60_000;
 const USAGE_REFRESH_MS = 90_000;
@@ -80,6 +81,7 @@ export interface LaunchTicket {
 }
 
 interface LaunchTicketPayload {
+  version: 3 | 4;
   pinnedAccountIds: LaunchTicket['accountIds'];
   processingMode: ApiProcessingMode;
   nativeCompaction: boolean;
@@ -321,6 +323,7 @@ export class DaemonAccountService implements DaemonAccountController {
         if (isString(accountId)) pinnedAccountIds[providerId] = accountId;
       }
       return {
+        version: parsed.v,
         pinnedAccountIds,
         processingMode: parsed.p === 'fast' ? 'fast' : 'standard',
         nativeCompaction: parsed.v === 4 && parsed.c === 1,
@@ -350,6 +353,21 @@ export class DaemonAccountService implements DaemonAccountController {
     ) return route;
     const providerId = route.providerId;
     const launch = this.launchForTicket(ticket);
+    if (providerId === 'openai-oauth' && launch?.version === 3) {
+      throw new Error('This launch predates native compaction ownership; relaunch Claude to continue');
+    }
+    if (
+      providerId === 'openai-oauth'
+      && launch?.nativeCompaction
+      && !catalogSupportsOpenAiNativeCompaction([route], {
+        ...process.env,
+        CLODEX_OPENAI_COMPACTION: '1',
+      })
+    ) {
+      throw new Error(
+        `Native compaction ownership cannot use ${route.realModelId}; relaunch Claude after changing models`,
+      );
+    }
     const launchRoute = providerId === 'openai-oauth'
       ? {
           ...route,

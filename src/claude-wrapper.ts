@@ -180,7 +180,10 @@ async function main(): Promise<void> {
     try {
       const attached = await daemonControlRequest<{ ticket: string } | null>('/v1/launches/attach', {
         method: 'POST',
-        body: requestedAccount ? { accountId: requestedAccount } : {},
+        body: {
+          ...(requestedAccount && { accountId: requestedAccount }),
+          nativeCompaction: process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1',
+        },
         socketPath: daemon.controlSocketPath,
         timeoutMs: 5_000,
       });

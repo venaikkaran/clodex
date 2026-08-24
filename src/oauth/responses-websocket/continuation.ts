@@ -86,6 +86,8 @@ const CLAUDE_COMPACTION_CONTINUATION_SUFFIX =
   'Continue the conversation from where it left off without asking the user any further questions. '
   + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
   + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.';
+const CLODEX_NATIVE_COMPACTION_MARKER =
+  'Context compacted natively by OpenAI and retained in Clodex checkpoint ';
 const CLAUDE_COMPACTION_SUMMARY_TRAILERS = [
   '\n\nIf you need specific details from before compaction',
   '\n\nRecent messages are preserved verbatim.',
@@ -293,6 +295,21 @@ export function claudeCompactionEnvelopeOccurrenceCount(payload: JsonObject): nu
     }
   }
   return count;
+}
+
+export function hasClodexNativeCompactionMarker(payload: JsonObject): boolean {
+  for (const item of inputArray(payload)) {
+    if (!isJsonObject(item) || item.role !== 'user' || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (
+        isJsonObject(part)
+        && isString(part.text)
+        && part.text.includes(CLAUDE_COMPACTION_CONTINUATION_PREFIX)
+        && part.text.includes(CLODEX_NATIVE_COMPACTION_MARKER)
+      ) return true;
+    }
+  }
+  return false;
 }
 
 function parseClaudeCompactionEnvelope(text: string): ClaudeCompactionEnvelope | undefined {

@@ -41,8 +41,7 @@ import {
 } from './launch-agent.js';
 import { createDaemonAccountController } from './account-service.js';
 import {
-  resolveOpenAiCompactionThreshold,
-  supportsOpenAiNativeCompactionRoute,
+  catalogSupportsOpenAiNativeCompaction,
 } from '../oauth/responses-compaction.js';
 import { createDaemonSecondwindService } from './secondwind.js';
 import { createDaemonClaudeModelController } from './model-service.js';
@@ -381,6 +380,7 @@ async function runDaemonProcess(): Promise<number> {
       }),
       event => shouldWriteWebSocketDiagnostic(activeDiagnosticLogMode, event),
     );
+    let updateNativeCompactionCapability: ((capable: boolean) => void) | undefined;
     runtime = createDaemonRuntimeState({
       pid: process.pid,
       bunPath: process.execPath,
@@ -399,21 +399,30 @@ async function runDaemonProcess(): Promise<number> {
       builtinModelOverrides,
       startedAt: runtime.startedAt,
     });
-    const models = createDaemonClaudeModelController(endpoint, overrides => {
-      if (!runtime) return;
-      runtime = { ...runtime, builtinModelOverrides: overrides };
-      writeDaemonRuntimeState(runtime);
-      registerServerRuntimeState({
-        mode: 'endpoint',
-        port: runtime.port,
-        pid: runtime.pid,
-        builtinModelOverrides: overrides,
-        startedAt: runtime.startedAt,
-      });
-    });
+    const models = createDaemonClaudeModelController(
+      endpoint,
+      overrides => {
+        if (!runtime) return;
+        runtime = { ...runtime, builtinModelOverrides: overrides };
+        writeDaemonRuntimeState(runtime);
+        registerServerRuntimeState({
+          mode: 'endpoint',
+          port: runtime.port,
+          pid: runtime.pid,
+          builtinModelOverrides: overrides,
+          startedAt: runtime.startedAt,
+        });
+      },
+      nextLoaded => {
+        updateNativeCompactionCapability?.(catalogSupportsOpenAiNativeCompaction(
+          nextLoaded.routes,
+          { ...process.env, CLODEX_OPENAI_COMPACTION: '1' },
+        ));
+      },
+    );
 
     const readyRuntime = { ...runtime, ready: true };
-    await startIsolatedDaemonControlApi({
+    const controlApi = await startIsolatedDaemonControlApi({
       socketPath: runtime.controlSocketPath,
       runtime: readyRuntime,
       collector,
@@ -421,17 +430,14 @@ async function runDaemonProcess(): Promise<number> {
       secondwind,
       diagnosticLogs,
       models,
-      nativeCompactionCapable: loaded.routes.length > 0
-        && loaded.routes.every(route => (
-          supportsOpenAiNativeCompactionRoute(route)
-          && resolveOpenAiCompactionThreshold(route.contextWindow, {
-            ...process.env,
-            CLODEX_OPENAI_COMPACTION: '1',
-          }) !== undefined
-        )),
+      nativeCompactionCapable: catalogSupportsOpenAiNativeCompaction(loaded.routes, {
+        ...process.env,
+        CLODEX_OPENAI_COMPACTION: '1',
+      }),
       requestRestart,
       requestStop: requestShutdown,
     });
+    updateNativeCompactionCapability = controlApi.setNativeCompactionCapable;
     runtime = readyRuntime;
     writeDaemonRuntimeState(runtime);
     writeProxyLifecycleLog(inferenceLogPath, {

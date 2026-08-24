@@ -26,6 +26,7 @@ const pending = new Map<number, {
 let nextRequestId = 1;
 let server: Bun.Server<undefined> | undefined;
 let activeSocketPath: string | undefined;
+let nativeCompactionCapable = false;
 
 function sendJson(status: number, value: ControlPayload['value']): Response {
   return new Response(JSON.stringify(value), {
@@ -69,6 +70,7 @@ async function forwardToMain(request: Request): Promise<Response> {
 
 function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void {
   const { runtime, socketPath } = command;
+  nativeCompactionCapable = command.nativeCompactionCapable;
   activeSocketPath = socketPath;
   const accounts = createDaemonAccountController();
   rmSync(socketPath, { force: true });
@@ -110,7 +112,7 @@ function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void 
             fast === true ? 'fast' : 'standard',
             nativeCompaction === undefined
               ? undefined
-              : nativeCompaction && command.nativeCompactionCapable,
+              : nativeCompaction && nativeCompactionCapable,
           ));
         }
         return await forwardToMain(request);
@@ -132,6 +134,10 @@ self.addEventListener('message', (event: MessageEvent<ControlWorkerCommand>) => 
     if (!waiter) return;
     pending.delete(command.response.id);
     waiter.resolve(command.response);
+    return;
+  }
+  if (command.type === 'native-compaction-capability') {
+    nativeCompactionCapable = command.capable;
     return;
   }
   if (command.type === 'close') {

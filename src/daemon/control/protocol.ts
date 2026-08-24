@@ -23,6 +23,7 @@ export type ControlWorkerCommand =
       nativeCompactionCapable: boolean;
     }
   | { type: 'response'; response: SerializedControlResponse }
+  | { type: 'native-compaction-capability'; capable: boolean }
   | { type: 'close' };
 
 export type ControlWorkerEvent =

@@ -461,7 +461,7 @@ describe('clodex-claude process wrapper', () => {
         ticket: string;
         args: string[];
       };
-      expect(requests).toEqual([{ accountId: 'Two' }]);
+      expect(requests).toEqual([{ accountId: 'Two', nativeCompaction: false }]);
       expect(firstLaunch.ticket).toBe('ticket-for-two');
       expect(firstLaunch.proxy).toBeNull();
       expect(firstLaunch.baseUrl).toBe(`http://127.0.0.1:${proxy.port}/anthropic`);

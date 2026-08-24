@@ -121,6 +121,12 @@ export async function startIsolatedDaemonControlApi(
   }
 
   return {
+    setNativeCompactionCapable: capable => {
+      if (!closed) worker.postMessage({
+        type: 'native-compaction-capability',
+        capable,
+      } satisfies ControlWorkerCommand, []);
+    },
     close: async () => {
       if (closed) return;
       closed = true;

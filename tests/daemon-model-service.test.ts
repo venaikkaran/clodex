@@ -7,6 +7,7 @@ import type { LoadedHttpProxyRoutes } from '../src/http-proxy/index.js';
 import type { ProxyRoute } from '../src/proxy/index.js';
 import type { FavoriteModel, UserPreferences } from '../src/types.js';
 import { addFavorite, removeFavorite } from '../src/models/favorites.js';
+import { catalogSupportsOpenAiNativeCompaction } from '../src/oauth/responses-compaction.js';
 
 const modelSeeds = [
   {
@@ -21,6 +22,12 @@ const modelSeeds = [
     contextWindow: 272_000,
     modelFormat: 'openai',
   },
+  {
+    id: 'gpt-future-unproven',
+    name: 'Future',
+    contextWindow: 272_000,
+    modelFormat: 'openai',
+  },
 ];
 
 function route(modelId: string): ProxyRoute {
@@ -31,12 +38,18 @@ function route(modelId: string): ProxyRoute {
     upstreamUrl: 'https://example.test',
     apiKey: 'token',
     modelFormat: 'openai',
+    npm: '@ai-sdk/openai',
+    providerId: 'openai-oauth',
+    authType: 'oauth',
+    contextWindow: 272_000,
+    ...(modelId === 'gpt-5.6-luna' && { useResponsesLite: true }),
   };
 }
 
 function harness(
   initial: FavoriteModel[],
   builtinModelOverrides: UserPreferences['builtinModelOverrides'] = {},
+  onCatalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ) {
   let preferences: UserPreferences = {
     favoriteModels: initial,
@@ -52,6 +65,7 @@ function harness(
   const replaceCatalog = vi.fn();
   const publishBuiltinModelOverrides = vi.fn();
   const applyPatch = vi.fn(async () => 0);
+  const catalogChanged = vi.fn(onCatalogChanged ?? (() => {}));
   const routingRevision = (): string => JSON.stringify([
     preferences.favoriteModels ?? [],
     preferences.modelAliases ?? [],
@@ -109,6 +123,7 @@ function harness(
     applyPatch,
     replaceCatalog,
     publishBuiltinModelOverrides,
+    catalogChanged,
   };
   return {
     service: new DaemonClaudeModelService(dependencies),
@@ -116,6 +131,7 @@ function harness(
     replaceCatalog,
     publishBuiltinModelOverrides,
     loadRoutes,
+    catalogChanged,
     preferences: () => preferences,
     replacePreferences: (next: UserPreferences) => {
       preferences = structuredClone(next);
@@ -129,7 +145,7 @@ describe('daemon Claude model service', () => {
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     ]);
 
-    expect(service.snapshot().models).toEqual([
+    expect(service.snapshot().models).toEqual(expect.arrayContaining([
       expect.objectContaining({
         modelId: 'gpt-5.6-sol',
         alias: 'sol',
@@ -140,11 +156,11 @@ describe('daemon Claude model service', () => {
         modelId: 'gpt-5.6-luna',
         enabled: false,
       }),
-    ]);
+    ]));
   });
 
   it('patches Claude and atomically replaces the live catalog after enabling a model', async () => {
-    const { service, applyPatch, replaceCatalog, preferences } = harness([
+    const { service, applyPatch, replaceCatalog, catalogChanged, preferences } = harness([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     ]);
 
@@ -164,6 +180,11 @@ describe('daemon Claude model service', () => {
       'clodex:openai-oauth:gpt-5.6-sol',
       [],
     );
+    expect(catalogChanged).toHaveBeenCalledWith(expect.objectContaining({
+      routes: expect.arrayContaining([
+        expect.objectContaining({ realModelId: 'gpt-5.6-luna' }),
+      ]),
+    }));
   });
 
   it('publishes route-validated remaps whenever the dashboard changes live routes', async () => {
@@ -292,6 +313,52 @@ describe('daemon Claude model service', () => {
     expect(state.preferences().modelAliases).toEqual([
       { name: 'newer', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
     ]);
+  });
+
+  it('recalculates native ownership when an incompatible model joins the live catalog', async () => {
+    let nativeCompactionCapable = true;
+    const state = harness(
+      [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      {},
+      loaded => {
+        nativeCompactionCapable = catalogSupportsOpenAiNativeCompaction(
+          loaded.routes,
+          { CLODEX_OPENAI_COMPACTION: '1' },
+        );
+      },
+    );
+
+    await state.service.setEnabled('gpt-future-unproven', true);
+
+    expect(nativeCompactionCapable).toBe(false);
+    expect(state.catalogChanged).toHaveBeenCalledOnce();
+  });
+
+  it('lowers native ownership before a failed remap publication', async () => {
+    let nativeCompactionCapable = true;
+    const state = harness(
+      [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      { sonnet: 'clodex:openai-oauth:gpt-future-unproven' },
+      loaded => {
+        nativeCompactionCapable = catalogSupportsOpenAiNativeCompaction(
+          loaded.routes,
+          { CLODEX_OPENAI_COMPACTION: '1' },
+        );
+      },
+    );
+    state.publishBuiltinModelOverrides.mockImplementationOnce(() => {
+      throw new Error('runtime state write failed');
+    });
+
+    await expect(state.service.setEnabled('gpt-future-unproven', true))
+      .rejects.toThrow('runtime state write failed');
+    expect(nativeCompactionCapable).toBe(false);
+    expect(state.catalogChanged).toHaveBeenCalledOnce();
+
+    await expect(state.service.setEnabled('gpt-future-unproven', true)).resolves.toBeDefined();
+    expect(state.replaceCatalog).toHaveBeenCalledOnce();
+    expect(state.catalogChanged).toHaveBeenCalledOnce();
+    expect(state.publishBuiltinModelOverrides).toHaveBeenCalledTimes(2);
   });
 
   it('refuses to disable the final compatible model', async () => {

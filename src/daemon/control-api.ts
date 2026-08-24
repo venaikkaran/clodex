@@ -77,6 +77,7 @@ export interface DaemonControlApiOptions {
 
 export interface DaemonControlApiHandle {
   close: () => Promise<void>;
+  setNativeCompactionCapable: (capable: boolean) => void;
 }
 
 async function readJsonBody(request: Request): Promise<DiagnosticValue> {
@@ -273,6 +274,7 @@ export async function dispatchDaemonControlRequest(
 export function startDaemonControlApi(
   options: DaemonControlApiOptions,
 ): DaemonControlApiHandle {
+  const liveOptions = { ...options };
   rmSync(options.socketPath, { force: true });
   mkdirSync(dirname(options.socketPath), { recursive: true, mode: 0o700 });
 
@@ -286,7 +288,7 @@ export function startDaemonControlApi(
       bunServer.timeout(request, DAEMON_CONTROL_IDLE_TIMEOUT_SECONDS);
       return diagnostics.track(
         request,
-        () => dispatchDaemonControlRequest(options, request),
+        () => dispatchDaemonControlRequest(liveOptions, request),
       ).catch(error => sendJson(400, {
         error: error instanceof Error ? error.message : String(error),
       }));
@@ -295,6 +297,9 @@ export function startDaemonControlApi(
 
   chmodSync(options.socketPath, 0o600);
   return {
+    setNativeCompactionCapable: capable => {
+      liveOptions.nativeCompactionCapable = capable;
+    },
     close: async () => {
       diagnostics.close();
       await server.stop(true);

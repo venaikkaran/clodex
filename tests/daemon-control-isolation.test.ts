@@ -103,6 +103,13 @@ describe('isolated daemon control plane', () => {
       expect(result.attach.ticket).toMatch(/^[^.]+\.[^.]+$/);
       expect(result.attach.nativeCompaction).toBe(true);
       expect(result.durationMs).toBeLessThan(750);
+      handle.setNativeCompactionCapable(false);
+      await Bun.sleep(10);
+      await expect(daemonControlRequest('/v1/launches/attach', {
+        socketPath,
+        method: 'POST',
+        body: { nativeCompaction: true },
+      })).resolves.toMatchObject({ nativeCompaction: false });
       await expect(daemonControlRequest('/v1/status', { socketPath }))
         .resolves.toMatchObject({ ready: true, port: 17647 });
       await expect(daemonControlRequest('/v1/diagnostics/mode', {

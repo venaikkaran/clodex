@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
@@ -6,6 +7,7 @@ import { DaemonAccountService } from '../src/daemon/account-service.js';
 import { DaemonAccountStore } from '../src/daemon/account-store.js';
 import { loadRegistry, saveRegistry } from '../src/registry/io.js';
 import { withRegistryWriteLockSync } from '../src/registry/lock.js';
+import { getDaemonTicketKeyPath } from '../src/config/paths.js';
 
 let root: string;
 let previousHome: string | undefined;
@@ -33,7 +35,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async (_providerId, authRef) => `${authRef}-token`,
     });
-    const launch = service.createLaunchTicket()!;
+    const launch = service.createLaunchTicket(undefined, 'standard', false)!;
     const route = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',
@@ -49,7 +51,7 @@ describe('DaemonAccountService launch tickets', () => {
     const payload = JSON.parse(
       Buffer.from(launch.ticket.split('.')[0]!, 'base64url').toString('utf8'),
     ) as { a: Record<string, never>; v: number };
-    expect(payload).toMatchObject({ v: 3, a: {} });
+    expect(payload).toMatchObject({ v: 4, a: {}, c: 0 });
     expect(launch.accountIds).toEqual({ 'openai-oauth': one.id });
     expect(service.accountForTicket(launch.ticket)?.id).toBe(one.id);
     await expect(service.routeForTicket(route, launch.ticket))
@@ -88,6 +90,8 @@ describe('DaemonAccountService launch tickets', () => {
       modelFormat: 'openai' as const,
       providerId: 'openai-oauth',
       authType: 'oauth' as const,
+      npm: '@ai-sdk/openai',
+      contextWindow: 272_000,
     };
     const enabled = service.createLaunchTicket(undefined, 'standard', true)!;
     const disabled = service.createLaunchTicket(undefined, 'standard', false)!;
@@ -98,8 +102,51 @@ describe('DaemonAccountService launch tickets', () => {
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: true }));
     await expect(service.routeForTicket(route, disabled.ticket))
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
-    await expect(service.routeForTicket(route, service.createLaunchTicket()!.ticket))
+    await expect(service.routeForTicket(
+      route,
+      service.createLaunchTicket(undefined, 'standard', false)!.ticket,
+    ))
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+    await expect(service.routeForTicket({
+      ...route,
+      realModelId: 'gpt-future-unproven',
+    }, enabled.ticket)).rejects.toThrow('relaunch Claude after changing models');
+  });
+
+  it('rejects a pre-v4 OpenAI ticket after daemon restart', async () => {
+    const store = new DaemonAccountStore(
+      { CLODEX_HOME: root },
+      join(root, 'accounts.json'),
+    );
+    store.add({ label: 'One', authRef: 'keyring:one' });
+    const initial = new DaemonAccountService(store);
+    expect(initial.store.list()).toHaveLength(1);
+    const wire = Buffer.from(JSON.stringify({
+      v: 3,
+      a: {},
+      i: Date.now(),
+      n: 'pre-upgrade-launch',
+    })).toString('base64url');
+    const key = Buffer.from(readFileSync(getDaemonTicketKeyPath(), 'utf8').trim(), 'base64url');
+    const signature = createHmac('sha256', key).update(wire).digest('base64url');
+    const restarted = new DaemonAccountService(store, {
+      resolveCredential: async () => 'account-token',
+    });
+    const route = {
+      aliasId: 'claude-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'Sol',
+      upstreamUrl: 'https://example.test',
+      apiKey: 'boot-token',
+      modelFormat: 'openai' as const,
+      providerId: 'openai-oauth',
+      authType: 'oauth' as const,
+      npm: '@ai-sdk/openai',
+      contextWindow: 272_000,
+    };
+
+    await expect(restarted.routeForTicket(route, `${wire}.${signature}`))
+      .rejects.toThrow('relaunch Claude');
   });
 
   it('validates durable tickets after a daemon restart and rejects tampering', () => {
@@ -128,7 +175,7 @@ describe('DaemonAccountService launch tickets', () => {
         authRef === two.authRef ? 'selected-account-token' : null
       ),
     });
-    const launch = service.createLaunchTicket(one.id);
+    const launch = service.createLaunchTicket(one.id, 'standard', false);
     store.select(two.id);
     const route = {
       aliasId: 'claude-sol',
@@ -159,7 +206,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async () => 'account-token',
     });
-    const launch = service.createLaunchTicket(account.id);
+    const launch = service.createLaunchTicket(account.id, 'standard', false);
     const route = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',
@@ -192,7 +239,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async (_providerId, authRef) => `${authRef}-token`,
     });
-    const launch = service.createLaunchTicket(openAi.id, 'fast')!;
+    const launch = service.createLaunchTicket(openAi.id, 'fast', false)!;
     const openAiRoute = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',

@@ -2038,19 +2038,17 @@ beforeEach(() => {
         text: `${rewrittenUser.content[0]!.text}\n${rewrittenUser.content[0]!.text}`,
       }, currentPrompt],
     };
+    const socketsBeforeDuplicated = fakeSockets.length;
     const duplicated = await wsFetch('https://example.test/responses', {
       method: 'POST',
       headers: {},
       body: JSON.stringify(sessionPayload([duplicatedUser])),
     });
-    const duplicatedSocket = lastSocket();
-    duplicatedSocket.emit('open');
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const duplicatedSent = JSON.parse(duplicatedSocket.send.mock.calls[0]![0] as string);
-    expect(duplicatedSent.previous_response_id).toBeUndefined();
-    expect(duplicatedSent.input).toEqual([duplicatedUser]);
-    emitTextResponse(duplicatedSocket, 'resp_anchor_duplicated', 'Safe duplicate fallback.');
-    await readAll(duplicated);
+    expect(duplicated.status).toBe(409);
+    expect(await duplicated.json()).toMatchObject({
+      error: { code: 'native_compaction_checkpoint_unavailable' },
+    });
+    expect(fakeSockets).toHaveLength(socketsBeforeDuplicated);
     expect(diagnostics).toContainEqual(expect.objectContaining({
       event: 'ws_compaction',
       outcome: 'anchor_missed',
@@ -2492,6 +2490,76 @@ beforeEach(() => {
     expect(sent.input).toEqual([rewrittenUser]);
     emitTextResponse(fallbackSocket, 'resp_short_summary_fallback', 'done');
     await readAll(continued);
+  });
+
+  it('fails clearly when a version 2 checkpoint is purged before synthetic-marker resume', async () => {
+    mkdirSync(process.env.CLODEX_HOME!, { recursive: true });
+    const checkpointStoreDir = mkdtempSync(join(
+      process.env.CLODEX_HOME!,
+      'legacy-native-checkpoint-',
+    ));
+    const accountId = 'acct-legacy-native-checkpoint';
+    const originalUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'original task' }],
+    };
+    const checkpointKey = responsesWebSocketPartitionKey(
+      WS_URL,
+      sessionPayload([originalUser]),
+      { accountId },
+    )!;
+    const lineageKey = randomUUID();
+    const summaryText = syntheticClaudeCompactionSummary('legacy-checkpoint');
+    const assistantItem = syntheticAssistantMessage('msg_legacy_checkpoint', summaryText);
+    writeFileSync(
+      join(checkpointStoreDir, `${checkpointKey}-${lineageKey}.json`),
+      JSON.stringify({
+        version: 2,
+        checkpointKey,
+        lineageKey,
+        requestInputHashes: [checkpointItemHash(originalUser)],
+        requestInputKinds: ['user'],
+        expectedAssistantHashes: [checkpointItemHash(assistantItem)],
+        expectedAssistantKinds: ['message'],
+        compactedInput: [{ type: 'compaction', encrypted_content: 'legacy-opaque-state' }],
+        claudeCompactionSummaryHash: compactionSummaryHash(summaryText),
+        lastUsedAt: Date.now(),
+      }),
+      { mode: 0o600 },
+    );
+    const continuationPrefix =
+      'This session is being continued from a previous conversation that ran out of context. '
+      + 'The summary below covers the earlier portion of the conversation.\n\n';
+    const continuationSuffix =
+      'Continue the conversation from where it left off without asking the user any further questions. '
+      + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
+      + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.';
+    const rewrittenUser = {
+      role: 'user',
+      content: [{
+        type: 'input_text',
+        text: `${continuationPrefix}Summary:\n${summaryText.slice(9, -10)}\n${continuationSuffix}`,
+      }, { type: 'input_text', text: 'continue' }],
+    };
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactThreshold: 100,
+    });
+
+    const response = await wsFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload([rewrittenUser])),
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'native_compaction_checkpoint_unavailable' },
+    });
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    expect(fakeSockets).toHaveLength(0);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
   it.each([

@@ -177,6 +177,18 @@ export function createResponsesWebSocketFetch(
         reason: 'claude_compaction_summary',
         envelopeCount: compactionEnvelopeCount,
       }, diagnosticCorrelation);
+      if (headPlan.nativeCompactionMarker) {
+        return new Response(JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            code: 'native_compaction_checkpoint_unavailable',
+            message: 'The native compaction checkpoint is unavailable; start a new session from a portable handoff',
+          },
+        }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
     }
     debug(
       `lookup key=${debugKey(partitionKey)} prompt=${debugKey(promptFingerprint)} hit=${candidates.length > 0} heads=${candidates.length} active_connections=${connectionCount()}`,

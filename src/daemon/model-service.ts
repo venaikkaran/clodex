@@ -54,6 +54,7 @@ export interface ModelServiceDependencies {
   applyPatch: () => Promise<number>;
   replaceCatalog: ProxyHandle['replaceCatalog'];
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
+  catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void;
 }
 
 function routeBoundBuiltinModelOverrides(
@@ -70,6 +71,7 @@ function routeBoundBuiltinModelOverrides(
 function defaultDependencies(
   endpoint: ProxyHandle,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
+  catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): ModelServiceDependencies {
   return {
     loadPreferences,
@@ -85,6 +87,7 @@ function defaultDependencies(
     applyPatch: () => runPatchCommand({}),
     replaceCatalog: endpoint.replaceCatalog,
     publishBuiltinModelOverrides,
+    catalogChanged,
   };
 }
 
@@ -182,6 +185,7 @@ export class DaemonClaudeModelService {
       loaded.routes[0]!.aliasId,
       this.dependencies.liveAliases(loaded),
     );
+    this.dependencies.catalogChanged?.(loaded);
     const overrides = routeBoundBuiltinModelOverrides(loaded);
     try {
       this.dependencies.publishBuiltinModelOverrides(overrides);
@@ -197,6 +201,11 @@ export class DaemonClaudeModelService {
 export function createDaemonClaudeModelController(
   endpoint: ProxyHandle,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
+  catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): DaemonClaudeModelService {
-  return new DaemonClaudeModelService(defaultDependencies(endpoint, publishBuiltinModelOverrides));
+  return new DaemonClaudeModelService(defaultDependencies(
+    endpoint,
+    publishBuiltinModelOverrides,
+    catalogChanged,
+  ));
 }

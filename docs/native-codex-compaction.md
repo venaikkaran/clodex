@@ -57,6 +57,10 @@ For shared-daemon launches, this decision is signed into the local launch
 ticket. Each launch therefore honors its own `CLODEX_OPENAI_COMPACTION=0`
 without restarting the daemon, and ordinary upstream requests cannot choose
 the owner mode.
+The daemon recalculates this capability after dashboard model changes. New
+launches use the updated result, and an existing native-owner launch receives
+a relaunch-required error instead of silently switching to an incompatible
+route. Pre-v4 launch tickets are likewise rejected for OpenAI routes.
 The patched Claude binary then leaves automatic/precomputed compaction, the
 local blocking guard, and Claude's local context-window override disabled for
 that child. Manual `/compact` remains available. Native OpenAI compaction at
@@ -78,6 +82,9 @@ days on the next checkpoint scan. Keep the Clodex home directory private.
 Checkpoint store version 3 adds session/agent identity to the partition key.
 Older unscoped files are not adopted; Clodex removes them on the next store
 scan so they cannot cross an identity boundary.
+If Claude still holds a synthetic marker after its opaque checkpoint is gone,
+Clodex returns an explicit checkpoint-unavailable error instead of sending the
+marker to OpenAI as ordinary history.
 
 With native ownership enabled, Claude-initiated `/compact` uses native OpenAI
 compaction. Clodex does not send the full transcript to a model with summary

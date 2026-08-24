@@ -29,17 +29,7 @@ export const RESPONSES_COMPACT_TIMEOUT_MS = NATIVE_COMPACTION_TIMEOUT_MS;
 
 const OPENAI_NATIVE_COMPACTION_MODELS = new Map<string, boolean>([
   ['gpt-5.6-sol', false],
-  ['gpt-5.6-terra', false],
   ['gpt-5.6-luna', true],
-  ['gpt-5.5', false],
-  ['gpt-5.4', false],
-  ['gpt-5.4-mini', false],
-  ['gpt-5', false],
-  ['o4-mini', false],
-  ['o3', false],
-  ['o3-mini', false],
-  ['o1', false],
-  ['o1-mini', false],
 ]);
 
 /** Models whose ChatGPT OAuth Responses contract is proven to support /responses/compact. */
@@ -63,6 +53,18 @@ export function supportsOpenAiNativeCompactionRoute(route: {
     && route.modelFormat === 'openai'
     && route.npm === '@ai-sdk/openai'
     && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite);
+}
+
+export function catalogSupportsOpenAiNativeCompaction(
+  routes: Array<Parameters<typeof supportsOpenAiNativeCompactionRoute>[0] & {
+    contextWindow?: number;
+  }>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return routes.length > 0 && routes.every(route => (
+    supportsOpenAiNativeCompactionRoute(route)
+    && resolveOpenAiCompactionThreshold(route.contextWindow, env) !== undefined
+  ));
 }
 
 export interface ResponsesCompactionUsage {
