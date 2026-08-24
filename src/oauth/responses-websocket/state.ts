@@ -3,6 +3,7 @@ import {
   listStoredResponsesCheckpointFiles,
   loadStoredResponsesCheckpoint,
   saveStoredResponsesCheckpoint,
+  type SaveStoredResponsesCheckpointResult,
   type StoredResponsesCheckpointFile,
 } from '../responses-checkpoint-store.js';
 import {
@@ -120,13 +121,16 @@ function upsertCompactionCheckpoint(
   );
   partition.push(checkpoint);
   partition.sort((left, right) => right.lastUsedAt - left.lastUsedAt);
+  const locked = partition.filter(candidate => candidate.retention === 'locked');
+  const cache = partition.filter(candidate => candidate.retention === 'cache');
   compactionCheckpoints.set(
     checkpoint.key,
-    partition.slice(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION),
+    [...locked, ...cache.slice(0, Math.max(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION - locked.length))],
   );
 
   while (checkpointEntries().length > MAX_COMPACTION_CHECKPOINTS) {
     const oldest = checkpointEntries()
+      .filter(candidate => candidate.retention === 'cache')
       .toSorted((left, right) => left.lastUsedAt - right.lastUsedAt)[0];
     if (!oldest) break;
     const entries = (compactionCheckpoints.get(oldest.key) ?? [])
@@ -135,7 +139,11 @@ function upsertCompactionCheckpoint(
     else compactionCheckpoints.delete(oldest.key);
   }
   const hydratedDurable = checkpointEntries()
-    .filter(candidate => candidate.checkpointStoreDir && candidate.compactedInput)
+    .filter(candidate => (
+      candidate.retention === 'cache'
+      && candidate.checkpointStoreDir
+      && candidate.compactedInput
+    ))
     .toSorted((left, right) => right.lastUsedAt - left.lastUsedAt);
   for (const candidate of hydratedDurable.slice(MAX_HYDRATED_DURABLE_CHECKPOINTS)) {
     candidate.compactedInput = undefined;
@@ -176,21 +184,28 @@ export function saveCompactionCheckpoint(entry: ConnectionEntry): void {
       ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
       : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
     checkpointStoreDir: entry.checkpointStoreDir,
+    retention: entry.checkpointRetention ?? 'cache',
+    markerId: entry.checkpointMarkerId,
   };
   persistCompactionCheckpoint(checkpoint, entry.debug);
 }
 
+export type PersistCompactionCheckpointResult = SaveStoredResponsesCheckpointResult
+  | { ok: false; reason: 'store-unavailable' | 'io-error' };
+
 export function persistCompactionCheckpoint(
   checkpoint: HydratedCompactionCheckpoint,
   debug: (message: string) => void,
-): boolean {
+): PersistCompactionCheckpointResult {
   if (!checkpoint.checkpointStoreDir) {
-    upsertCompactionCheckpoint(checkpoint);
-    return false;
+    if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
+    return { ok: false, reason: 'store-unavailable' };
   }
   try {
     const persisted = saveStoredResponsesCheckpoint(checkpoint.checkpointStoreDir, {
-        version: 3,
+        version: 4,
+        retention: checkpoint.retention,
+        markerId: checkpoint.markerId,
         checkpointKey: checkpoint.key,
         lineageKey: checkpoint.lineageKey,
         requestInputHashes: checkpoint.requestInputHashes,
@@ -205,10 +220,10 @@ export function persistCompactionCheckpoint(
         promptFieldHashes: checkpoint.promptFieldHashes,
         lastUsedAt: checkpoint.lastUsedAt,
     }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION, MAX_COMPACTION_CHECKPOINTS);
-    if (!persisted) {
-      debug('compact checkpoint exceeded 64 MiB durable store size cap');
-      upsertCompactionCheckpoint(checkpoint);
-      return false;
+    if (!persisted.ok) {
+      debug(`compact checkpoint persistence refused: ${persisted.reason}`);
+      if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
+      return persisted;
     }
     // Keep only a small hot set. Older durable payloads are hydrated after
     // their lightweight lineage metadata matches.
@@ -216,7 +231,8 @@ export function persistCompactionCheckpoint(
     return persisted;
   } catch (error) {
     debug(`compact checkpoint persistence unavailable: ${error instanceof Error ? error.message : String(error)}`);
-    return false;
+    if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
+    return { ok: false, reason: 'io-error' };
   }
 }
 
@@ -269,6 +285,8 @@ function refreshChangedStoredCheckpoint(
     nextCompactionInputTokens: stored.nextCompactionInputTokens,
     claudeCompactionSummaryHash: stored.claudeCompactionSummaryHash,
     promptFieldHashes: stored.promptFieldHashes,
+    retention: stored.retention,
+    markerId: stored.markerId,
     lastUsedAt: stored.lastUsedAt,
     checkpointStoreMtimeMs: file.mtimeMs,
   });
@@ -396,6 +414,7 @@ export function loadCompactionCheckpointStore(
           ttlMs: RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS,
           checkpointStoreDir: directory,
           checkpointStoreMtimeMs: file.mtimeMs,
+          retention: file.retention,
         });
       }
       checkpointStoreNextScanAt.set(directory, now + CHECKPOINT_STORE_RESCAN_INTERVAL_MS);
@@ -416,6 +435,8 @@ export function loadCompactionCheckpointStore(
           nextCompactionInputTokens: stored.nextCompactionInputTokens,
           claudeCompactionSummaryHash: stored.claudeCompactionSummaryHash,
           promptFieldHashes: stored.promptFieldHashes,
+          retention: stored.retention,
+          markerId: stored.markerId,
           lastUsedAt: Math.max(checkpoint.lastUsedAt, stored.lastUsedAt),
         });
       }

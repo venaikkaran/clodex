@@ -5,6 +5,7 @@ import type { LanguageModel } from 'ai';
 import { wrapLanguageModel, extractReasoningMiddleware } from 'ai';
 import type { FetchFunction, ProviderOptions } from '@ai-sdk/provider-utils';
 import type { ProviderDataValue } from './types.js';
+import type { CompactionMode } from './compaction-mode.js';
 import { VERTEX_ANTHROPIC_NPM, CODEX_RESPONSES_LITE_VERSION, CODEX_RESPONSES_LITE_WS_URL } from './constants.js';
 import { extractOpenAiAccountId } from './oauth/openai.js';
 import {
@@ -176,6 +177,10 @@ export interface ProviderModelSpec {
   useResponsesLite?: boolean;
   /** Native compaction token threshold for OAuth Responses models. */
   openAiCompactThreshold?: number;
+  /** Per-launch native/readable compaction policy. */
+  compactionMode?: CompactionMode;
+  /** Trusted OpenAI model-family hash used for native checkpoint compatibility. */
+  compHash?: string;
   /** Hard model context window used to prevent known-oversized Responses sends. */
   openAiContextWindow?: number;
   /** Optional debug logger (wired to the proxy trace log) for transport-level diagnostics. */
@@ -285,6 +290,8 @@ export async function createLanguageModel(
                   {
                   providerId: spec.providerId ?? 'openai',
                   accountId,
+                  compHash: spec.compHash,
+                  compactionMode: spec.compactionMode,
                   compactThreshold: spec.openAiCompactThreshold,
                   contextWindow: spec.openAiContextWindow,
                   checkpointStoreDir: spec.openAiCompactThreshold !== undefined

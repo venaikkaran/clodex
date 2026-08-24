@@ -11,6 +11,7 @@ import {
   resetResponsesWebSocketConnectionsForTests,
 } from '../src/oauth/responses-websocket/state.js';
 import type { HydratedCompactionCheckpoint } from '../src/oauth/responses-websocket/types.js';
+import { cleanupExpiredConnections } from '../src/oauth/responses-websocket/transport.js';
 
 const stores: string[] = [];
 
@@ -38,6 +39,7 @@ function checkpoint(
     lastUsedAt,
     ttlMs: 60_000,
     checkpointStoreDir: directory,
+    retention: 'cache',
   };
 }
 
@@ -51,7 +53,8 @@ describe('Responses WebSocket checkpoint state', () => {
     const directory = storeDirectory();
     const key = 'a'.repeat(64);
     for (let index = 1; index <= 10; index += 1) {
-      expect(persistCompactionCheckpoint(checkpoint(directory, key, index), () => {})).toBe(true);
+      expect(persistCompactionCheckpoint(checkpoint(directory, key, index), () => {}))
+        .toMatchObject({ ok: true, retention: 'cache' });
     }
 
     const entries = checkpointEntries(key);
@@ -86,5 +89,35 @@ describe('Responses WebSocket checkpoint state', () => {
     expect(hydrateCompactionCheckpoint(checkpointEntries(requestedKey)[0]!, 31)?.compactedInput)
       .toEqual([{ type: 'compaction', encrypted_content: 'state-10' }]);
     expect(checkpointEntries(requestedKey)[0]?.compactedInput).toBeDefined();
+  });
+
+  it('never expires or unloads a locked checkpoint', () => {
+    const directory = storeDirectory();
+    const key = 'd'.repeat(64);
+    const markerId = randomUUID();
+    const marker = `Context compacted natively by OpenAI and retained in Clodex checkpoint ${markerId}. Continue from the attached native context.`;
+    const locked: HydratedCompactionCheckpoint = {
+      ...checkpoint(directory, key, 1),
+      retention: 'locked',
+      markerId,
+      claudeCompactionSummaryHash: 'e'.repeat(64),
+      compactedInput: [
+        { type: 'compaction', encrypted_content: 'locked-state' },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: marker }],
+        },
+      ],
+    };
+    expect(persistCompactionCheckpoint(locked, () => {}))
+      .toMatchObject({ ok: true, retention: 'locked' });
+    cleanupExpiredConnections(1_000_000);
+    expect(checkpointEntries(key)).toHaveLength(1);
+    expect(checkpointEntries(key)[0]).toMatchObject({
+      retention: 'locked',
+      markerId,
+      compactedInput: expect.any(Array),
+    });
   });
 });

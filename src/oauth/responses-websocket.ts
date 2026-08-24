@@ -141,10 +141,38 @@ export function createResponsesWebSocketFetch(
       }, diagnosticCorrelation);
     }
     const now = resolvedOptions.now();
+    const claudeCompactionRequest = diagnosticCorrelation?.claudeCompactionRequest
+      ?? diagnosticCorrelation?.forceCompaction === true;
+    const forceCompaction = options.compactionMode === 'portable'
+      ? false
+      : diagnosticCorrelation?.forceCompaction === true;
+    if (forceCompaction && (!checkpointKey || !checkpointStoreDir)) {
+      return new Response(JSON.stringify({
+        error: {
+          type: 'compaction_error',
+          code: 'native_compaction_checkpoint_store_unavailable',
+          message: 'OpenAI native compaction needs a durable session checkpoint store',
+        },
+      }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (forceCompaction && inputArray(payload).length === 0) {
+      return new Response(JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'native_compaction_input_required',
+          message: 'OpenAI native compaction needs readable session input',
+        },
+      }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     loadCompactionCheckpointStore(checkpointStoreDir, now, checkpointKey);
     const evictions = cleanupExpiredConnections(now);
 
-    const forceCompaction = diagnosticCorrelation?.forceCompaction === true;
     const candidates = partitionKey ? connectionEntries(partitionKey) : [];
     const checkpoints = checkpointKey ? checkpointEntries(checkpointKey) : [];
     const headPlan = planResponsesSessionHead({
@@ -208,7 +236,13 @@ export function createResponsesWebSocketFetch(
     let decision: ResponsesSessionDecision = partitionKey
         ? 'new_partition_head'
         : 'unpartitioned_socket';
-    const compactThreshold = options.compactThreshold;
+    // Hybrid and Portable let Claude produce a readable summary for /compact.
+    // OpenAI Locked is the only mode whose explicit /compact request is native.
+    const compactThreshold = options.compactionMode === 'portable'
+      ? undefined
+      : claudeCompactionRequest && !forceCompaction
+      ? undefined
+      : options.compactThreshold;
     const contextWindow = options.contextWindow;
     const measuredInputTokens = selected?.lastInputTokens ?? selectedCheckpoint?.lastInputTokens;
     const estimatedInputTokens = diagnosticCorrelation?.estimatedInputTokens;
@@ -252,6 +286,7 @@ export function createResponsesWebSocketFetch(
     let failedTriggerCompactedInput: JsonValue[] | undefined;
     let terminalOverflowReason: string | undefined;
     let terminalRecoveryFailure: ResponsesCompactionError | undefined;
+    let lastNativeCompactionError: ResponsesCompactionError | undefined;
     let overflowRebasedEstimate: number | undefined;
     const overflowSources = (): OverflowRecoverySource[] => {
       const sources: OverflowRecoverySource[] = [];
@@ -644,6 +679,8 @@ export function createResponsesWebSocketFetch(
           }, diagnosticCorrelation);
         } catch (error) {
           const triggerError = error instanceof ResponsesCompactionError ? error : undefined;
+          lastNativeCompactionError = triggerError
+            ?? new ResponsesCompactionError('Native compaction trigger failed');
           // A rejected in-band trigger is a response-create rejection, not a
           // standalone compact-endpoint rejection. It consumes the global call
           // budget but must not prevent the dependency-safe fallback itself.
@@ -690,6 +727,10 @@ export function createResponsesWebSocketFetch(
           measuredInputTokens,
           estimatedInputTokens,
         }, diagnosticCorrelation);
+        if (forceCompaction) {
+          terminalRecoveryFailure = lastNativeCompactionError
+            ?? new ResponsesCompactionError('OpenAI native compaction endpoint is unavailable', 404);
+        }
       } else if (!compacted) {
         let standaloneStartedAt: number | undefined;
         try {
@@ -773,6 +814,8 @@ export function createResponsesWebSocketFetch(
           }, diagnosticCorrelation);
         } catch (error) {
           const compactError = error instanceof ResponsesCompactionError ? error : undefined;
+          lastNativeCompactionError = compactError
+            ?? new ResponsesCompactionError('OpenAI native compaction failed');
           if (compactError?.statusCode === 404) standaloneCompactionNotFound = true;
           overflowRecovery?.recordExternalCompaction(error, compactError?.usage);
           compactionUsage = overflowRecovery?.usage ?? compactionUsage;
@@ -802,6 +845,7 @@ export function createResponsesWebSocketFetch(
             errorFingerprint: compactError?.errorFingerprint,
           }, diagnosticCorrelation);
           if (contextRejected) await recoverRejectedCompaction();
+          else if (forceCompaction) terminalRecoveryFailure = lastNativeCompactionError;
         }
       }
     }
@@ -983,8 +1027,28 @@ export function createResponsesWebSocketFetch(
           ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
           : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
         checkpointStoreDir,
+        retention: 'locked',
+        markerId: checkpointId,
       };
       const checkpointDurable = persistCompactionCheckpoint(checkpoint, debug);
+      if (!checkpointDurable.ok) {
+        emitDiagnostic(options, {
+          event: 'ws_compaction',
+          outcome: 'failed',
+          transport: 'claude_compaction_response',
+          reason: checkpointDurable.reason,
+        }, diagnosticCorrelation);
+        return new Response(JSON.stringify({
+          error: {
+            type: 'compaction_error',
+            code: 'native_compaction_checkpoint_persistence_failed',
+            message: `OpenAI native compaction could not save its durable checkpoint (${checkpointDurable.reason})`,
+          },
+        }), {
+          status: 507,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       if (supersededEntry) deleteEntry(supersededEntry);
       emitDiagnostic(options, {
         event: 'ws_compaction',
@@ -992,7 +1056,7 @@ export function createResponsesWebSocketFetch(
         transport: 'claude_compaction_response',
         reason: compactionReason,
         checkpointItems: checkpoint.compactedInput.length,
-        checkpointDurable,
+        checkpointDurable: true,
         ...compactionUsage,
       }, diagnosticCorrelation);
       return syntheticClaudeCompactionResponse(
@@ -1034,7 +1098,7 @@ export function createResponsesWebSocketFetch(
             ? undefined
             : persistedNextCompactionInputTokens,
           supersededEntry,
-          claudeCompactionRequest: forceCompaction,
+          claudeCompactionRequest,
           claudeCompactionSummaryHash: selectedMatch?.mode === 'claude_compaction_summary'
             ? selected?.claudeCompactionSummaryHash
             : checkpointMatch?.mode === 'claude_compaction_summary'
@@ -1097,6 +1161,8 @@ export function createResponsesWebSocketFetch(
         if (decision === 'compaction_checkpoint' && selectedCheckpoint) {
           entry.lineageId = selectedCheckpoint.lineageId;
           entry.lineageKey = selectedCheckpoint.lineageKey;
+          entry.checkpointRetention = selectedCheckpoint.retention;
+          entry.checkpointMarkerId = selectedCheckpoint.markerId;
         }
         dispatchContext(entry, ctx);
 

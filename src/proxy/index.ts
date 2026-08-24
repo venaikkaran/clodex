@@ -39,6 +39,7 @@ import {
   getPatchReasoningCapabilities,
   isSdkMigratedNpm,
   maxToolsForNpm,
+  type ReasoningMetadata,
 } from '../provider-factory.js';
 import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
@@ -54,8 +55,8 @@ import type { JsonValue, ResponsesWebSocketDiagnosticEvent } from '../oauth/resp
 import type { ProviderDataValue } from '../types.js';
 import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
-import type { CompactionMode } from '../compaction-mode.js';
-import { randomUUID } from 'node:crypto';
+import { DEFAULT_COMPACTION_MODE, type CompactionMode } from '../compaction-mode.js';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   translateRequest as sdkTranslateRequest,
   streamAnthropicResponse,
@@ -84,7 +85,10 @@ import {
   normalizeAnthropicGatewayPath,
 } from '../providers/anthropic-endpoints.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
+import { extractOpenAiAccountId } from '../oauth/openai.js';
+import type { OpenAiPrivateStateTarget } from './shared.js';
 import {
+  resolveHybridOpenAiCompactionThreshold,
   resolveOpenAiCompactionThreshold,
   supportsOpenAiNativeCompaction,
 } from '../oauth/responses-compaction.js';
@@ -143,6 +147,72 @@ function requestedProcessingMode(
     if (request.speed === 'standard') return 'standard';
   }
   return route.processingMode ?? 'standard';
+}
+
+function routeCompactionMode(route: ProxyRoute): CompactionMode {
+  if (route.compactionMode) return route.compactionMode;
+  return route.nativeCompaction === false ? 'portable' : DEFAULT_COMPACTION_MODE;
+}
+
+function openAiPrivateStateTarget(
+  route: ProxyRoute,
+  apiKey: string,
+  resolvedEffort: string | undefined,
+): OpenAiPrivateStateTarget | undefined {
+  if (route.npm !== '@ai-sdk/openai' && route.npm !== '@ai-sdk/openai-compatible') return undefined;
+  const stableAccount = route.authType === 'oauth'
+    ? extractOpenAiAccountId({ access_token: apiKey })?.trim()
+      || route.oauthAccountId
+      || route.metricsAccountId
+    : undefined;
+  const credentialIdentity = stableAccount
+    ?? `credential:${createHash('sha256').update(apiKey).digest('base64url')}`;
+  return {
+    accountId: [
+      route.providerId ?? route.npm,
+      route.baseURL ?? route.upstreamUrl,
+      credentialIdentity,
+    ].join('\x1f'),
+    modelId: route.realModelId,
+    effort: resolvedEffort ?? 'provider-default',
+  };
+}
+
+function sdkRouteReasoningContext(
+  route: ProxyRoute,
+  body: AnthropicRequest,
+  apiKey: string,
+  effortPolicy: UnsupportedEffortPolicy,
+) {
+  const reasoningMetadata: ReasoningMetadata = {
+    providerId: route.providerId,
+    apiBaseUrl: route.baseURL,
+    supportedParameters: route.supportedParameters,
+    reasoning: route.reasoning,
+    interleavedReasoningField: route.interleavedReasoningField,
+    upstreamModelId: route.realModelId,
+    compatibility: route.compatibility,
+  };
+  const effort = resolveRequestEffort(
+    validatedAnthropicEffortFromRequest(body),
+    getPatchReasoningCapabilities(route.npm!, route.realModelId, reasoningMetadata),
+    effortPolicy,
+  )?.resolved;
+  return {
+    reasoningMetadata,
+    privateStateTarget: openAiPrivateStateTarget(route, apiKey, effort),
+  };
+}
+
+function routeNativeCompactionThreshold(
+  route: ProxyRoute,
+  mode: CompactionMode,
+): number | undefined {
+  if (mode === 'portable'
+    || !supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite)) return undefined;
+  return mode === 'hybrid'
+    ? resolveHybridOpenAiCompactionThreshold(route.contextWindow, process.env)
+    : resolveOpenAiCompactionThreshold(route.contextWindow, process.env);
 }
 
 // Claude Code aborts after several minutes without an SSE byte. Native
@@ -1093,7 +1163,12 @@ export async function startProxyCatalog(
         const runSdkRequest = async (): Promise<void> => {
           const estimatedInputTokens = estimateAnthropicInputTokens(anthropicBody);
           const onPromptTokens = (total: number): void => reportRoutePricingBoundary(route, total);
-          const forceCompaction = openAiOAuth && isClaudeCodeCompactRequest(anthropicBody);
+          const claudeCompactionRequest = openAiOAuth && isClaudeCodeCompactRequest(anthropicBody);
+          const compactionMode = routeCompactionMode(route);
+          const forceCompaction = claudeCompactionRequest && compactionMode === 'openai-locked';
+          const { reasoningMetadata, privateStateTarget } = sdkRouteReasoningContext(
+            route, anthropicBody, apiKey, effortPolicy,
+          );
           const params = sdkTranslateRequest(anthropicBody, route.npm!, {
             effortPolicy,
             onEffortResolution: diagnostic => setEffortDiagnosticHeader(res, reportEffortDiagnostic, diagnostic),
@@ -1101,15 +1176,8 @@ export async function startProxyCatalog(
             processingMode,
             claudeSessionId,
             maxTools: maxToolsForNpm(route.npm),
-            reasoningMetadata: {
-              providerId: route.providerId,
-              apiBaseUrl: route.baseURL,
-              supportedParameters: route.supportedParameters,
-              reasoning: route.reasoning,
-              interleavedReasoningField: route.interleavedReasoningField,
-              upstreamModelId: route.realModelId,
-              compatibility: route.compatibility,
-            },
+            reasoningMetadata,
+            openAiPrivateStateTarget: privateStateTarget,
           });
           plog(() =>
             `sdk: npm=${route.npm} model=${route.realModelId}, stream=${clientWantsStream}, ` +
@@ -1128,11 +1196,10 @@ export async function startProxyCatalog(
             useResponsesLite: route.useResponsesLite,
             compatibility: route.compatibility,
             openAiCompactThreshold: openAiOAuth
-              && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite)
-              ? resolveOpenAiCompactionThreshold(route.contextWindow, route.nativeCompaction === undefined
-                  ? process.env
-                  : { ...process.env, CLODEX_OPENAI_COMPACTION: route.nativeCompaction ? '1' : '0' })
+              ? routeNativeCompactionThreshold(route, compactionMode)
               : undefined,
+            compactionMode,
+            compHash: route.compHash,
             openAiContextWindow: openAiOAuth ? resolveContextWindow(route.realModelId, route.contextWindow) : undefined,
             onDebug: (msg: string) => plog(() => msg),
             onWebSocketDiagnostic: webSocketDiagnosticsLogPath
@@ -1162,14 +1229,8 @@ export async function startProxyCatalog(
               intervalMs: keepAliveMs,
               log: plog,
             });
-            let finalUsage: {
-              input_tokens: number;
-              output_tokens: number;
-              cache_creation_input_tokens: number;
-              cache_read_input_tokens: number;
-              service_tier?: string;
-              speed?: string;
-            } | undefined;
+            let finalUsage: ProcessingUsage | undefined;
+            let providerUsage: typeof finalUsage;
             try {
               await withResponsesWebSocketDiagnosticContext(
                 {
@@ -1177,6 +1238,7 @@ export async function startProxyCatalog(
                   claudeSessionId,
                   claudeAgentId: claudeAgentIdHeader,
                   estimatedInputTokens,
+                  claudeCompactionRequest,
                   forceCompaction,
                 },
                 () => streamAnthropicResponse(
@@ -1192,8 +1254,12 @@ export async function startProxyCatalog(
                       commitProviderStreamLive(streamTransaction, route.providerId, partType);
                     },
                     onUsage: usage => { finalUsage = usage; },
+                    onProviderUsage: usage => { providerUsage = usage; },
                     onPromptTokens,
-                    initialInputTokens: estimatedInputTokens, abortSignal: clientAbort.signal,
+                    initialInputTokens: estimatedInputTokens,
+                    logicalInputTokens: compactionMode === 'hybrid' ? estimatedInputTokens : undefined,
+                    openAiPrivateStateTarget: privateStateTarget,
+                    abortSignal: clientAbort.signal,
                   },
                 ),
               );
@@ -1201,38 +1267,38 @@ export async function startProxyCatalog(
             } finally {
               clearInterval(keepAlive);
             }
-            logFastServiceTier(plog, processingMode, finalUsage);
-            translationLifecycle?.complete(finalUsage);
+            logFastServiceTier(plog, processingMode, providerUsage ?? finalUsage);
+            translationLifecycle?.complete(providerUsage ?? finalUsage);
             if (!res.headersSent) writeStreamChunk('');
             res.end();
           } else {
             // ChatGPT's Codex backend (OpenAI OAuth) rejects non-streaming requests
             // outright ("Stream must be set to true"), so always stream internally
             // for it and collect the result, regardless of what the client asked for.
+            let providerUsage: ProcessingUsage | undefined;
             const anthropicResponse = await withResponsesWebSocketDiagnosticContext(
               {
                 requestId: relayRequestId,
                 claudeSessionId,
                 claudeAgentId: claudeAgentIdHeader,
                 estimatedInputTokens,
+                claudeCompactionRequest,
                 forceCompaction,
               },
-              () => generateAnthropicResponse(
-                model,
-                params,
-                originalModel,
-                {
+              () => generateAnthropicResponse(model, params, originalModel, {
                   forceStream: openAiOAuth,
                   abortSignal: clientAbort.signal,
                   onPart: partType => translationLifecycle?.onPart(partType),
                   onPromptTokens,
-                },
-              ),
+                  onProviderUsage: usage => { providerUsage = usage; },
+                  logicalInputTokens: compactionMode === 'hybrid' ? estimatedInputTokens : undefined,
+                  openAiPrivateStateTarget: privateStateTarget,
+                }),
             );
             translationLifecycle?.onOutput(JSON.stringify(anthropicResponse));
             const responseUsage = anthropicResponse.usage;
-            logFastServiceTier(plog, processingMode, responseUsage);
-            translationLifecycle?.complete(responseUsage);
+            logFastServiceTier(plog, processingMode, providerUsage ?? responseUsage);
+            translationLifecycle?.complete(providerUsage ?? responseUsage);
             sendJson(res, 200, anthropicResponse);
           }
         };

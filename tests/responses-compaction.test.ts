@@ -4,9 +4,11 @@ import {
   compactResponsesWindow,
   OPENAI_COMPACTION_DEFAULT_THRESHOLD,
   OPENAI_COMPACTION_MAX_CONTEXT_RATIO,
+  OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO,
   RESPONSES_COMPACT_TIMEOUT_MS,
   resolveOpenAiCompactionRearmThreshold,
   resolveOpenAiCompactionThreshold,
+  resolveHybridOpenAiCompactionThreshold,
   ResponsesCompactionError,
   responsesCompactUrl,
   supportsOpenAiNativeCompaction,
@@ -76,6 +78,16 @@ describe('Responses standalone compaction', () => {
       .toBe(111_000);
     expect(resolveOpenAiCompactionRearmThreshold(350_000, 990_000, 1_000_000))
       .toBe(999_999);
+  });
+
+  it('starts Hybrid native compaction before Claude readable compaction', () => {
+    expect(resolveHybridOpenAiCompactionThreshold(258_400, {}))
+      .toBe(Math.floor(258_400 * OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO));
+    expect(resolveHybridOpenAiCompactionThreshold(272_000, {})).toBe(217_600);
+    expect(resolveHybridOpenAiCompactionThreshold(828_400, {})).toBe(350_000);
+    expect(resolveHybridOpenAiCompactionThreshold(272_000, {
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50',
+    })).toBe(118_000);
   });
 
   it('targets /responses/compact for both canonical and provider-prefixed URLs', () => {

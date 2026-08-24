@@ -312,6 +312,24 @@ export function hasClodexNativeCompactionMarker(payload: JsonObject): boolean {
   return false;
 }
 
+/** Detect a durable OpenAI marker before routing an Anthropic-shaped request. */
+export function hasClodexNativeCompactionMarkerInAnthropicBody(value: JsonValue): boolean {
+  if (!isJsonObject(value) || !Array.isArray(value.messages)) return false;
+  return value.messages.some(message => {
+    if (!isJsonObject(message) || message.role !== 'user') return false;
+    const content = message.content;
+    const texts = isString(content)
+      ? [content]
+      : Array.isArray(content)
+        ? content.flatMap(part => isJsonObject(part) && isString(part.text) ? [part.text] : [])
+        : [];
+    return texts.some(text => (
+      text.includes(CLAUDE_COMPACTION_CONTINUATION_PREFIX)
+      && text.includes(CLODEX_NATIVE_COMPACTION_MARKER)
+    ));
+  });
+}
+
 function parseClaudeCompactionEnvelope(text: string): ClaudeCompactionEnvelope | undefined {
   const prefixIndex = text.indexOf(CLAUDE_COMPACTION_CONTINUATION_PREFIX);
   if (prefixIndex === -1) return undefined;

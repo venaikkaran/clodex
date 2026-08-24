@@ -50,7 +50,7 @@ export function resolveWebSocketOptions(options: ResponsesWebSocketFetchOptions)
 export function checkpointStoreDirectory(
   options: ResponsesWebSocketFetchOptions,
 ): string | undefined {
-  return options.compactThreshold === undefined
+  return options.compactionMode === 'portable' || options.compactThreshold === undefined
     ? undefined
     : options.checkpointStoreDir;
 }
@@ -121,8 +121,11 @@ export function prepareResponsesRequest(
     : bypassForParallelTools
       ? `${wsUrl}#full-responses-parallel-tools`
       : wsUrl;
+  const livePartitionUrl = options.compactionMode === 'portable'
+    ? `${partitionUrl}#portable`
+    : partitionUrl;
   const cacheAffinityKey = responsesWebSocketPartitionKey(
-    partitionUrl,
+    livePartitionUrl,
     payload,
     options,
     authorizationFingerprint,
@@ -131,20 +134,22 @@ export function prepareResponsesRequest(
     headers,
     payload,
     partitionKey: responsesWebSocketPartitionKey(
-      partitionUrl,
+      livePartitionUrl,
       payload,
       options,
       authorizationFingerprint,
       identity,
     ),
     cacheAffinityKey,
-    checkpointKey: responsesCheckpointPartitionKey(
-      partitionUrl,
-      payload,
-      options,
-      authorizationFingerprint,
-      identity,
-    ),
+    checkpointKey: options.compactionMode === 'portable'
+      ? undefined
+      : responsesCheckpointPartitionKey(
+          partitionUrl,
+          payload,
+          options,
+          authorizationFingerprint,
+          identity,
+        ),
     promptFingerprint,
     promptFieldHashes,
     instructionsSnapshot,

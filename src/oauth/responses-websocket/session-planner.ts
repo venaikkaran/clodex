@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { isObject, isString } from '../../runtime/type-guards.js';
 import {
   changedPromptFields,
-  inputArray,
 } from './fingerprint.js';
 import {
   claudeCompactionEnvelopeOccurrenceCount,
@@ -92,8 +91,6 @@ export function planResponsesSessionHead({
   candidates,
   checkpoints,
   now,
-  forceCompaction,
-  claudeAgentId,
   hydrateCheckpoint,
 }: PlanResponsesSessionHeadOptions): ResponsesSessionHeadPlan {
   const idleCandidates = candidates.filter(entry => !entry.inFlight);
@@ -109,25 +106,6 @@ export function planResponsesSessionHead({
   let selected = matches[0]?.entry;
   let selectedMatch = matches[0]?.match;
   let selectedDelta = selectedMatch?.delta;
-
-  if (!selected && forceCompaction) {
-    const compactInstruction = inputArray(payload).at(-1);
-    const agentCandidates = idleCandidates.filter(
-      entry => entry.claudeAgentId === claudeAgentId,
-    );
-    if (
-      agentCandidates.length === 1
-      && compactInstruction
-      && conversationItemKind(compactInstruction) === 'user'
-    ) {
-      selected = agentCandidates[0];
-      selectedMatch = {
-        delta: [compactInstruction],
-        mode: 'claude_compaction_request',
-      };
-      selectedDelta = selectedMatch.delta;
-    }
-  }
 
   const checkpointMatches = checkpoints
     .map(checkpoint => ({

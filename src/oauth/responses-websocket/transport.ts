@@ -63,11 +63,16 @@ import {
 
 function discardCompactionCheckpoints(entry: ConnectionEntry): void {
   if (!entry.checkpointKey) return;
-  const retained = (compactionCheckpoints.get(entry.checkpointKey) ?? [])
-    .filter(checkpoint => checkpoint.lineageKey !== entry.lineageKey);
+  const checkpoints = compactionCheckpoints.get(entry.checkpointKey) ?? [];
+  const locked = checkpoints.some(checkpoint => (
+    checkpoint.lineageKey === entry.lineageKey && checkpoint.retention === 'locked'
+  ));
+  const retained = checkpoints.filter(checkpoint => (
+    checkpoint.lineageKey !== entry.lineageKey || checkpoint.retention === 'locked'
+  ));
   if (retained.length) compactionCheckpoints.set(entry.checkpointKey, retained);
   else compactionCheckpoints.delete(entry.checkpointKey);
-  if (entry.checkpointStoreDir) {
+  if (entry.checkpointStoreDir && !locked && entry.checkpointRetention !== 'locked') {
     deleteStoredResponsesCheckpoint(
       entry.checkpointStoreDir,
       entry.checkpointKey,
@@ -94,6 +99,8 @@ export function beginRecycledLineage(entry: ConnectionEntry): void {
   entry.postCompactionInputTokens = undefined;
   entry.nextCompactionInputTokens = undefined;
   entry.claudeCompactionSummaryHash = undefined;
+  entry.checkpointRetention = 'cache';
+  entry.checkpointMarkerId = undefined;
   entry.claudeAgentId = undefined;
   entry.recyclableAgentHead = false;
 }
@@ -252,6 +259,7 @@ export function cleanupExpiredConnections(now: number): JsonObject[] {
   }
   for (const [key, checkpoints] of compactionCheckpoints) {
     const retained = checkpoints.filter(checkpoint => {
+      if (checkpoint.retention === 'locked') return true;
       const expired = now - checkpoint.lastUsedAt >= checkpoint.ttlMs;
       if (expired) {
         if (checkpoint.checkpointStoreDir) {
@@ -729,6 +737,7 @@ export function createConnection(
     cacheAffinityKey: persistent ? cacheAffinityKey : undefined,
     checkpointKey: persistent ? checkpointKey : undefined,
     checkpointStoreDir: persistent ? checkpointStoreDir : undefined,
+    checkpointRetention: 'cache',
     socket,
     persistent,
     generation: persistent ? 'nursery' : 'isolated',

@@ -592,6 +592,8 @@ describe('createLanguageModel', () => {
       oauthAccountId: 'acct-transport-threshold',
       openAiCompactThreshold: 244_800,
       openAiContextWindow: 272_000,
+      compactionMode: 'openai-locked',
+      compHash: 'family-56',
     });
 
     expect(createResponsesWebSocketFetch).toHaveBeenCalledWith(
@@ -599,6 +601,8 @@ describe('createLanguageModel', () => {
       undefined,
       expect.objectContaining({
         accountId: 'acct-transport-threshold',
+        compactionMode: 'openai-locked',
+        compHash: 'family-56',
         compactThreshold: 244_800,
         contextWindow: 272_000,
         checkpointStoreDir: expect.any(String),

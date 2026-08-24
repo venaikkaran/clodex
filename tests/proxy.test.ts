@@ -2530,7 +2530,7 @@ describe('OAuth route credential resolution', () => {
     vi.clearAllMocks();
   });
 
-  it('passes Claude compact requests through to the Responses transport context', async () => {
+  it('forces native compaction only for an OpenAI Locked compact request', async () => {
     const route: ProxyRoute = {
       aliasId: 'anthropic-oauth-provider__gpt-3-5-turbo-compact',
       realModelId: 'gpt-3.5-turbo-compact',
@@ -2541,6 +2541,7 @@ describe('OAuth route credential resolution', () => {
       npm: '@ai-sdk/openai',
       providerId: 'oauth-provider',
       authType: 'oauth',
+      compactionMode: 'openai-locked',
       refreshToken: vi.fn(async () => 'oauth-token'),
     };
     // SAFETY: The test fixture defines the asserted runtime shape.
@@ -2574,6 +2575,7 @@ describe('OAuth route credential resolution', () => {
       expect(withResponsesWebSocketDiagnosticContext).toHaveBeenCalledWith(
         expect.objectContaining({
           estimatedInputTokens: expect.any(Number),
+          claudeCompactionRequest: true,
           forceCompaction: true,
         }),
         expect.any(Function),

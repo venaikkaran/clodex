@@ -134,12 +134,20 @@ describe('SDK proxy provider identity', () => {
 
     expect(res.status, res.body).toBe(200);
     expect(createLanguageModel).toHaveBeenCalledWith(expect.objectContaining({
-      openAiCompactThreshold: 244_800,
+      compactionMode: 'hybrid',
+      openAiCompactThreshold: 217_600,
     }));
+    const responseOptions = asMocked(generateAnthropicResponse).mock.calls.at(-1)?.[3];
+    expect(responseOptions?.openAiPrivateStateTarget).toMatchObject({
+      modelId: 'gpt-5.6-sol',
+      effort: 'provider-default',
+    });
+    expect(responseOptions?.openAiPrivateStateTarget?.accountId).not.toContain('oauth-token');
+    expect(responseOptions?.logicalInputTokens).toBeGreaterThan(0);
   });
 
-  it('uses the signed per-launch decision instead of the running daemon environment', async () => {
-    process.env.CLODEX_OPENAI_COMPACTION = '0';
+  it('uses the signed per-launch compaction mode', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '1';
     const route: ProxyRoute = {
       aliasId: 'anthropic-openai-oauth__gpt-5.6-sol',
       realModelId: 'gpt-5.6-sol',
@@ -162,7 +170,7 @@ describe('SDK proxy provider identity', () => {
       undefined,
       async (resolved, context) => ({
         ...resolved,
-        nativeCompaction: context.launchTicket === 'enabled',
+        compactionMode: context.launchTicket === 'enabled' ? 'openai-locked' : 'portable',
       }),
     );
     const body = {
@@ -175,6 +183,7 @@ describe('SDK proxy provider identity', () => {
     const enabled = await postToProxy(handle.port, handle.token, body, 'enabled');
     expect(enabled.status, enabled.body).toBe(200);
     expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      compactionMode: 'openai-locked',
       openAiCompactThreshold: 244_800,
     }));
 
@@ -182,6 +191,7 @@ describe('SDK proxy provider identity', () => {
     await handle.close();
     expect(disabled.status, disabled.body).toBe(200);
     expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      compactionMode: 'portable',
       openAiCompactThreshold: undefined,
     }));
   });

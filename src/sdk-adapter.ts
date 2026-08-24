@@ -1023,6 +1023,22 @@ function toAnthropicUsage(u?: LanguageModelUsage): AnthropicUsage {
   };
 }
 
+function withLogicalInputTokens(
+  usage: AnthropicUsage,
+  logicalInputTokens: number | undefined,
+): AnthropicUsage {
+  if (logicalInputTokens === undefined || !Number.isFinite(logicalInputTokens)) return usage;
+  const uncachedLogical = Math.max(
+    0,
+    Math.ceil(logicalInputTokens)
+      - usage.cache_creation_input_tokens
+      - usage.cache_read_input_tokens,
+  );
+  return uncachedLogical > usage.input_tokens
+    ? { ...usage, input_tokens: uncachedLogical }
+    : usage;
+}
+
 function reportPromptTokens(
   observer: Pick<AnthropicStreamObserver, 'onPromptTokens'> | undefined,
   usage: LanguageModelUsage | undefined,
@@ -1045,8 +1061,12 @@ export interface AnthropicStreamObserver {
   onPromptTokens?: (total: number) => void;
   /** Final Anthropic-shaped usage emitted in message_delta. */
   onUsage?: (usage: AnthropicUsage) => void;
+  /** Actual provider usage before Hybrid inflates Claude's readable-context counter. */
+  onProviderUsage?: (usage: AnthropicUsage) => void;
   /** Local fallback used when the provider omits usage at stream completion. */
   initialInputTokens?: number;
+  /** Full readable transcript estimate reported to Claude in Hybrid mode. */
+  logicalInputTokens?: number;
   /** Exact OpenAI route that produced opaque reasoning state in this stream. */
   openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
   abortSignal?: AbortSignal;
@@ -1105,6 +1125,7 @@ export async function writeAnthropicStream(
     cache_creation_input_tokens: 0,
     cache_read_input_tokens: 0,
   };
+  let providerUsage = usage;
 
   const emit = <Data>(event: string, data: Data) => write(sseChunk(event, data));
   const ensureStart = () => {
@@ -1341,7 +1362,8 @@ export async function writeAnthropicStream(
         usage = hasFinalInputUsage
           ? finalUsage
           : { ...usage, output_tokens: finalUsage.output_tokens };
-        usage = applyOpenAiServiceTier(usage, finalProviderMetadata);
+        providerUsage = applyOpenAiServiceTier(usage, finalProviderMetadata);
+        usage = withLogicalInputTokens(providerUsage, observer?.logicalInputTokens);
         if (part.finishReason === 'tool-calls') finishReason = 'tool_use';
         else if (part.finishReason === 'length') finishReason = 'max_tokens';
         else if (part.finishReason === 'stop' && finishReason !== 'tool_use') finishReason = 'end_turn';
@@ -1369,6 +1391,7 @@ export async function writeAnthropicStream(
 
   closeOpen();
   ensureStart();
+  observer?.onProviderUsage?.(providerUsage);
   observer?.onUsage?.(usage);
   emit('message_delta', { type: 'message_delta', delta: { stop_reason: finishReason, stop_sequence: null }, usage });
   emit('message_stop', { type: 'message_stop' });
@@ -1409,6 +1432,8 @@ export async function generateAnthropicResponse(
     abortSignal?: AbortSignal;
     onPart?: (partType: string) => void;
     onPromptTokens?: (total: number) => void;
+    onProviderUsage?: (usage: AnthropicUsage) => void;
+    logicalInputTokens?: number;
     idleTimeoutMs?: number;
     openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
     streamText?: typeof streamText;
@@ -1484,6 +1509,8 @@ export async function generateAnthropicResponse(
 
   const requiredProps = toolRequiredProps(params.tools);
   reportPromptTokens(options, usage);
+  const providerUsage = applyOpenAiServiceTier(toAnthropicUsage(usage), providerMetadata);
+  options?.onProviderUsage?.(providerUsage);
   const content: AnthropicResponse['content'] = [];
   if (text) content.push({ type: 'text', text });
   for (const toolCall of toolCalls) {
@@ -1507,6 +1534,6 @@ export async function generateAnthropicResponse(
     id: 'msg_' + Date.now(), type: 'message', role: 'assistant', model: modelId,
     content,
     stop_reason: finishReason === 'tool-calls' ? 'tool_use' : 'end_turn',
-    usage: applyOpenAiServiceTier(toAnthropicUsage(usage), providerMetadata),
+    usage: withLogicalInputTokens(providerUsage, options?.logicalInputTokens),
   };
 }

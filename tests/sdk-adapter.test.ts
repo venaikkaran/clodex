@@ -1545,6 +1545,27 @@ describe('writeAnthropicStream', () => {
     });
   });
 
+  it('reports readable Hybrid usage without changing provider metrics', async () => {
+    const onProviderUsage = vi.fn();
+    const { events } = await collect([
+      { type: 'start' },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', text: 'done' },
+      { type: 'text-end', id: 't1' },
+      {
+        type: 'finish',
+        finishReason: 'stop',
+        totalUsage: sdkUsage(100, 2, { cacheReadTokens: 80, noCacheTokens: 20 }),
+      },
+    ], 'm', { logicalInputTokens: 1_000, onProviderUsage });
+    expect(onProviderUsage).toHaveBeenCalledWith(expect.objectContaining({
+      input_tokens: 20,
+      cache_read_input_tokens: 80,
+    }));
+    expect(events.find(event => event.event === 'message_delta')?.data.usage)
+      .toMatchObject({ input_tokens: 920, cache_read_input_tokens: 80 });
+  });
+
   it('maps OpenAI native web search to Anthropic server-tool blocks', async () => {
     const { events } = await collect([
       { type: 'start' },

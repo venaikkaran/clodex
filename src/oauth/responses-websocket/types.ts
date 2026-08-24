@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ResponseUsage } from './protocol.js';
 import type { WebSocketConstructor } from './transport.js';
+import type { CompactionMode } from '../../compaction-mode.js';
 
 export const RESPONSES_LITE_HEADER = 'x-openai-internal-codex-responses-lite';
 export const TERMINAL_EVENT_TYPES = new Set(['response.completed', 'response.failed', 'response.incomplete']);
@@ -23,6 +24,9 @@ export const RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS = 7 * 24 * 60 * 60_0
 export interface ResponsesWebSocketFetchOptions {
   providerId?: string;
   accountId?: string;
+  /** Trusted OpenAI model-family hash used only for durable checkpoint compatibility. */
+  compHash?: string;
+  compactionMode?: CompactionMode;
   /** Test overrides; production callers should leave these unset. */
   hardTtlMs?: number;
   idleTtlMs?: number;
@@ -59,6 +63,7 @@ export interface ResponsesWebSocketDiagnosticContext {
   claudeSessionId?: string;
   claudeAgentId?: string;
   estimatedInputTokens?: number;
+  claudeCompactionRequest?: boolean;
   forceCompaction?: boolean;
 }
 
@@ -161,6 +166,8 @@ export interface ConnectionEntry {
   cacheAffinityKey?: string;
   checkpointKey?: string;
   checkpointStoreDir?: string;
+  checkpointRetention?: 'cache' | 'locked';
+  checkpointMarkerId?: string;
   socket: ResponsesWebSocket;
   persistent: boolean;
   generation: 'nursery' | 'established' | 'isolated';
@@ -214,6 +221,8 @@ export interface CompactionCheckpoint {
   ttlMs: number;
   checkpointStoreDir?: string;
   checkpointStoreMtimeMs?: number;
+  retention: 'cache' | 'locked';
+  markerId?: string;
 }
 
 export type HydratedCompactionCheckpoint = CompactionCheckpoint & { compactedInput: JsonValue[] };

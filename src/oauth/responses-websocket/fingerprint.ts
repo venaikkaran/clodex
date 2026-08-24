@@ -162,16 +162,25 @@ export function responsesWebSocketPartitionKey(
 export function responsesCheckpointPartitionKey(
   wsUrl: string,
   payload: JsonObject,
-  options: Pick<ResponsesWebSocketFetchOptions, 'providerId' | 'accountId'>,
+  options: Pick<ResponsesWebSocketFetchOptions, 'providerId' | 'accountId' | 'compHash'>,
   authorizationFingerprint: string,
   identity: Pick<ResponsesWebSocketDiagnosticContext, 'claudeSessionId' | 'claudeAgentId'> = {},
 ): string | undefined {
   // OAuth access tokens rotate; compacted state belongs to the stable account,
   // model, effort, and Claude session cache key rather than one token. API-key
   // routes lack a stable account id and remain isolated by credential hash.
+  const checkpointPayload = options.compHash
+    ? {
+        ...payload,
+        model: `comp-hash:${options.compHash}`,
+        reasoning: isJsonObject(payload.reasoning)
+          ? { ...payload.reasoning, effort: '' }
+          : { effort: '' },
+      }
+    : payload;
   return responsesWebSocketPartitionKey(
     wsUrl,
-    payload,
+    checkpointPayload,
     options,
     options.accountId ? '' : authorizationFingerprint,
     identity,
