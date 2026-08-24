@@ -36,7 +36,10 @@ describe('computeWrapperEnv', () => {
       startedAt: '2026-07-20T00:00:00.000Z',
     };
 
-    const env = computeWrapperEnv(baseEnv, state);
+    const env = computeWrapperEnv({
+      ...baseEnv,
+      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+    }, state);
 
     expect(env['ANTHROPIC_BASE_URL']).toBeUndefined();
     for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
@@ -46,6 +49,7 @@ describe('computeWrapperEnv', () => {
     expect(env['PATH']).toBe('/usr/bin');
     expect(env['CLAUDE_STREAM_IDLE_TIMEOUT_MS']).toBe(String(CLAUDE_STREAM_IDLE_TIMEOUT_MS));
     expect(env['CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK']).toBe('1');
+    expect(env['CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS']).toBeUndefined();
     expect(env['CLODEX_CLAUDE_FAST_MODE']).toBe('1');
     expect(env['CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK']).toBe('1');
   });

@@ -31,6 +31,7 @@ export function applyClodexClaudeFastModeEnv(env: NodeJS.ProcessEnv): void {
 }
 
 export function applyClaudeProxyReliabilityEnv(env: NodeJS.ProcessEnv): void {
+  delete env['CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS'];
   env['CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK'] = '1';
   applyClaudeStreamIdleTimeout(env);
 }
