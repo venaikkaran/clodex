@@ -44,13 +44,14 @@ afterAll(() => {
 });
 
 describe('mixed-provider selective routing', () => {
-  it('routes Fable -> Sol -> Fable without leaking private request state', async () => {
+  it('keeps visible history across both provider switch and child-agent directions', async () => {
     const certificates = ensureHttpProxyCertificates();
     const logPath = join(home, 'mixed-routing.jsonl');
     const anthropicModels: string[] = [];
+    const anthropicAgentIds: Array<string | undefined> = [];
     const anthropicBodies: Array<{ model: string; messages?: unknown[] }> = [];
     const adapterRequests: Array<{
-      body: { model?: string };
+      body: { model?: string; messages?: unknown[] };
       ticket?: string;
       agentId?: string;
     }> = [];
@@ -62,6 +63,7 @@ describe('mixed-provider selective routing', () => {
       const body = JSON.parse(await readBody(request)) as { model: string; messages?: unknown[] };
       anthropicBodies.push(body);
       anthropicModels.push(body.model);
+      anthropicAgentIds.push(firstHeader(request.headers['x-claude-code-agent-id']));
       response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
       response.end(JSON.stringify({
         id: `msg_${anthropicModels.length}`,
@@ -77,7 +79,7 @@ describe('mixed-provider selective routing', () => {
       const agentIdHeader = request.headers['x-claude-code-agent-id'];
       adapterRequests.push({
         // SAFETY: This local fixture receives only the request bodies created below.
-        body: JSON.parse(await readBody(request)) as { model?: string },
+        body: JSON.parse(await readBody(request)) as { model?: string; messages?: unknown[] },
         ticket: firstHeader(ticketHeader),
         agentId: firstHeader(agentIdHeader),
       });
@@ -135,15 +137,17 @@ describe('mixed-provider selective routing', () => {
       caPath: proxy.caCertPath,
       startedAt: new Date().toISOString(),
     }, ticket);
-    const send = (model: string, messages: unknown[] = [
-      { role: 'user', content: 'private visible transcript' },
-    ]) => postAnthropicThroughProxy({
+    const send = (
+      model: string,
+      messages: unknown[] = [{ role: 'user', content: 'private visible transcript' }],
+      agentId = 'child-agent-7',
+    ) => postAnthropicThroughProxy({
       proxyUrl: wrapperEnv['HTTPS_PROXY']!,
       ca: certificates.caCert,
       headers: {
         authorization: 'Bearer private-anthropic-token',
         'x-claude-code-session-id': '11111111-1111-4111-8111-111111111111',
-        'x-claude-code-agent-id': 'child-agent-7',
+        'x-claude-code-agent-id': agentId,
       },
       body: {
         model,
@@ -157,19 +161,56 @@ describe('mixed-provider selective routing', () => {
       effort: 'high',
     });
     const encodedToolId = encodeToolUseId('call_1', openAiState);
+    const fableFirstTurn = [
+      { role: 'user', content: 'Fable turn one' },
+    ];
+    const fableToSolHistory = [
+      ...fableFirstTurn,
+      { role: 'assistant', content: [{ type: 'text', text: 'Fable visible reply' }] },
+      { role: 'user', content: 'Sol turn two' },
+    ];
+    const fableSolFableHistory = [
+      ...fableToSolHistory,
+      { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'private OpenAI thought', signature: openAiState },
+        { type: 'text', text: 'Sol visible reply' },
+        { type: 'tool_use', id: encodedToolId, name: 'Read', input: { file_path: 'README.md' } },
+      ] },
+      { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: encodedToolId, content: 'tool result visible' },
+      ] },
+      { role: 'user', content: 'Fable turn three' },
+    ];
+    const solFirstTurn = [
+      { role: 'user', content: 'Sol turn one' },
+    ];
+    const solToFableHistory = [
+      ...solFirstTurn,
+      { role: 'assistant', content: [{ type: 'text', text: 'Sol first visible reply' }] },
+      { role: 'user', content: 'Fable turn two' },
+    ];
+    const solFableSolHistory = [
+      ...solToFableHistory,
+      { role: 'assistant', content: [{ type: 'text', text: 'Fable second visible reply' }] },
+      { role: 'user', content: 'Sol turn three' },
+    ];
 
     try {
-      await expect(send('claude-fable-5')).resolves.toMatchObject({ statusCode: 200 });
-      await expect(send('sol')).resolves.toMatchObject({ statusCode: 200 });
-      await expect(send('claude-fable-5', [
-        { role: 'assistant', content: [
-          { type: 'thinking', thinking: 'private OpenAI thought', signature: openAiState },
-          { type: 'tool_use', id: encodedToolId, name: 'Read', input: {} },
-        ] },
-        { role: 'user', content: [
-          { type: 'tool_result', tool_use_id: encodedToolId, content: 'done' },
-        ] },
-      ])).resolves.toMatchObject({ statusCode: 200 });
+      // Claude parent -> GPT child -> Claude parent, including one settled tool call.
+      await expect(send('claude-fable-5', fableFirstTurn, 'claude-parent'))
+        .resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('sol', fableToSolHistory, 'gpt-child-from-claude'))
+        .resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('claude-fable-5', fableSolFableHistory, 'claude-parent'))
+        .resolves.toMatchObject({ statusCode: 200 });
+
+      // GPT parent -> Claude child -> GPT parent.
+      await expect(send('sol', solFirstTurn, 'gpt-parent'))
+        .resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('claude-fable-5', solToFableHistory, 'claude-child-from-gpt'))
+        .resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('sol', solFableSolHistory, 'gpt-parent'))
+        .resolves.toMatchObject({ statusCode: 200 });
       await expect(send('claude-fable-5', [{
         role: 'user',
         content: 'This session is being continued from a previous conversation that ran out of context. '
@@ -190,19 +231,26 @@ describe('mixed-provider selective routing', () => {
       expect(anthropicModels).toEqual([
         'claude-fable-5',
         'claude-fable-5',
+        'claude-fable-5',
         'claude-future-unknown',
       ]);
-      expect(adapterRequests).toHaveLength(1);
+      expect(adapterRequests).toHaveLength(3);
       expect(adapterRequests[0]?.body).toMatchObject({ model: 'sol' });
       expect(adapterRequests[0]?.ticket).toBe(ticket);
       expect(anthropicBodies[1]?.messages).toEqual([
+        ...fableToSolHistory,
         { role: 'assistant', content: [
-          expect.objectContaining({ type: 'tool_use', id: 'call_1', name: 'Read' }),
+          { type: 'text', text: 'Sol visible reply' },
+          { type: 'tool_use', id: 'call_1', name: 'Read', input: { file_path: 'README.md' } },
         ] },
         { role: 'user', content: [
-          expect.objectContaining({ type: 'tool_result', tool_use_id: 'call_1', content: 'done' }),
+          { type: 'tool_result', tool_use_id: 'call_1', content: 'tool result visible' },
         ] },
+        { role: 'user', content: 'Fable turn three' },
       ]);
+      expect(adapterRequests[0]?.body.messages).toEqual(fableToSolHistory);
+      expect(anthropicBodies[2]?.messages).toEqual(solToFableHistory);
+      expect(adapterRequests[2]?.body.messages).toEqual(solFableSolHistory);
       expect(JSON.stringify(anthropicBodies)).not.toContain('private-encrypted-reasoning');
       expect(JSON.stringify(anthropicBodies)).not.toContain('private OpenAI thought');
 
@@ -215,7 +263,15 @@ describe('mixed-provider selective routing', () => {
         })
         .filter(entry => !entry.event && entry.route)
         .map(entry => entry.route);
-      expect(routes).toEqual(['passthrough', 'translated', 'passthrough', 'passthrough']);
+      expect(routes).toEqual([
+        'passthrough',
+        'translated',
+        'passthrough',
+        'translated',
+        'passthrough',
+        'translated',
+        'passthrough',
+      ]);
       for (const secret of [
         'private-anthropic-token',
         'private-openai-token',
@@ -226,7 +282,17 @@ describe('mixed-provider selective routing', () => {
       ]) {
         expect(log).not.toContain(secret);
       }
-      expect(adapterRequests[0]?.agentId).toBe('child-agent-7');
+      expect(adapterRequests.map(request => request.agentId)).toEqual([
+        'gpt-child-from-claude',
+        'gpt-parent',
+        'gpt-parent',
+      ]);
+      expect(anthropicAgentIds).toEqual([
+        'claude-parent',
+        'claude-parent',
+        'claude-child-from-gpt',
+        'child-agent-7',
+      ]);
     } finally {
       await proxy.close();
       adapter.closeAllConnections();
