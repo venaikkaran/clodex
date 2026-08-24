@@ -76,19 +76,22 @@ export interface LaunchTicket {
   accountIds: Partial<Record<ManagedOAuthProviderId, string>>;
   accountLabel: string;
   processingMode: ApiProcessingMode;
+  nativeCompaction: boolean;
 }
 
 interface LaunchTicketPayload {
   pinnedAccountIds: LaunchTicket['accountIds'];
   processingMode: ApiProcessingMode;
+  nativeCompaction: boolean;
 }
 
 interface LaunchTicketWirePayload {
-  v: number;
+  v: 3 | 4;
   a: LaunchTicket['accountIds'];
   i: number;
   n: string;
   p?: 'fast';
+  c?: 0 | 1;
 }
 
 export function providerDisplayName(providerId: ManagedOAuthProviderId): string {
@@ -237,6 +240,7 @@ export class DaemonAccountService implements DaemonAccountController {
   createLaunchTicket(
     accountId?: string,
     processingMode: ApiProcessingMode = 'standard',
+    nativeCompaction?: boolean,
   ): LaunchTicket | null {
     const selected: LaunchTicket['accountIds'] = {};
     for (const providerId of MANAGED_PROVIDER_IDS) {
@@ -250,14 +254,19 @@ export class DaemonAccountService implements DaemonAccountController {
       selected[account.providerId] = account.id;
       pinned[account.providerId] = account.id;
     }
-    if (Object.keys(selected).length === 0 && processingMode === 'standard') return null;
+    if (
+      Object.keys(selected).length === 0
+      && processingMode === 'standard'
+      && nativeCompaction === undefined
+    ) return null;
     const ticketPayload: LaunchTicketWirePayload = {
-      v: 3,
+      v: nativeCompaction === undefined ? 3 : 4,
       a: pinned,
       i: this.dependencies.now(),
       n: randomBytes(12).toString('base64url'),
     };
     if (processingMode === 'fast') ticketPayload.p = 'fast';
+    if (nativeCompaction !== undefined) ticketPayload.c = nativeCompaction ? 1 : 0;
     const payload = Buffer.from(JSON.stringify(ticketPayload)).toString('base64url');
     const signature = createHmac('sha256', this.ticketKey).update(payload).digest('base64url');
     const labels = Object.values(selected).flatMap(id => {
@@ -269,6 +278,7 @@ export class DaemonAccountService implements DaemonAccountController {
       accountIds: selected,
       accountLabel: labels.join(', '),
       processingMode,
+      nativeCompaction: nativeCompaction === true,
     };
   }
 
@@ -290,9 +300,10 @@ export class DaemonAccountService implements DaemonAccountController {
         a?: unknown;
         i?: unknown;
         p?: unknown;
+        c?: unknown;
       } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
       if (
-        parsed.v !== 3
+        (parsed.v !== 3 && parsed.v !== 4)
         || !parsed.a
         || !isObject(parsed.a)
         || !isNumber(parsed.i)
@@ -300,6 +311,8 @@ export class DaemonAccountService implements DaemonAccountController {
         || parsed.i > this.dependencies.now() + 60_000
         || this.dependencies.now() - parsed.i > LAUNCH_TICKET_TTL_MS
         || (parsed.p !== undefined && parsed.p !== 'fast')
+        || (parsed.v === 3 && parsed.c !== undefined)
+        || (parsed.v === 4 && parsed.c !== 0 && parsed.c !== 1)
       ) return null;
       const pinnedAccountIds: LaunchTicket['accountIds'] = {};
       const parsedAccountIds = diagnosticRecord(parsed.a);
@@ -310,6 +323,7 @@ export class DaemonAccountService implements DaemonAccountController {
       return {
         pinnedAccountIds,
         processingMode: parsed.p === 'fast' ? 'fast' : 'standard',
+        nativeCompaction: parsed.v === 4 && parsed.c === 1,
       };
     } catch {
       return null;
@@ -336,8 +350,12 @@ export class DaemonAccountService implements DaemonAccountController {
     ) return route;
     const providerId = route.providerId;
     const launch = this.launchForTicket(ticket);
-    const launchRoute = providerId === 'openai-oauth' && launch?.processingMode === 'fast'
-      ? { ...route, processingMode: 'fast' as const }
+    const launchRoute = providerId === 'openai-oauth'
+      ? {
+          ...route,
+          ...(launch?.processingMode === 'fast' && { processingMode: 'fast' as const }),
+          nativeCompaction: launch?.nativeCompaction === true,
+        }
       : route;
     const managedAccounts = this.store.list(providerId);
     if (managedAccounts.length === 0) return launchRoute;

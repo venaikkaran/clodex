@@ -190,7 +190,7 @@ export function persistCompactionCheckpoint(
   }
   try {
     const persisted = saveStoredResponsesCheckpoint(checkpoint.checkpointStoreDir, {
-        version: 2,
+        version: 3,
         checkpointKey: checkpoint.key,
         lineageKey: checkpoint.lineageKey,
         requestInputHashes: checkpoint.requestInputHashes,

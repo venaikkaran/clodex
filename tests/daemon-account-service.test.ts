@@ -70,6 +70,38 @@ describe('DaemonAccountService launch tickets', () => {
     expect(service.accountForTicket(undefined)).toBeNull();
   });
 
+  it('signs the per-launch native compaction decision into resolved OpenAI routes', async () => {
+    const store = new DaemonAccountStore(
+      { CLODEX_HOME: root },
+      join(root, 'accounts.json'),
+    );
+    store.add({ label: 'One', authRef: 'keyring:one' });
+    const service = new DaemonAccountService(store, {
+      resolveCredential: async () => 'account-token',
+    });
+    const route = {
+      aliasId: 'claude-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'Sol',
+      upstreamUrl: 'https://example.test',
+      apiKey: 'boot-token',
+      modelFormat: 'openai' as const,
+      providerId: 'openai-oauth',
+      authType: 'oauth' as const,
+    };
+    const enabled = service.createLaunchTicket(undefined, 'standard', true)!;
+    const disabled = service.createLaunchTicket(undefined, 'standard', false)!;
+
+    expect(enabled.nativeCompaction).toBe(true);
+    expect(disabled.nativeCompaction).toBe(false);
+    await expect(service.routeForTicket(route, enabled.ticket))
+      .resolves.toEqual(expect.objectContaining({ nativeCompaction: true }));
+    await expect(service.routeForTicket(route, disabled.ticket))
+      .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+    await expect(service.routeForTicket(route, service.createLaunchTicket()!.ticket))
+      .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+  });
+
   it('validates durable tickets after a daemon restart and rejects tampering', () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },

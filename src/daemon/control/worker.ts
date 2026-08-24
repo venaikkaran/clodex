@@ -1,4 +1,4 @@
-import { isObject, isString } from '../../runtime/type-guards.js';
+import { isBoolean, isObject, isString } from '../../runtime/type-guards.js';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { VERSION } from '../../constants.js';
@@ -96,7 +96,22 @@ function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void 
           const accountId = isString(accountIdValue)
             ? accountIdValue
             : undefined;
-          return sendJson(201, accounts.createLaunchTicket(accountId));
+          const bodyRecord = body && isObject(body) ? diagnosticRecord(body) : undefined;
+          const fast = bodyRecord?.fast;
+          if (fast !== undefined && !isBoolean(fast)) {
+            return sendJson(400, { error: 'Launch fast mode must be a boolean' });
+          }
+          const nativeCompaction = bodyRecord?.nativeCompaction;
+          if (nativeCompaction !== undefined && !isBoolean(nativeCompaction)) {
+            return sendJson(400, { error: 'Launch native compaction must be a boolean' });
+          }
+          return sendJson(201, accounts.createLaunchTicket(
+            accountId,
+            fast === true ? 'fast' : 'standard',
+            nativeCompaction === undefined
+              ? undefined
+              : nativeCompaction && command.nativeCompactionCapable,
+          ));
         }
         return await forwardToMain(request);
       } catch (error) {

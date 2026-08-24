@@ -54,7 +54,10 @@ import {
   isClaudeCodeCompactRequest,
 } from '../sdk-adapter.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
-import { resolveOpenAiCompactionThreshold } from '../oauth/responses-compaction.js';
+import {
+  resolveOpenAiCompactionThreshold,
+  supportsOpenAiNativeCompaction,
+} from '../oauth/responses-compaction.js';
 import { tcpListenerUrlHost } from '../transport/listener-ready.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
 
@@ -602,6 +605,7 @@ async function getOrInitLanguageModel(
       headers: model.headers,
       useResponsesLite: model.useResponsesLite,
       openAiCompactThreshold: model.authType === 'oauth'
+        && supportsOpenAiNativeCompaction(upstreamModelId(model), model.useResponsesLite)
         ? resolveOpenAiCompactionThreshold(model.contextWindow)
         : undefined,
       openAiContextWindow: model.authType === 'oauth'

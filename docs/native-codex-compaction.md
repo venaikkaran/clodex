@@ -53,6 +53,10 @@ Clodex the canonical state needed for durable checkpoint recovery.
 Clodex-launched children set `CLODEX_NATIVE_CONTEXT_OWNER=1` only when native
 compaction is enabled and every selectable route is a compatible OpenAI OAuth
 Responses route.
+For shared-daemon launches, this decision is signed into the local launch
+ticket. Each launch therefore honors its own `CLODEX_OPENAI_COMPACTION=0`
+without restarting the daemon, and ordinary upstream requests cannot choose
+the owner mode.
 The patched Claude binary then leaves automatic/precomputed compaction, the
 local blocking guard, and Claude's local context-window override disabled for
 that child. Manual `/compact` remains available. Native OpenAI compaction at
@@ -71,6 +75,9 @@ messages, assistant/tool state, and OpenAI's opaque compaction item. Clodex
 creates the directory with mode `0700` and files with mode `0600`, rejects
 symlinked stores, limits each file to 64 MiB, and removes checkpoints after seven
 days on the next checkpoint scan. Keep the Clodex home directory private.
+Checkpoint store version 3 adds session/agent identity to the partition key.
+Older unscoped files are not adopted; Clodex removes them on the next store
+scan so they cannot cross an identity boundary.
 
 With native ownership enabled, Claude-initiated `/compact` uses native OpenAI
 compaction. Clodex does not send the full transcript to a model with summary

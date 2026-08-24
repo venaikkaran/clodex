@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import {
   deleteStoredResponsesCheckpoint,
+  loadStoredResponsesCheckpoint,
   loadStoredResponsesCheckpoints,
   saveStoredResponsesCheckpoint,
   type StoredResponsesCheckpoint,
@@ -24,7 +25,7 @@ function checkpoint(
   lastUsedAt = Date.now(),
 ): StoredResponsesCheckpoint {
   return {
-    version: 2,
+    version: 3,
     checkpointKey,
     lineageKey,
     requestInputHashes: ['1'.repeat(16)],
@@ -100,7 +101,7 @@ describe('Responses checkpoint store', () => {
       { lastInputTokens: -1 },
       { postCompactionInputTokens: 1.5 },
       { nextCompactionInputTokens: 0 },
-      { lastUsedAt: now + 1 },
+      { lastUsedAt: now + 60_000 },
       { requestInputHashes: ['not-a-hash'] },
       { expectedAssistantHashes: ['f'.repeat(17)] },
       { claudeCompactionSummaryHash: 'short' },
@@ -116,10 +117,36 @@ describe('Responses checkpoint store', () => {
     }
     expect(readdirSync(directory)).toEqual([]);
 
-    const future = checkpoint('f'.repeat(64), randomUUID(), now + 1);
-    const name = `${future.checkpointKey}-${future.lineageKey}.json`;
+    const future = checkpoint('f'.repeat(64), randomUUID(), now + 60_000);
+    const name = `v3-${future.checkpointKey}-${future.lineageKey}.json`;
     writeFileSync(join(directory, name), JSON.stringify(future), { mode: 0o600 });
     expect(loadStoredResponsesCheckpoints(directory, now, 10_000)).toEqual([]);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('purges legacy version 2 checkpoints instead of adopting unscoped state', () => {
+    const directory = storeDirectory('checkpoint-v2-upgrade');
+    const value = checkpoint('8'.repeat(64));
+    const name = `${value.checkpointKey}-${value.lineageKey}.json`;
+    writeFileSync(join(directory, name), JSON.stringify({ ...value, version: 2 }), { mode: 0o600 });
+
+    expect(loadStoredResponsesCheckpoints(directory, value.lastUsedAt + 1, 10_000)).toEqual([]);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('rejects checkpoints whose embedded identity differs from the filename', () => {
+    const directory = storeDirectory('checkpoint-renamed');
+    const value = checkpoint('6'.repeat(64));
+    const copiedKey = '7'.repeat(64);
+    const copiedLineage = randomUUID();
+    const name = `v3-${copiedKey}-${copiedLineage}.json`;
+    writeFileSync(join(directory, name), JSON.stringify(value), { mode: 0o600 });
+
+    expect(loadStoredResponsesCheckpoint(directory, copiedKey, copiedLineage)).toBeUndefined();
+    expect(readdirSync(directory)).toEqual([]);
+
+    writeFileSync(join(directory, name), JSON.stringify(value), { mode: 0o600 });
+    expect(loadStoredResponsesCheckpoints(directory, value.lastUsedAt + 1, 10_000)).toEqual([]);
     expect(readdirSync(directory)).toEqual([]);
   });
 
@@ -164,7 +191,7 @@ describe('Responses checkpoint store', () => {
     }
     expect(readdirSync(directory)).toHaveLength(5);
     for (const name of readdirSync(directory)) {
-      expect(readFileSync(join(directory, name), 'utf8')).toContain('"version":2');
+      expect(readFileSync(join(directory, name), 'utf8')).toContain('"version":3');
     }
   });
 });

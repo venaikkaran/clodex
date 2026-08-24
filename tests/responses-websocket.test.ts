@@ -2211,7 +2211,7 @@ beforeEach(() => {
     // SAFETY: The synthetic summary is always long enough to produce an anchor hash.
     const summaryHash = compactionSummaryHash(summaryText)!;
     expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
-      version: 2,
+      version: 3,
       checkpointKey,
       lineageKey: randomUUID(),
       requestInputHashes: [checkpointItemHash(originalUser)],
@@ -2313,7 +2313,7 @@ beforeEach(() => {
     // SAFETY: The synthetic summary is always long enough to produce an anchor hash.
     const summaryHash = compactionSummaryHash(summaryText)!;
     expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
-      version: 2,
+      version: 3,
       checkpointKey,
       lineageKey: randomUUID(),
       requestInputHashes: [checkpointItemHash(originalUser)],
@@ -4137,7 +4137,7 @@ beforeEach(() => {
       { type: 'compaction', encrypted_content: `external-${initialStore}` },
     ];
     expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
-      version: 2,
+      version: 3,
       checkpointKey,
       lineageKey: randomUUID(),
       requestInputHashes: [checkpointItemHash(user)],
@@ -4194,7 +4194,7 @@ beforeEach(() => {
     )!;
     const compactedInput = [user, { type: 'compaction', encrypted_content: 'durable-native-state' }];
     expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
-      version: 2,
+      version: 3,
       checkpointKey,
       lineageKey: randomUUID(),
       requestInputHashes: requestInput.map(checkpointItemHash),
@@ -4271,7 +4271,7 @@ beforeEach(() => {
       { accountId },
     )!;
     saveStoredResponsesCheckpoint(checkpointStoreDir, {
-      version: 2,
+      version: 3,
       checkpointKey,
       lineageKey: randomUUID(),
       requestInputHashes: [checkpointItemHash(user)],

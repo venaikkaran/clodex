@@ -65,7 +65,10 @@ import {
   normalizeAnthropicGatewayPath,
 } from '../providers/anthropic-endpoints.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
-import { resolveOpenAiCompactionThreshold } from '../oauth/responses-compaction.js';
+import {
+  resolveOpenAiCompactionThreshold,
+  supportsOpenAiNativeCompaction,
+} from '../oauth/responses-compaction.js';
 import { resolveContextWindow } from '../models/context-window.js';
 import { getOrCreateProxyToken } from './token.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
@@ -378,6 +381,8 @@ export interface ProxyRoute {
   metricsAccountId?: string;
   /** Per-launch OpenAI processing mode. It must never be stored on the shared catalog route. */
   processingMode?: ApiProcessingMode;
+  /** Signed per-launch native-compaction decision. Undefined uses this process's environment. */
+  nativeCompaction?: boolean;
   providerData?: Record<string, ProviderDataValue>;
   /** Resolves the current OAuth token before dispatch and once more after an upstream HTTP 401. */
   refreshToken?: (rejectedAccessToken?: string) => Promise<string | null>;
@@ -920,7 +925,10 @@ export async function startProxyCatalog(
             headers: route.headers,
             useResponsesLite: route.useResponsesLite,
             openAiCompactThreshold: openAiOAuth
-              ? resolveOpenAiCompactionThreshold(route.contextWindow)
+              && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite)
+              ? resolveOpenAiCompactionThreshold(route.contextWindow, route.nativeCompaction === undefined
+                  ? process.env
+                  : { ...process.env, CLODEX_OPENAI_COMPACTION: route.nativeCompaction ? '1' : '0' })
               : undefined,
             openAiContextWindow: openAiOAuth ? resolveContextWindow(route.realModelId, route.contextWindow) : undefined,
             onDebug: (msg: string) => plog(() => msg),

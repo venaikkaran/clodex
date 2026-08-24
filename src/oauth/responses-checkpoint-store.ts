@@ -15,21 +15,26 @@ import { isNumber, isObject, isString } from '../runtime/type-guards.js';
 import type { PromptFieldHashes } from './responses-websocket/fingerprint.js';
 import type { JsonObject, JsonValue } from './responses-websocket/types.js';
 
-const STORE_VERSION = 2;
+// Version 3 partitions durable state by Claude session/agent identity. Version
+// 2 files are deliberately rejected and expire or are purged when inspected.
+const STORE_VERSION = 3;
 // Native compact output can legitimately retain a large, dependency-closed
 // tool tail (screenshots and workflow results are the common case). Refusing
 // those records makes an otherwise healthy session unrecoverable after a
 // daemon restart. Keep a defensive bound, but size it for real Claude sessions.
 const MAX_CHECKPOINT_FILE_BYTES = 64 * 1024 * 1024;
 const CHECKPOINT_FILE_SUFFIX = '.json';
+const CHECKPOINT_FILE_PREFIX = `v${STORE_VERSION}-`;
 const CHECKPOINT_KEY_PATTERN = /^[a-f0-9]{64}$/;
 const ITEM_HASH_PATTERN = /^[a-f0-9]{16}$/;
 const SUMMARY_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const PROMPT_FIELD_HASH_PATTERN = /^[a-f0-9]{12}$/;
 const ITEM_KIND_PATTERN = /^[a-zA-Z0-9_.:-]{1,80}$/;
 const LINEAGE_KEY_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const CHECKPOINT_FILE_PATTERN =
-  /^[a-f0-9]{64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.json$/;
+const CHECKPOINT_IDENTITY_PATTERN =
+  '[a-f0-9]{64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\\.json';
+const CHECKPOINT_FILE_PATTERN = new RegExp(`^${CHECKPOINT_FILE_PREFIX}${CHECKPOINT_IDENTITY_PATTERN}$`);
+const LEGACY_CHECKPOINT_FILE_PATTERN = new RegExp(`^${CHECKPOINT_IDENTITY_PATTERN}$`);
 
 export interface StoredResponsesCheckpointFile {
   checkpointKey: string;
@@ -131,13 +136,13 @@ function checkpointPath(directory: string, checkpointKey: string, lineageKey: st
   if (!CHECKPOINT_KEY_PATTERN.test(checkpointKey) || !LINEAGE_KEY_PATTERN.test(lineageKey)) {
     throw new Error('Invalid Responses checkpoint identity');
   }
-  return join(directory, `${checkpointKey}-${lineageKey}${CHECKPOINT_FILE_SUFFIX}`);
+  return join(directory, `${CHECKPOINT_FILE_PREFIX}${checkpointKey}-${lineageKey}${CHECKPOINT_FILE_SUFFIX}`);
 }
 
 function checkpointIdentity(name: string): Pick<StoredResponsesCheckpointFile, 'checkpointKey' | 'lineageKey'> | undefined {
   if (!CHECKPOINT_FILE_PATTERN.test(name)) return undefined;
-  const checkpointKey = name.slice(0, 64);
-  const lineageKey = name.slice(65, -CHECKPOINT_FILE_SUFFIX.length);
+  const checkpointKey = name.slice(CHECKPOINT_FILE_PREFIX.length, CHECKPOINT_FILE_PREFIX.length + 64);
+  const lineageKey = name.slice(CHECKPOINT_FILE_PREFIX.length + 65, -CHECKPOINT_FILE_SUFFIX.length);
   return { checkpointKey, lineageKey };
 }
 
@@ -163,6 +168,10 @@ export function loadStoredResponsesCheckpoints(
   try { chmodSync(directory, 0o700); } catch { /* best effort */ }
   const loaded: StoredResponsesCheckpoint[] = [];
   for (const name of readdirSync(directory)) {
+    if (LEGACY_CHECKPOINT_FILE_PATTERN.test(name)) {
+      rmSync(join(directory, name), { force: true });
+      continue;
+    }
     // Never inspect or delete unrelated JSON files if a user points the store
     // at a broader directory by mistake.
     if (!CHECKPOINT_FILE_PATTERN.test(name)) continue;
@@ -174,7 +183,14 @@ export function loadStoredResponsesCheckpoints(
         continue;
       }
       const parsed: JsonValue = JSON.parse(readFileSync(path, 'utf8'));
-      if (!isStoredCheckpoint(parsed, now) || now - parsed.lastUsedAt >= ttlMs) {
+      const identity = checkpointIdentity(name);
+      if (
+        !identity
+        || !isStoredCheckpoint(parsed, now)
+        || parsed.checkpointKey !== identity.checkpointKey
+        || parsed.lineageKey !== identity.lineageKey
+        || now - parsed.lastUsedAt >= ttlMs
+      ) {
         rmSync(path, { force: true });
         continue;
       }
@@ -199,6 +215,10 @@ export function listStoredResponsesCheckpointFiles(
   try { chmodSync(directory, 0o700); } catch { /* best effort */ }
   const files: StoredResponsesCheckpointFile[] = [];
   for (const name of readdirSync(directory)) {
+    if (LEGACY_CHECKPOINT_FILE_PATTERN.test(name)) {
+      rmSync(join(directory, name), { force: true });
+      continue;
+    }
     const identity = checkpointIdentity(name);
     if (!identity) continue;
     const path = join(directory, name);
@@ -231,7 +251,15 @@ export function loadStoredResponsesCheckpoint(
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_CHECKPOINT_FILE_BYTES) return undefined;
     const parsed: JsonValue = JSON.parse(readFileSync(path, 'utf8'));
-    return isStoredCheckpoint(parsed, Date.now()) ? parsed : undefined;
+    if (
+      !isStoredCheckpoint(parsed, Date.now())
+      || parsed.checkpointKey !== checkpointKey
+      || parsed.lineageKey !== lineageKey
+    ) {
+      rmSync(path, { force: true });
+      return undefined;
+    }
+    return parsed;
   } catch {
     return undefined;
   }
@@ -267,7 +295,7 @@ export function saveStoredResponsesCheckpoint(
         }
       })
       .filter((candidate): candidate is { name: string; path: string; mtimeMs: number } => Boolean(candidate));
-    const partitionPrefix = `${checkpoint.checkpointKey}-`;
+    const partitionPrefix = `${CHECKPOINT_FILE_PREFIX}${checkpoint.checkpointKey}-`;
     const partitionExcess = files
       .filter(candidate => candidate.name.startsWith(partitionPrefix))
       .toSorted((left, right) => right.mtimeMs - left.mtimeMs)

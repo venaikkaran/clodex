@@ -27,6 +27,44 @@ const OPENAI_COMPACTION_REARM_MIN_TOKENS = 16_000;
 // Prefer preserving the thread over failing a healthy but slow compaction.
 export const RESPONSES_COMPACT_TIMEOUT_MS = NATIVE_COMPACTION_TIMEOUT_MS;
 
+const OPENAI_NATIVE_COMPACTION_MODELS = new Map<string, boolean>([
+  ['gpt-5.6-sol', false],
+  ['gpt-5.6-terra', false],
+  ['gpt-5.6-luna', true],
+  ['gpt-5.5', false],
+  ['gpt-5.4', false],
+  ['gpt-5.4-mini', false],
+  ['gpt-5', false],
+  ['o4-mini', false],
+  ['o3', false],
+  ['o3-mini', false],
+  ['o1', false],
+  ['o1-mini', false],
+]);
+
+/** Models whose ChatGPT OAuth Responses contract is proven to support /responses/compact. */
+export function supportsOpenAiNativeCompaction(
+  modelId: string,
+  useResponsesLite = false,
+): boolean {
+  return OPENAI_NATIVE_COMPACTION_MODELS.get(modelId.toLowerCase()) === useResponsesLite;
+}
+
+export function supportsOpenAiNativeCompactionRoute(route: {
+  providerId?: string;
+  authType?: string;
+  modelFormat: string;
+  npm?: string;
+  realModelId: string;
+  useResponsesLite?: boolean;
+}): boolean {
+  return route.providerId === 'openai-oauth'
+    && route.authType === 'oauth'
+    && route.modelFormat === 'openai'
+    && route.npm === '@ai-sdk/openai'
+    && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite);
+}
+
 export interface ResponsesCompactionUsage {
   inputTokens: number;
   cachedTokens: number;

@@ -80,6 +80,7 @@ describe('isolated daemon control plane', () => {
         snapshot: () => ({ models: [] }),
         setEnabled: async () => ({ models: [] }),
       },
+      nativeCompactionCapable: true,
       requestRestart: vi.fn(),
       requestStop: vi.fn(),
       workerEnv: env,
@@ -95,11 +96,12 @@ describe('isolated daemon control plane', () => {
         durationMs: number;
         healthStatus: number;
         attachStatus: number;
-        attach: { ticket?: string };
+        attach: { ticket?: string; nativeCompaction?: boolean };
       };
       expect(result.healthStatus).toBe(200);
       expect(result.attachStatus).toBe(201);
       expect(result.attach.ticket).toMatch(/^[^.]+\.[^.]+$/);
+      expect(result.attach.nativeCompaction).toBe(true);
       expect(result.durationMs).toBeLessThan(750);
       await expect(daemonControlRequest('/v1/status', { socketPath }))
         .resolves.toMatchObject({ ready: true, port: 17647 });

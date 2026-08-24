@@ -58,6 +58,23 @@ describe('catalogUsesNativeContextOwner', () => {
       npm: '@ai-sdk/openai',
       realModelId: 'davinci-002',
     }])).toBe(false);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      realModelId: 'gpt-future-unproven',
+    }], enabled)).toBe(false);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      realModelId: 'gpt-5.6-luna',
+      useResponsesLite: true,
+    }], enabled)).toBe(true);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      realModelId: 'gpt-5.6-luna',
+    }], enabled)).toBe(false);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      useResponsesLite: true,
+    }], enabled)).toBe(false);
     expect(catalogUsesNativeContextOwner([], enabled)).toBe(false);
   });
 });

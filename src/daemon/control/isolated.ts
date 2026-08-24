@@ -97,6 +97,7 @@ export async function startIsolatedDaemonControlApi(
     type: 'start',
     socketPath: options.socketPath,
     runtime: options.runtime,
+    nativeCompactionCapable: options.nativeCompactionCapable === true,
   } satisfies ControlWorkerCommand, []);
 
   const startupTimeoutMs = options.startupTimeoutMs ?? 5_000;

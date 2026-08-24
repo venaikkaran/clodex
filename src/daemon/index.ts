@@ -40,6 +40,10 @@ import {
   uninstallDaemonLaunchAgent,
 } from './launch-agent.js';
 import { createDaemonAccountController } from './account-service.js';
+import {
+  resolveOpenAiCompactionThreshold,
+  supportsOpenAiNativeCompactionRoute,
+} from '../oauth/responses-compaction.js';
 import { createDaemonSecondwindService } from './secondwind.js';
 import { createDaemonClaudeModelController } from './model-service.js';
 import { loadPreferences, savePreferences } from '../config/config.js';
@@ -417,6 +421,14 @@ async function runDaemonProcess(): Promise<number> {
       secondwind,
       diagnosticLogs,
       models,
+      nativeCompactionCapable: loaded.routes.length > 0
+        && loaded.routes.every(route => (
+          supportsOpenAiNativeCompactionRoute(route)
+          && resolveOpenAiCompactionThreshold(route.contextWindow, {
+            ...process.env,
+            CLODEX_OPENAI_COMPACTION: '1',
+          }) !== undefined
+        )),
       requestRestart,
       requestStop: requestShutdown,
     });

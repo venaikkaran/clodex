@@ -20,6 +20,7 @@ export type ControlWorkerCommand =
       type: 'start';
       socketPath: string;
       runtime: DaemonRuntimeState;
+      nativeCompactionCapable: boolean;
     }
   | { type: 'response'; response: SerializedControlResponse }
   | { type: 'close' };

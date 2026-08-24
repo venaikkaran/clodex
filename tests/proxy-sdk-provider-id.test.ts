@@ -33,7 +33,12 @@ vi.mock('../src/sdk-adapter.js', () => {
   };
 });
 
-function postToProxy(port: number, token: string, body: JsonValue): Promise<{ status: number; body: string }> {
+function postToProxy(
+  port: number,
+  token: string,
+  body: JsonValue,
+  launchTicket?: string,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(body);
     const req = http.request(
@@ -47,6 +52,7 @@ function postToProxy(port: number, token: string, body: JsonValue): Promise<{ st
           authorization: `Bearer ${token}`,
           'anthropic-version': '2023-06-01',
           'content-length': Buffer.byteLength(payload),
+          ...(launchTicket && { 'x-clodex-launch-ticket': launchTicket }),
         },
       },
       (res) => {
@@ -129,6 +135,54 @@ describe('SDK proxy provider identity', () => {
     expect(res.status, res.body).toBe(200);
     expect(createLanguageModel).toHaveBeenCalledWith(expect.objectContaining({
       openAiCompactThreshold: 244_800,
+    }));
+  });
+
+  it('uses the signed per-launch decision instead of the running daemon environment', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '0';
+    const route: ProxyRoute = {
+      aliasId: 'anthropic-openai-oauth__gpt-5.6-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'GPT-5.6 Sol',
+      upstreamUrl: '',
+      apiKey: 'oauth-token',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai',
+      providerId: 'openai-oauth',
+      authType: 'oauth',
+      contextWindow: 272_000,
+    };
+    const handle = await startProxyCatalog(
+      [route],
+      route.aliasId,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async (resolved, context) => ({
+        ...resolved,
+        nativeCompaction: context.launchTicket === 'enabled',
+      }),
+    );
+    const body = {
+      model: route.aliasId,
+      max_tokens: 100,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    };
+
+    const enabled = await postToProxy(handle.port, handle.token, body, 'enabled');
+    expect(enabled.status, enabled.body).toBe(200);
+    expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      openAiCompactThreshold: 244_800,
+    }));
+
+    const disabled = await postToProxy(handle.port, handle.token, body, 'disabled');
+    await handle.close();
+    expect(disabled.status, disabled.body).toBe(200);
+    expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      openAiCompactThreshold: undefined,
     }));
   });
 });

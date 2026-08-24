@@ -38,11 +38,12 @@ export interface DaemonAccountController {
   list(): Promise<DaemonAccountView[]> | DaemonAccountView[];
   select(id: string): Promise<void> | void;
   refreshUsage?(): Promise<void>;
-  createLaunchTicket(accountId?: string, processingMode?: ApiProcessingMode): {
+  createLaunchTicket(accountId?: string, processingMode?: ApiProcessingMode, nativeCompaction?: boolean): {
     ticket: string;
     accountIds: Partial<Record<'openai-oauth' | 'xai-oauth', string>>;
     accountLabel: string;
     processingMode: ApiProcessingMode;
+    nativeCompaction: boolean;
   } | null;
 }
 
@@ -69,6 +70,7 @@ export interface DaemonControlApiOptions {
   secondwind: DaemonSecondwindController;
   diagnosticLogs: DaemonDiagnosticLogController;
   models: DaemonClaudeModelController;
+  nativeCompactionCapable?: boolean;
   requestRestart: () => void;
   requestStop: () => void;
 }
@@ -228,9 +230,16 @@ export async function dispatchDaemonControlRequest(
         if (fast !== undefined && !isBoolean(fast)) {
           return sendJson(400, { error: 'Launch fast mode must be a boolean' });
         }
+        const nativeCompaction = bodyRecord?.nativeCompaction;
+        if (nativeCompaction !== undefined && !isBoolean(nativeCompaction)) {
+          return sendJson(400, { error: 'Launch native compaction must be a boolean' });
+        }
         return sendJson(201, options.accounts.createLaunchTicket(
           accountId,
           fast === true ? 'fast' : 'standard',
+          nativeCompaction === undefined
+            ? undefined
+            : nativeCompaction && options.nativeCompactionCapable === true,
         ));
       }
       const accountSelect = url.pathname.match(/^\/v1\/accounts\/([^/]+)\/select$/);

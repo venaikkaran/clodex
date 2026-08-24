@@ -11,7 +11,7 @@ const attach = await fetch('http://clodex.local/v1/launches/attach', {
   unix: socketPath,
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: '{}',
+  body: JSON.stringify({ nativeCompaction: true }),
   signal: AbortSignal.timeout(750),
 });
 console.log(JSON.stringify({

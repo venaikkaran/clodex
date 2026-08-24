@@ -47,6 +47,7 @@ import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 interface LaunchAttachRequest {
   accountId?: string;
   fast?: true;
+  nativeCompaction: boolean;
 }
 
 function requestedClaudeModel(args: string[]): string | undefined {
@@ -106,17 +107,24 @@ async function runClaudeDaemonEndpointCommand(
   }
 
   let launchTicket: string | undefined;
+  let nativeContextOwner = false;
   try {
-    const body: LaunchAttachRequest = {};
+    const body: LaunchAttachRequest = {
+      nativeCompaction: process.env['CLODEX_OPENAI_COMPACTION']?.trim() !== '0',
+    };
     if (process.env['CLODEX_ACCOUNT']) body.accountId = process.env['CLODEX_ACCOUNT'];
     if (parsed.fast) body.fast = true;
-    const attached = await daemonControlRequest<{ ticket: string } | null>('/v1/launches/attach', {
+    const attached = await daemonControlRequest<{
+      ticket: string;
+      nativeCompaction: boolean;
+    } | null>('/v1/launches/attach', {
       method: 'POST',
       body,
       socketPath: runtime.controlSocketPath,
       timeoutMs: 5_000,
     });
     launchTicket = attached?.ticket;
+    nativeContextOwner = attached?.nativeCompaction === true;
   } catch (error) {
     p.log.error(`Could not attach the OpenAI account: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
@@ -145,7 +153,7 @@ async function runClaudeDaemonEndpointCommand(
     runtime.port,
     route?.contextWindow,
     true,
-    catalogUsesNativeContextOwner(loaded.routes),
+    nativeContextOwner,
     runtime.builtinModelOverrides,
   );
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
