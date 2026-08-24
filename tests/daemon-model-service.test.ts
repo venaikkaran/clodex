@@ -54,6 +54,7 @@ function harness(
   let preferences: UserPreferences = {
     favoriteModels: initial,
     builtinModelOverrides,
+    effortPolicy: 'provider-default',
     modelAliases: [
       {
         name: 'sol',
@@ -70,6 +71,7 @@ function harness(
     preferences.favoriteModels ?? [],
     preferences.modelAliases ?? [],
     preferences.builtinModelOverrides ?? {},
+    preferences.effortPolicy ?? 'provider-default',
   ]);
   const loadRoutes = vi.fn(async (): Promise<LoadedHttpProxyRoutes> => {
     const favorites = preferences.favoriteModels ?? [];
@@ -84,6 +86,7 @@ function harness(
       unavailableAliases: [],
       favoriteCount: favorites.length,
       builtinModelOverrides: preferences.builtinModelOverrides ?? {},
+      effortPolicy: preferences.effortPolicy,
     };
   });
   const dependencies: ModelServiceDependencies = {
@@ -124,6 +127,9 @@ function harness(
     replaceCatalog,
     publishBuiltinModelOverrides,
     catalogChanged,
+    saveEffortPolicy: effortPolicy => {
+      preferences = { ...preferences, effortPolicy };
+    },
   };
   return {
     service: new DaemonClaudeModelService(dependencies),
@@ -157,6 +163,22 @@ describe('daemon Claude model service', () => {
         enabled: false,
       }),
     ]));
+  });
+
+  it('changes only the daemon effort policy snapshot', () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+
+    expect(state.service.setEffortPolicy('down').effortPolicy).toBe('down');
+    expect(state.preferences()).toMatchObject({
+      effortPolicy: 'down',
+      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      builtinModelOverrides: {},
+    });
+    expect(state.loadRoutes).not.toHaveBeenCalled();
+    expect(state.replaceCatalog).not.toHaveBeenCalled();
+    expect(state.publishBuiltinModelOverrides).not.toHaveBeenCalled();
   });
 
   it('patches Claude and atomically replaces the live catalog after enabling a model', async () => {

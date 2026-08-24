@@ -518,6 +518,45 @@ it('logs inference routing metadata without request content', async () => {
     expect(upstream.requests).toHaveLength(2);
   });
 
+  it('runs strict beta policy after rewriting Anthropic effort', async () => {
+    const upstream = await startUpstream({ id: 'msg-combined', type: 'message' });
+    handles.push(upstream);
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([
+        model('claude-sonnet-4-6', 'anthropic', 'anthropic', { baseUrl: upstream.baseUrl }),
+      ]),
+      effortPolicy: 'down',
+    });
+
+    const response = await fetch(`${server.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-beta': 'interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        stream: true,
+        output_config: { effort: 'xhigh' },
+        thinking: { type: 'enabled', budget_tokens: 8_000, display: 'omitted' },
+        tools: [{ name: 'Read', input_schema: {} }],
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    await response.arrayBuffer();
+
+    expect(response.status).toBe(200);
+    expect(upstream.requests[0]).toMatchObject({
+      anthropicBeta: 'thinking-token-count-2026-05-13',
+      body: {
+        output_config: { effort: 'high' },
+        thinking: { type: 'adaptive', display: 'omitted' },
+      },
+    });
+    expect((upstream.requests[0]?.body as { thinking?: object }).thinking)
+      .not.toHaveProperty('budget_tokens');
+  });
+
   it('forwards anonymous Anthropic-native messages without authentication headers', async () => {
     const upstream = await startUpstream({
       id: 'msg-anonymous',

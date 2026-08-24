@@ -14,6 +14,7 @@ vi.mock('../src/daemon/index.js', () => ({
 }));
 
 import { runCatalogCommand } from '../src/cli/args.js';
+import { runModelsCommand } from '../src/cli/models-command.js';
 import { runProfilesCommand } from '../src/cli/profiles-command.js';
 import {
   loadPreferences,
@@ -83,6 +84,17 @@ describe('profile daemon reload', () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  it('reloads a running daemon after the effort policy changes', async () => {
+    daemon.restart.mockResolvedValue(true);
+
+    expect(await runCatalogCommand(
+      () => runModelsCommand({ effortPolicy: 'down' }),
+      '/tmp/clodex-cli.js',
+    )).toBe(0);
+    expect(loadPreferences().effortPolicy).toBe('down');
+    expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
   });
 
   it('does not start a daemon when none is running', async () => {

@@ -64,6 +64,7 @@ describe('HTTP proxy startup model list', () => {
       unsupported: [],
       unavailableAliases: [],
       favoriteCount: 1,
+      builtinModelOverrides: {},
     };
 
     const options = buildConfiguredHttpProxyOptions(

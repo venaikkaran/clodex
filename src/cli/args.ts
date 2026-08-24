@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { readFileSync } from 'node:fs';
 import type { ParsedArgs, UserPreferences } from '../types.js';
-import { isObject } from '../runtime/type-guards.js';
+import { isObject, isString } from '../runtime/type-guards.js';
 import { restartDaemonIfRunning } from '../daemon/index.js';
 import { getConfigPath, getProvidersPath } from '../config/paths.js';
 import { resolveCliRuntimePaths } from './runtime-paths.js';
@@ -27,7 +27,7 @@ function routingPreferencesSnapshot(): string {
   try {
     const preferences: UserPreferences | null = JSON.parse(raw);
     if (!preferences || !isObject(preferences)) return raw;
-    const effortPolicy = typeof preferences.effortPolicy === 'string'
+    const effortPolicy = isString(preferences.effortPolicy)
       && isUnsupportedEffortPolicy(preferences.effortPolicy)
       ? preferences.effortPolicy
       : DEFAULT_UNSUPPORTED_EFFORT_POLICY;
