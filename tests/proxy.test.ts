@@ -331,6 +331,34 @@ describe('aliasModelId', () => {
 });
 
 describe('SDK anonymous route handling', () => {
+  it('returns 400 before dispatch when exact effort is unsupported by the final route', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'saved-gpt',
+      realModelId: 'gpt-5.5',
+      displayName: 'GPT-5.5',
+      upstreamUrl: '',
+      apiKey: 'provider-key',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai',
+      providerId: 'openai',
+    };
+    const handle = await startProxyCatalog(
+      [route], route.aliasId, false, undefined, undefined, undefined,
+      undefined, undefined, 0, undefined, undefined, { effortPolicy: 'exact' },
+    );
+    try {
+      const response = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        output_config: { effort: 'max' },
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(response.status).toBe(400);
+      expect(response.body).toContain('Effort \\"max\\" is not supported');
+    } finally {
+      await handle.close();
+    }
+  });
+
   afterEach(() => {
     restoreTestGlobals();
   });
@@ -359,6 +387,47 @@ describe('SDK anonymous route handling', () => {
     await handle.close();
     expect(res.status).toBe(502);
     expect(res.body).not.toContain('Missing API key');
+  });
+
+  it('translates resolved effort on an Anthropic passthrough route', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'anthropic-native__claude-sonnet-4-6',
+      realModelId: 'claude-sonnet-4-6',
+      displayName: 'Claude Sonnet 4.6',
+      upstreamUrl: 'https://anthropic.example',
+      apiKey: 'provider-key',
+      modelFormat: 'anthropic',
+      providerId: 'anthropic',
+    };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      id: 'msg_effort', type: 'message', role: 'assistant', content: [],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    stubTestGlobal('fetch', fetchMock);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const handle = await startProxyCatalog(
+      [route], route.aliasId, false, undefined, undefined, undefined,
+      undefined, undefined, 0, undefined, undefined, { effortPolicy: 'down' },
+    );
+    try {
+      const response = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        output_config: { effort: 'max' },
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers['x-clodex-effort-resolution']).toContain('resolved=high');
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const forwarded = JSON.parse(String(init.body));
+      expect(forwarded.thinking).toEqual({ type: 'adaptive', effort: 'high' });
+      expect(forwarded.output_config).toBeUndefined();
+      expect(stderr).toHaveBeenCalledOnce();
+    } finally {
+      await handle.close();
+      stderr.mockRestore();
+      restoreTestGlobals();
+    }
   });
 
   it('forwards anonymous Anthropic routes without authentication headers', async () => {

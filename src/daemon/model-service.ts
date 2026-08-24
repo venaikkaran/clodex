@@ -2,6 +2,7 @@ import {
   loadPreferences,
   loadRoutingRevision,
   restoreFavoriteModelsIfRoutingUnchanged,
+  savePreferences,
   setFavoriteModelEnabled,
   type SetFavoriteModelEnabledResult,
 } from '../config/config.js';
@@ -18,6 +19,10 @@ import { runPatchCommand } from '../patcher/index.js';
 import type { ProxyHandle } from '../proxy/index.js';
 import { loadRegistry } from '../registry/io.js';
 import type { BuiltinModelOverrides, FavoriteModel, UserPreferences } from '../types.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 
 const OPENAI_PROVIDER_ID = 'openai-oauth';
 
@@ -32,6 +37,7 @@ export interface DaemonClaudeModelView {
 
 export interface DaemonClaudeModelSnapshot {
   models: DaemonClaudeModelView[];
+  effortPolicy: UnsupportedEffortPolicy;
 }
 
 export interface ModelServiceDependencies {
@@ -43,6 +49,7 @@ export interface ModelServiceDependencies {
   ) => SetFavoriteModelEnabledResult;
   restoreFavorites: (expectedRevision: string, replacement: FavoriteModel[]) => boolean;
   loadRoutingRevision: () => string;
+  saveEffortPolicy: (effortPolicy: UnsupportedEffortPolicy) => void;
   loadModels: () => Array<{
     id: string;
     name: string;
@@ -78,6 +85,7 @@ function defaultDependencies(
     setFavoriteEnabled: setFavoriteModelEnabled,
     restoreFavorites: restoreFavoriteModelsIfRoutingUnchanged,
     loadRoutingRevision,
+    saveEffortPolicy: effortPolicy => savePreferences({ effortPolicy }),
     loadModels: () => {
       const provider = loadRegistry().providers.find(item => item.id === OPENAI_PROVIDER_ID);
       return provider?.modelsCache?.models ?? [];
@@ -117,6 +125,7 @@ export class DaemonClaudeModelService {
         .map(alias => [alias.modelId, alias.name]),
     );
     return {
+      effortPolicy: preferences.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
       models: this.dependencies.loadModels()
         .filter(model => model.modelFormat === 'openai')
         .map(model => ({
@@ -128,6 +137,11 @@ export class DaemonClaudeModelService {
           enabled: enabled.has(model.id),
         })),
     };
+  }
+
+  setEffortPolicy(effortPolicy: UnsupportedEffortPolicy): DaemonClaudeModelSnapshot {
+    this.dependencies.saveEffortPolicy(effortPolicy);
+    return this.snapshot();
   }
 
   setEnabled(modelId: string, enabled: boolean): Promise<DaemonClaudeModelSnapshot> {

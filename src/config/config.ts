@@ -20,6 +20,10 @@ import {
 import { modelAliasMatchesName, modelAliasMatchesStoredName } from '../models/aliases.js';
 import { addFavorite, removeFavorite, type AddFavoriteResult } from '../models/favorites.js';
 import type { JsonObject } from '../oauth/responses-websocket/types.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  isUnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 
 function readJsonFile(path: string): UserPreferences | null {
   try {
@@ -106,11 +110,15 @@ export function loadPreferences(): UserPreferences {
     recentLaunchFolders: config.recentLaunchFolders,
     secondwindMode: config.secondwindMode,
     diagnosticLogMode: config.diagnosticLogMode,
+    effortPolicy: isString(config.effortPolicy)
+      && isUnsupportedEffortPolicy(config.effortPolicy)
+      ? config.effortPolicy
+      : DEFAULT_UNSUPPORTED_EFFORT_POLICY,
     server: config.server,
   };
 }
 
-export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode'>>): void {
+export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode' | 'effortPolicy'>>): void {
   updateConfig(config => {
     if (prefs.lastModel !== undefined) config.lastModel = prefs.lastModel;
     if (prefs.lastProvider !== undefined) config.lastProvider = prefs.lastProvider;
@@ -130,6 +138,7 @@ export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel'
     if (prefs.recentLaunchFolders !== undefined) config.recentLaunchFolders = prefs.recentLaunchFolders;
     if (prefs.secondwindMode !== undefined) config.secondwindMode = prefs.secondwindMode;
     if (prefs.diagnosticLogMode !== undefined) config.diagnosticLogMode = prefs.diagnosticLogMode;
+    if (prefs.effortPolicy !== undefined) config.effortPolicy = prefs.effortPolicy;
   });
 }
 
@@ -331,12 +340,15 @@ export type SetFavoriteModelEnabledResult =
   };
 
 function routingRevision(config: UserPreferences): string {
-  // Keep this aligned with cli/args.routingPreferencesSnapshot. When the
-  // effort-policy branch merges, add its daemon-startup effortPolicy here.
+  const effortPolicy = isString(config.effortPolicy)
+    && isUnsupportedEffortPolicy(config.effortPolicy)
+    ? config.effortPolicy
+    : DEFAULT_UNSUPPORTED_EFFORT_POLICY;
   return JSON.stringify([
     config.favoriteModels ?? [],
     config.modelAliases ?? [],
     config.builtinModelOverrides ?? {},
+    effortPolicy,
   ]);
 }
 

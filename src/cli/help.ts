@@ -191,6 +191,7 @@ ${pc.bold('Usage:')}
   clodex models --list
   clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
   clodex models --unalias sol
+  clodex models --effort-policy provider-default
   clodex models
   clodex favorites --help
   clodex favorites --version
@@ -205,6 +206,7 @@ ${pc.bold('Behavior:')}
   target is clodex:<provider-id>:<model-id> (the clodex: prefix is optional).
   Alias names are stored lowercase and cannot use client-reserved model names.
   --unalias <name> removes a saved short name.
+  --effort-policy <provider-default|up|down|exact> controls unsupported effort.
 
 ${pc.bold('How it works:')}
   claude and server use the global favorites list.

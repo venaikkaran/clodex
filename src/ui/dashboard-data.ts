@@ -15,6 +15,7 @@ import type {
 } from '../daemon/secondwind.js';
 import { DASHBOARD_CONTROL_REQUEST_TIMEOUT_MS } from '../config/timeouts.js';
 import type { DiagnosticLogMode } from '../types.js';
+import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
 
 interface WebSocketStatus {
   total: number;
@@ -139,6 +140,7 @@ export interface DashboardPanelSnapshot {
   diagnosticLogMode?: DiagnosticLogMode;
   secondwind?: SecondwindSnapshot;
   models?: DaemonClaudeModelView[];
+  effortPolicy?: UnsupportedEffortPolicy;
   warnings: string[];
 }
 
@@ -199,6 +201,7 @@ export async function loadDashboardPanels(
       : undefined,
     secondwind: secondwind.status === 'fulfilled' ? secondwind.value : undefined,
     models: models.status === 'fulfilled' ? models.value.models : undefined,
+    effortPolicy: models.status === 'fulfilled' ? models.value.effortPolicy : undefined,
     warnings,
   };
 }

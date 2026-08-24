@@ -434,6 +434,43 @@ it('logs inference routing metadata without request content', async () => {
     expect(createLanguageModel).not.toHaveBeenCalled();
   });
 
+  it('applies effort policy to Anthropic passthrough after resolving the target', async () => {
+    const upstream = await startUpstream({ id: 'msg-effort', type: 'message' });
+    handles.push(upstream);
+    const catalog = createGatewayModelCatalog([
+      model('claude-sonnet-4-6', 'anthropic', 'anthropic', { baseUrl: upstream.baseUrl }),
+    ]);
+    const rounded = await startTestServer({ catalog, effortPolicy: 'down' });
+    const roundedResponse = await fetch(`${rounded.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'max' },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(roundedResponse.status).toBe(200);
+    expect(roundedResponse.headers.get('x-clodex-effort-resolution')).toContain('resolved=high');
+    expect(upstream.requests[0]?.body).toMatchObject({
+      thinking: { type: 'adaptive', effort: 'high' },
+    });
+    expect(upstream.requests[0]?.body.output_config).toBeUndefined();
+
+    const exact = await startTestServer({ catalog, effortPolicy: 'exact' });
+    const exactResponse = await fetch(`${exact.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'max' },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(exactResponse.status).toBe(400);
+    expect(upstream.requests).toHaveLength(1);
+  });
+
   it('forwards anonymous Anthropic-native messages without authentication headers', async () => {
     const upstream = await startUpstream({
       id: 'msg-anonymous',

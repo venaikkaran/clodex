@@ -501,7 +501,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     });
 
     try {
-      const body = Buffer.from('{\n  "model" : "claude-sonnet-4-6",\n  "output_config":{"effort":"high"},\n  "messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"private-image-data"}},{"type":"text","text":"identify this Sonnet request"}]}],\n  "stream":true\n}\n');
+      const body = Buffer.from('{\n  "model" : "claude-sonnet-4-6",\n  "messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"private-image-data"}},{"type":"text","text":"identify this Sonnet request"}]}],\n  "stream":true\n}\n');
       const secure = await connectMitm(proxy.port, certificates.caCert);
       let rawResponse = '';
       secure.on('data', chunk => { rawResponse += chunk.toString(); });
@@ -540,7 +540,6 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       }
       expect(entries[0]).toMatchObject({
         modelId: 'claude-sonnet-4-6',
-        effort: 'high',
         provider: 'anthropic',
         route: 'passthrough',
         claudeSessionId,
@@ -611,6 +610,75 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       await new Promise<void>(resolve => origin.close(() => resolve()));
     }
   }, 20_000);
+
+  it('rewrites unsupported effort after decoding first-party request bytes', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let receivedBody = Buffer.alloc(0);
+    let receivedEncoding: string | undefined;
+    let receivedLength: string | undefined;
+    let receivedTransferEncoding: string | undefined;
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      receivedBody = Buffer.concat(chunks);
+      receivedEncoding = req.headers['content-encoding'];
+      receivedLength = req.headers['content-length'];
+      receivedTransferEncoding = req.headers['transfer-encoding'];
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      effortPolicy: 'down',
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const encodedBody = gzipSync(JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        output_config: { effort: 'max' },
+        messages: [{ role: 'user', content: 'hello' }],
+      }));
+      const secure = await connectMitm(proxy.port, certificates.caCert);
+      let response = '';
+      secure.on('data', chunk => { response += chunk.toString(); });
+      secure.write([
+        'POST /v1/messages HTTP/1.1',
+        'Host: api.anthropic.com',
+        'Authorization: Bearer subscription-oauth-token',
+        'Content-Type: application/json',
+        'Content-Encoding: gzip',
+        'Transfer-Encoding: chunked',
+        'Connection: close',
+        '',
+        encodedBody.length.toString(16),
+        '',
+      ].join('\r\n'));
+      secure.write(encodedBody);
+      secure.write('\r\n0\r\n\r\n');
+      await waitForSocketResponseEnd(secure);
+
+      expect(response).toContain('200 OK');
+      expect(response.toLowerCase()).toContain('x-clodex-effort-resolution:');
+      expect(receivedEncoding).toBeUndefined();
+      expect(receivedTransferEncoding).toBeUndefined();
+      expect(receivedLength).toBe(String(receivedBody.length));
+      const forwarded = JSON.parse(receivedBody.toString());
+      expect(forwarded).toMatchObject({
+        thinking: { type: 'adaptive', effort: 'high' },
+      });
+      expect(forwarded.output_config).toBeUndefined();
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  });
 
   it('preserves compressed first-party request bytes, encoding, and auth', async () => {
     const certificates = ensureHttpProxyCertificates();

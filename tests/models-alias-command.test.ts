@@ -26,6 +26,12 @@ afterEach(() => {
 });
 
 describe('models alias command', () => {
+  it('saves the global effort policy without changing model settings', async () => {
+    const favorites = loadPreferences().favoriteModels;
+    expect(await runModelsCommand({ effortPolicy: 'up' })).toBe(0);
+    expect(loadPreferences()).toMatchObject({ effortPolicy: 'up', favoriteModels: favorites });
+  });
+
   it('reports inactive catalog aliases with their exact saved spellings', () => {
     const warn = vi.spyOn(p.log, 'warn').mockImplementation(() => {});
 

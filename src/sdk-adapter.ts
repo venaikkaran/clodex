@@ -33,9 +33,17 @@ import {
 import {
   deepMergeProviderOptions,
   effortProviderOptions,
+  getPatchReasoningCapabilities,
   thinkingProviderOptions,
   type ReasoningMetadata,
 } from './provider-factory.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  EffortResolutionError,
+  effortResolutionDiagnostic,
+  resolveRequestEffort,
+  type UnsupportedEffortPolicy,
+} from './models/effort-policy.js';
 import { resolveUpstreamTools } from './tools/search.js';
 import type { AnthropicRequestMessage } from './proxy/types.js';
 import { anthropicErrorType, upstreamHttpStatus } from './transport/upstream-error.js';
@@ -188,6 +196,8 @@ export function isAnthropicRequest(
 export interface TranslateRequestOptions {
   /** Fallback when the client omits effort (e.g. Claude Desktop gateway). */
   defaultEffort?: string;
+  effortPolicy?: UnsupportedEffortPolicy;
+  onEffortResolution?: (diagnostic: string) => void;
   reasoningMetadata?: ReasoningMetadata;
   /** ChatGPT Codex OAuth requires instructions and manages its own output limit. */
   openAiOAuth?: boolean;
@@ -235,6 +245,28 @@ export function anthropicEffortFromRequest(body: AnthropicRequest): string | und
   const effort = body.output_config?.effort;
   if (isString(effort) && effort.trim()) return effort.trim();
   return undefined;
+}
+
+/** Validate effort at a Clodex-owned request boundary before dispatch. */
+export function validatedAnthropicEffortFromRequest(
+  body: AnthropicRequest,
+): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'output_config')) return undefined;
+  const outputConfig: unknown = body.output_config;
+  if (outputConfig === undefined) return undefined;
+  if (!isObject(outputConfig) || Array.isArray(outputConfig)) {
+    throw new EffortResolutionError(
+      'Invalid effort level. output_config must be an object when provided.',
+    );
+  }
+  if (!('effort' in outputConfig)) return undefined;
+  const effort = outputConfig.effort;
+  if (!isString(effort)) {
+    throw new EffortResolutionError(
+      'Invalid effort level. output_config.effort must be a string.',
+    );
+  }
+  return effort;
 }
 
 /**
@@ -764,15 +796,24 @@ export function translateRequest(
   if (options?.maxTools !== undefined && upstreamTools.length > options.maxTools) {
     upstreamTools = upstreamTools.slice(0, options.maxTools);
   }
-  const configuredEffort = anthropicEffortFromRequest(body) ?? options?.defaultEffort;
+  const modelId = options?.reasoningMetadata?.upstreamModelId ?? body.model;
+  const capabilities = getPatchReasoningCapabilities(npm, modelId, options?.reasoningMetadata);
+  const effortResolution = resolveRequestEffort(
+    validatedAnthropicEffortFromRequest(body),
+    capabilities,
+    options?.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+    options?.defaultEffort,
+  );
+  const diagnostic = effortResolutionDiagnostic(effortResolution, capabilities);
+  if (diagnostic) options?.onEffortResolution?.(diagnostic);
   // Keep Claude's compact request in the active session effort partition.
   // The Responses transport needs the matching warm previous_response_id head
   // to invoke native in-band compaction; forcing low here makes a medium/high
   // session look unrelated and falls back to retransmitting full history.
-  const effort = configuredEffort;
+  const effort = effortResolution?.resolved;
   let providerOptions = deepMergeProviderOptions(
     thinkingProviderOptions(npm),
-    effortProviderOptions(npm, effort, options?.reasoningMetadata?.upstreamModelId ?? body.model, options?.reasoningMetadata),
+    effortProviderOptions(npm, effort, modelId, options?.reasoningMetadata),
   );
 
   // ChatGPT Codex OAuth backend requires `instructions` in providerOptions and

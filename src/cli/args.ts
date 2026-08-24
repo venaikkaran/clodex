@@ -5,6 +5,11 @@ import { isObject } from '../runtime/type-guards.js';
 import { restartDaemonIfRunning } from '../daemon/index.js';
 import { getConfigPath, getProvidersPath } from '../config/paths.js';
 import { resolveCliRuntimePaths } from './runtime-paths.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  UNSUPPORTED_EFFORT_POLICIES,
+  isUnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 
 const STARTER_CLAUDE_FLAGS = new Set(['--dry-run', '--trace', '--fast', '--endpoint', '--proxy', '--save-mode', '--help', '-h', '--version', '-v']);
 const CLODEX_LAUNCH_FLAGS = new Set(['--provider', '--model']);
@@ -22,12 +27,15 @@ function routingPreferencesSnapshot(): string {
   try {
     const preferences: UserPreferences | null = JSON.parse(raw);
     if (!preferences || !isObject(preferences)) return raw;
-    // Keep this projection aligned with config.routingRevision. When the
-    // effort-policy branch merges, add its daemon-startup effortPolicy here.
+    const effortPolicy = typeof preferences.effortPolicy === 'string'
+      && isUnsupportedEffortPolicy(preferences.effortPolicy)
+      ? preferences.effortPolicy
+      : DEFAULT_UNSUPPORTED_EFFORT_POLICY;
     return JSON.stringify({
       favoriteModels: preferences.favoriteModels,
       modelAliases: preferences.modelAliases,
       builtinModelOverrides: preferences.builtinModelOverrides,
+      effortPolicy,
     });
   } catch {
     return raw;
@@ -288,7 +296,21 @@ export function parseArgs(args: string[]): ParsedArgs {
         parsed.favoritesUnalias = consumed.value;
         i = consumed.next;
       }
+      else if (arg === '--effort-policy' || arg.startsWith('--effort-policy=')) {
+        const consumed = consumeServerOptionValue(arg, rest, i, '--effort-policy', parsed);
+        if (!consumed) return parsed;
+        if (!isUnsupportedEffortPolicy(consumed.value)) {
+          parsed.error = `--effort-policy must be one of: ${UNSUPPORTED_EFFORT_POLICIES.join(', ')}`;
+          return parsed;
+        }
+        parsed.effortPolicy = consumed.value;
+        i = consumed.next;
+      }
       else if (!parsed.error) parsed.error = `Unknown models option: ${arg}`;
+    }
+    if (parsed.effortPolicy !== undefined
+      && (parsed.favoritesList || parsed.favoritesAlias || parsed.favoritesUnalias)) {
+      parsed.error = '--effort-policy cannot be combined with --list, --alias, or --unalias';
     }
     return parsed;
   }

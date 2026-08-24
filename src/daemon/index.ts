@@ -308,7 +308,8 @@ async function runDaemonProcess(): Promise<number> {
   const collector = new DaemonInferenceCollector();
   const accounts = createDaemonAccountController();
   const secondwind = createDaemonSecondwindService(collector.metrics);
-  let activeDiagnosticLogMode = diagnosticLogMode(loadPreferences().diagnosticLogMode);
+  const startupPreferences = loadPreferences();
+  let activeDiagnosticLogMode = diagnosticLogMode(startupPreferences.diagnosticLogMode);
   const diagnosticLogs = {
     snapshot: () => ({ mode: activeDiagnosticLogMode }),
     setMode: (mode: typeof activeDiagnosticLogMode) => {
@@ -379,6 +380,7 @@ async function runDaemonProcess(): Promise<number> {
         recordMetrics: context.endpoint === 'messages',
       }),
       event => shouldWriteWebSocketDiagnostic(activeDiagnosticLogMode, event),
+      { effortPolicy: startupPreferences.effortPolicy },
     );
     let updateNativeCompactionCapability: ((capable: boolean) => void) | undefined;
     runtime = createDaemonRuntimeState({

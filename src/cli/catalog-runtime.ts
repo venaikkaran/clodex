@@ -13,6 +13,7 @@ import {
   catalogSupportsOpenAiNativeCompaction,
 } from '../oauth/responses-compaction.js';
 import type { BuiltinModelOverrides } from '../types.js';
+import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
@@ -53,6 +54,7 @@ export async function launchClaudeViaCatalog(
   claudeArgs: string[],
   fastByDefault = false,
   builtinModelOverrides?: BuiltinModelOverrides,
+  effortPolicy?: UnsupportedEffortPolicy,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
   let proxyHandle: ProxyHandle;
@@ -65,6 +67,11 @@ export async function launchClaudeViaCatalog(
       undefined,
       undefined,
       modelAliases,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      { effortPolicy },
     );
     p.log.info(
       `Switch menu active — proxy on port ${proxyHandle.port} ` +

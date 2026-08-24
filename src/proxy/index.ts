@@ -31,7 +31,22 @@ import {
   injectClaudeIdentity,
   selectBetaFlags,
 } from '../oauth/claude-identity.js';
-import { createLanguageModel, isSdkMigratedNpm, maxToolsForNpm } from '../provider-factory.js';
+import {
+  createLanguageModel,
+  getPatchReasoningCapabilities,
+  isSdkMigratedNpm,
+  maxToolsForNpm,
+} from '../provider-factory.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  EFFORT_RESOLUTION_HEADER,
+  EffortResolutionError,
+  createEffortDiagnosticReporter,
+  effortResolutionDiagnostic,
+  resolveRequestEffort,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
+import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
 import type {
   JsonValue,
   ResponsesWebSocketDiagnosticEvent,
@@ -46,6 +61,7 @@ import {
   extractClaudeSessionId,
   anthropicEffortFromRequest,
   isAnthropicRequest,
+  validatedAnthropicEffortFromRequest,
   isClaudeCodeCompactRequest,
   sdkTranslationErrorSignature,
   silenceSdkWarnings,
@@ -397,6 +413,57 @@ export interface ProxyRoute {
   headers?: Record<string, string>;
 }
 
+function applyProxyRouteEffort(
+  res: HttpResponseWriter,
+  body: AnthropicRequest,
+  route: ProxyRoute,
+  policy: UnsupportedEffortPolicy,
+  reportDiagnostic: (diagnostic: string | undefined) => string | undefined,
+): AnthropicRequest | undefined {
+  try {
+    const reasoningMetadata = {
+      providerId: route.providerId,
+      apiBaseUrl: route.baseURL,
+      supportedParameters: route.supportedParameters,
+      reasoning: route.reasoning,
+      interleavedReasoningField: route.interleavedReasoningField,
+      upstreamModelId: route.realModelId,
+      compatibility: route.compatibility,
+    };
+    const npm = route.npm ?? '@ai-sdk/anthropic';
+    const capabilities = getPatchReasoningCapabilities(
+      npm,
+      route.realModelId,
+      reasoningMetadata,
+    );
+    const resolution = resolveRequestEffort(
+      validatedAnthropicEffortFromRequest(body),
+      capabilities,
+      policy,
+    );
+    const diagnostic = effortResolutionDiagnostic(resolution, capabilities);
+    const reported = reportDiagnostic(diagnostic);
+    if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+    return {
+      ...applyAnthropicRequestEffort(body, resolution, npm, route.realModelId, reasoningMetadata),
+      model: route.realModelId,
+    };
+  } catch (error) {
+    if (!(error instanceof EffortResolutionError)) throw error;
+    anthropicError(res, error.statusCode, error.message);
+    return undefined;
+  }
+}
+
+function setEffortDiagnosticHeader(
+  res: HttpResponseWriter,
+  report: (diagnostic: string | undefined) => string | undefined,
+  diagnostic: string | undefined,
+): void {
+  const reported = report(diagnostic);
+  if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+}
+
 /**
  * Produce a gateway-discovery-safe alias for a model id.
  * Claude Code's gateway discovery only shows ids starting with 'claude' or 'anthropic'.
@@ -575,11 +642,14 @@ export async function startProxyCatalog(
   port = 0,
   optimizeRequest?: ProxyRequestOptimizer,
   shouldLogWebSocketDiagnostic?: (event: ResponsesWebSocketDiagnosticEvent) => boolean,
+  options: { effortPolicy?: UnsupportedEffortPolicy } = {},
 ): Promise<ProxyHandle> {
+  const effortPolicy = options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY;
   const proxyToken = getOrCreateProxyToken();
   silenceSdkWarnings();
   let catalog = createProxyCatalogState(routes, defaultAliasId, modelAliases);
   const plog = makeProxyLog(debug, debugLogPath);
+  const reportEffortDiagnostic = createEffortDiagnosticReporter(diagnostic => plog(() => `effort-resolution ${diagnostic}`));
 
   const onRejection = (cause: unknown) => {
     plog(() => `Unhandled Rejection: ${cause instanceof Error ? cause.stack || cause.message : String(cause)}`);
@@ -805,12 +875,10 @@ export async function startProxyCatalog(
         return;
       }
 
-      // ── Anthropic passthrough ───────────────────────────────────────
-      // Forward raw Anthropic body (with real model id) directly to the upstream.
-      // No translation needed — the upstream speaks Anthropic natively.
       if (route.modelFormat === 'anthropic') {
         const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
-        const forwardBody = { ...anthropicBody, model: route.realModelId };
+        const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
+        if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages`;
         const isOAuth = routeAuthType === 'oauth';
 
@@ -901,6 +969,8 @@ export async function startProxyCatalog(
           const forceCompaction = openAiOAuth
             && isClaudeCodeCompactRequest(anthropicBody);
           const params = sdkTranslateRequest(anthropicBody, route.npm!, {
+            effortPolicy,
+            onEffortResolution: diagnostic => setEffortDiagnosticHeader(res, reportEffortDiagnostic, diagnostic),
             openAiOAuth,
             processingMode,
             claudeSessionId,
@@ -1232,6 +1302,7 @@ export function startProxy(
     headers?: Record<string, string>;
   },
   apiKey?: string,
+  options: { effortPolicy?: UnsupportedEffortPolicy } = {},
 ): Promise<ProxyHandle> {
   const bareModelId = stripOneMContextSuffix(modelId);
   const clientModelId = claudeCodeClientModelId(modelId, contextWindow);
@@ -1256,5 +1327,5 @@ export function startProxy(
     compatibility: sdk?.compatibility,
     processingMode: sdk?.processingMode,
     headers: sdk?.headers,
-  }], clientModelId, debug);
+  }], clientModelId, debug, undefined, undefined, undefined, undefined, undefined, 0, undefined, undefined, options);
 }

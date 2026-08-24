@@ -2,6 +2,7 @@
 
 import type { FreeStatus } from './models/free-models.js';
 import type { ModelRuntimeCompatibility } from './model-runtime-compatibility.js';
+import type { UnsupportedEffortPolicy } from './models/effort-policy.js';
 
 type StarterCommand =
   | 'root'
@@ -118,6 +119,8 @@ export interface UserPreferences {
   secondwindMode?: SecondwindMode;
   /** Structured WebSocket diagnostics retained by the daemon. */
   diagnosticLogMode?: DiagnosticLogMode;
+  /** Behavior when a target cannot run the requested reasoning effort. */
+  effortPolicy?: UnsupportedEffortPolicy;
   server?: {
     savedPassword?: string;
     /** Provider ids exposed by `clodex server`. */
@@ -172,6 +175,8 @@ export interface ParsedArgs {
   favoritesAlias?: string;
   /** Remove a saved short proxy-mode model alias. */
   favoritesUnalias?: string;
+  /** Save the global unsupported-effort fallback policy. */
+  effortPolicy?: UnsupportedEffortPolicy;
   /** clodex patch: restore the pristine Claude Code binary. */
   patchRestore?: boolean;
   error?: string;

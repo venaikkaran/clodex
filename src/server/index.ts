@@ -514,6 +514,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
     aliasNames: new Set(modelAliases.map(alias => alias.name)),
     inferenceLogPath,
     webSocketDiagnosticsLogPath,
+    effortPolicy: routingPreferences.effortPolicy,
   });
 
   console.log('');

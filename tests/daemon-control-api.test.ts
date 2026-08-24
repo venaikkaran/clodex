@@ -63,7 +63,12 @@ describe('daemon control API', () => {
     );
     const select = vi.fn();
     const setModelEnabled = vi.fn(async (modelId: string, enabled: boolean) => ({
+      effortPolicy: 'provider-default' as const,
       models: [{ providerId: 'openai-oauth', modelId, name: modelId, enabled }],
+    }));
+    const setEffortPolicy = vi.fn((effortPolicy: 'provider-default' | 'up' | 'down' | 'exact') => ({
+      effortPolicy,
+      models: [],
     }));
     const requestStop = vi.fn();
     const createLaunchTicket = vi.fn((
@@ -125,6 +130,7 @@ describe('daemon control API', () => {
       controlSocketPath: socketPath,
       version: 'test',
     });
+    const requestRestart = vi.fn();
     const handle = await startDaemonControlApi({
       socketPath,
       runtime,
@@ -142,6 +148,7 @@ describe('daemon control API', () => {
       },
       models: {
         snapshot: () => ({
+          effortPolicy: 'provider-default',
           models: [{
             providerId: 'openai-oauth',
             modelId: 'gpt-5.6-sol',
@@ -150,9 +157,10 @@ describe('daemon control API', () => {
           }],
         }),
         setEnabled: setModelEnabled,
+        setEffortPolicy,
       },
       nativeCompactionCapable: true,
-      requestRestart: vi.fn(),
+      requestRestart,
       requestStop,
     });
     try {
@@ -224,6 +232,14 @@ describe('daemon control API', () => {
         models: [expect.objectContaining({ modelId: 'gpt-5.6-luna', enabled: true })],
       });
       expect(setModelEnabled).toHaveBeenCalledWith('gpt-5.6-luna', true);
+      expect(await daemonControlRequest('/v1/claude/effort-policy', {
+        socketPath,
+        method: 'POST',
+        body: { effortPolicy: 'down' },
+      })).toMatchObject({ effortPolicy: 'down' });
+      expect(setEffortPolicy).toHaveBeenCalledWith('down');
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(requestRestart).toHaveBeenCalledTimes(1);
       await expect(daemonControlRequest('/v1/claude/models', {
         socketPath,
         method: 'POST',

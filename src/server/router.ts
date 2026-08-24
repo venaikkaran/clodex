@@ -34,7 +34,22 @@ import {
 } from '../observability/trace-log.js';
 import type { JsonObject, JsonValue } from '../oauth/responses-websocket/types.js';
 import type { LanguageModel } from 'ai';
-import { createLanguageModel, isSdkMigratedNpm, maxToolsForNpm } from '../provider-factory.js';
+import {
+  createLanguageModel,
+  getPatchReasoningCapabilities,
+  isSdkMigratedNpm,
+  maxToolsForNpm,
+} from '../provider-factory.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  EFFORT_RESOLUTION_HEADER,
+  EffortResolutionError,
+  createEffortDiagnosticReporter,
+  effortResolutionDiagnostic,
+  resolveRequestEffort,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
+import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
 import {
   anthropicErrorType,
   formatUpstreamError,
@@ -49,6 +64,7 @@ import {
   generateAnthropicResponse,
   silenceSdkWarnings,
   anthropicEffortFromRequest,
+  validatedAnthropicEffortFromRequest,
   extractClaudeSessionId,
   isAnthropicRequest,
   isClaudeCodeCompactRequest,
@@ -81,6 +97,8 @@ export interface ServerOptions {
   inferenceLogPath?: string;
   /** Opt-in request-envelope and WebSocket head-decision diagnostics. */
   webSocketDiagnosticsLogPath?: string;
+  /** Snapshotted global unsupported-effort behavior for this server process. */
+  effortPolicy?: UnsupportedEffortPolicy;
 }
 
 export interface ServerHandle {
@@ -95,6 +113,7 @@ export interface ServerHandle {
 type JsonBody = JsonObject;
 
 type PLog = (msg: string | (() => string)) => void;
+type ReportEffortDiagnostic = (diagnostic: string | undefined) => string | undefined;
 type LanguageModelCache = Map<string, { apiKey: string; languageModel: LanguageModel }>;
 
 function makeServerLog(debugLogPath: string | undefined): PLog {
@@ -178,6 +197,9 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
   silenceSdkWarnings();
   const languageModelCache: LanguageModelCache = new Map();
   const plog = makeServerLog(options.debugLogPath);
+  const reportEffortDiagnostic = createEffortDiagnosticReporter(
+    diagnostic => plog(() => `effort-resolution ${diagnostic}`),
+  );
 
   const server = Bun.serve({
     hostname: options.host,
@@ -192,6 +214,7 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
         options,
         languageModelCache,
         plog,
+        reportEffortDiagnostic,
       ).catch(error => response.destroy(
         error instanceof Error ? error : new Error(String(error)),
       ));
@@ -214,7 +237,14 @@ export async function startServer(options: ServerOptions): Promise<ServerHandle>
   };
 }
 
-async function routeRequest(req: Request, res: HttpResponseWriter, options: ServerOptions, modelCache: LanguageModelCache, plog: PLog): Promise<void> {
+async function routeRequest(
+  req: Request,
+  res: HttpResponseWriter,
+  options: ServerOptions,
+  modelCache: LanguageModelCache,
+  plog: PLog,
+  reportEffortDiagnostic: ReportEffortDiagnostic,
+): Promise<void> {
   try {
     const pathname = new URL(req.url).pathname;
     plog(`${req.method} ${pathname}`);
@@ -249,7 +279,14 @@ async function routeRequest(req: Request, res: HttpResponseWriter, options: Serv
     }
 
     if (req.method === 'POST' && pathname === '/anthropic/v1/messages') {
-      await handleAnthropicMessages(req, res, options, modelCache, plog);
+      await handleAnthropicMessages(
+        req,
+        res,
+        options,
+        modelCache,
+        plog,
+        reportEffortDiagnostic,
+      );
       return;
     }
 
@@ -335,6 +372,7 @@ async function handleAnthropicMessages(
   options: ServerOptions,
   modelCache: LanguageModelCache,
   plog: PLog,
+  reportEffortDiagnostic: ReportEffortDiagnostic,
 ): Promise<void> {
   const body = await readJson(req);
   if (!body || !isAnthropicRequest(body)) {
@@ -386,7 +424,38 @@ async function handleAnthropicMessages(
     }
     const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
     const clientWantsStream = Boolean(body.stream);
-    const forwardBody = diagnosticRecord({ ...body, model: upstreamModelId(model) });
+    const modelId = upstreamModelId(model);
+    const npm = model.npm ?? '@ai-sdk/anthropic';
+    const reasoningMetadata = {
+      providerId: model.providerId,
+      apiBaseUrl: model.apiBaseUrl,
+      supportedParameters: model.supportedParameters,
+      reasoning: model.reasoning,
+      interleavedReasoningField: model.interleavedReasoningField,
+      upstreamModelId: modelId,
+      compatibility: model.compatibility,
+    };
+    const capabilities = getPatchReasoningCapabilities(npm, modelId, reasoningMetadata);
+    let forwardBody: JsonObject;
+    try {
+      const resolution = resolveRequestEffort(
+        validatedAnthropicEffortFromRequest(body),
+        capabilities,
+        options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+        model.defaultEffort,
+      );
+      const diagnostic = effortResolutionDiagnostic(resolution, capabilities);
+      const reported = reportEffortDiagnostic(diagnostic);
+      if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+      forwardBody = diagnosticRecord({
+        ...applyAnthropicRequestEffort(body, resolution, npm, modelId, reasoningMetadata),
+        model: modelId,
+      });
+    } catch (error) {
+      if (!(error instanceof EffortResolutionError)) throw error;
+      sendJson(res, error.statusCode, { error: { message: error.message } });
+      return;
+    }
     const authType = model.authType ?? 'api';
     const isOAuth = authType === 'oauth';
 
@@ -473,21 +542,33 @@ async function handleAnthropicMessages(
     const estimatedInputTokens = estimateAnthropicInputTokens(body);
     const forceCompaction = openAiOAuth
       && isClaudeCodeCompactRequest(body);
-    const params = sdkTranslateRequest(body, model.npm!, {
-      defaultEffort: anthropicEffortFromRequest(body) ? undefined : model.defaultEffort,
-      openAiOAuth,
-      claudeSessionId,
-      reasoningMetadata: {
-        providerId: model.providerId,
-        apiBaseUrl: model.apiBaseUrl,
-        supportedParameters: model.supportedParameters,
-        reasoning: model.reasoning,
-        interleavedReasoningField: model.interleavedReasoningField,
-        upstreamModelId: upstreamModelId(model),
-        compatibility: model.compatibility,
-      },
-      maxTools: npmMaxTools,
-    });
+    let params: ReturnType<typeof sdkTranslateRequest>;
+    try {
+      params = sdkTranslateRequest(body, model.npm!, {
+        defaultEffort: anthropicEffortFromRequest(body) ? undefined : model.defaultEffort,
+        effortPolicy: options.effortPolicy,
+        onEffortResolution: diagnostic => {
+          const reported = reportEffortDiagnostic(diagnostic);
+          if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+        },
+        openAiOAuth,
+        claudeSessionId,
+        reasoningMetadata: {
+          providerId: model.providerId,
+          apiBaseUrl: model.apiBaseUrl,
+          supportedParameters: model.supportedParameters,
+          reasoning: model.reasoning,
+          interleavedReasoningField: model.interleavedReasoningField,
+          upstreamModelId: upstreamModelId(model),
+          compatibility: model.compatibility,
+        },
+        maxTools: npmMaxTools,
+      });
+    } catch (error) {
+      if (!(error instanceof EffortResolutionError)) throw error;
+      sendJson(res, error.statusCode, { error: { message: error.message } });
+      return;
+    }
     const clientWantsStream = Boolean(body.stream);
     // Use the display name in the response model field when masking is on — Claude
     // Desktop shows the response model field in its status bar chip, so this surfaces

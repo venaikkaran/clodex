@@ -12,13 +12,29 @@ import type {
   ProxyRouteRequestResolver,
 } from '../proxy/index.js';
 import { startProxyCatalog } from '../proxy/index.js';
+import { getPatchReasoningCapabilities } from '../provider-factory.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  EFFORT_RESOLUTION_HEADER,
+  EffortResolutionError,
+  createEffortDiagnosticReporter,
+  effortResolutionDiagnostic,
+  resolveRequestEffort,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
+import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
 import { decodeRequestBody } from '../transport/http-utils.js';
 import { ensureHttpProxyCertificates } from './ca.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import { listenTcpServer } from '../transport/listener-ready.js';
 import { routeUnavailableMessage } from '../proxy/route-unavailable.js';
 import { HTTP_PROXY_MODEL_PREFIX, type ResolvedHttpProxyAlias } from './routes.js';
-import { anthropicEffortFromRequest, extractClaudeSessionId, type AnthropicRequest } from '../sdk-adapter.js';
+import {
+  anthropicEffortFromRequest,
+  extractClaudeSessionId,
+  validatedAnthropicEffortFromRequest,
+  type AnthropicRequest,
+} from '../sdk-adapter.js';
 import {
   anthropicMessagesEndpoint,
   type AnthropicMessagesEndpoint,
@@ -197,6 +213,8 @@ export interface HttpProxyOptions {
   responseProgressIntervalMs?: number;
   /** Resolve a managed-account credential from the launch ticket for this request. */
   resolveRouteForRequest?: ProxyRouteRequestResolver;
+  /** Snapshotted global unsupported-effort behavior for this proxy process. */
+  effortPolicy?: UnsupportedEffortPolicy;
   /** Optionally rewrite a translated request before it reaches the local adapter. */
   optimizeTranslatedRequest?: (context: {
     body: Buffer;
@@ -363,13 +381,18 @@ function copyResponse(
   upstream.pipe(res);
 }
 
-function requestHeadersWithoutProxyHeaders(req: http.IncomingMessage): string[] {
+function requestHeadersWithoutProxyHeaders(
+  req: http.IncomingMessage,
+  rewrittenBody?: Buffer,
+): string[] {
   const headers: string[] = [];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
     if (/^proxy-(authorization|connection)$/i.test(name)) continue;
+    if (rewrittenBody && /^(content-encoding|content-length|transfer-encoding)$/i.test(name)) continue;
     headers.push(name, req.rawHeaders[i + 1] ?? '');
   }
+  if (rewrittenBody) headers.push('Content-Length', String(rewrittenBody.length));
   return headers;
 }
 
@@ -390,6 +413,7 @@ function forwardRawAnthropicRequest(
     progressIntervalMs: number;
   },
   isLocalShutdown: () => boolean = () => false,
+  rewrittenBody = false,
 ): Promise<void> {
   return new Promise(resolve => {
     const startedAt = Date.now();
@@ -453,7 +477,7 @@ function forwardRawAnthropicRequest(
       port: origin.port || 443,
       method: req.method,
       path: req.url,
-      headers: requestHeadersWithoutProxyHeaders(req),
+      headers: requestHeadersWithoutProxyHeaders(req, rewrittenBody ? rawBody : undefined),
       servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
       rejectUnauthorized,
     }, upstreamRes => {
@@ -997,6 +1021,7 @@ function forwardPlainHttp(req: http.IncomingMessage, res: http.ServerResponse): 
 }
 
 export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpProxyHandle> {
+  const reportEffortDiagnostic = createEffortDiagnosticReporter();
   const certificates = ensureHttpProxyCertificates();
   const routesById = new Map<string, ProxyRoute>();
   const reservedModelIds = new Set<string>();
@@ -1030,6 +1055,10 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       options.webSocketDiagnosticsLogPath,
       options.modelAliases,
       options.resolveRouteForRequest,
+      0,
+      undefined,
+      undefined,
+      { effortPolicy: options.effortPolicy },
     );
   }
   const adapterAgent = adapter ? new http.Agent({ keepAlive: true }) : undefined;
@@ -1197,10 +1226,50 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         return;
       }
 
+      let anthropicBody = rawBody;
+      let rewrittenAnthropicBody = false;
+      if (messagesEndpoint === 'messages' && parsed && isString(parsed.model)) {
+        const npm = '@ai-sdk/anthropic';
+        const reasoningMetadata = {
+          upstreamModelId: parsed.model,
+        };
+        const capabilities = getPatchReasoningCapabilities(npm, parsed.model, reasoningMetadata);
+        try {
+          const resolution = resolveRequestEffort(
+            validatedAnthropicEffortFromRequest(parsed),
+            capabilities,
+            options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+          );
+          const reported = reportEffortDiagnostic(
+            effortResolutionDiagnostic(resolution, capabilities),
+          );
+          if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+          const transformed = applyAnthropicRequestEffort(
+            parsed,
+            resolution,
+            npm,
+            parsed.model,
+            reasoningMetadata,
+          );
+          if (transformed !== parsed) {
+            anthropicBody = Buffer.from(JSON.stringify(transformed));
+            rewrittenAnthropicBody = true;
+          }
+        } catch (error) {
+          if (!(error instanceof EffortResolutionError)) throw error;
+          res.writeHead(error.statusCode, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            type: 'error',
+            error: { type: 'invalid_request_error', message: error.message },
+          }));
+          return;
+        }
+      }
+
       await forwardRawAnthropicRequest(
         req,
         res,
-        rawBody,
+        anthropicBody,
         anthropicOrigin,
         options.anthropicRejectUnauthorized ?? true,
         messagesEndpoint === 'messages' && options.inferenceLogPath
@@ -1235,6 +1304,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
             }
           : undefined,
         () => shuttingDown,
+        rewrittenAnthropicBody,
       );
       return;
     }

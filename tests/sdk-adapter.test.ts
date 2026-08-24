@@ -8,6 +8,7 @@ import {
 import {
   annotateToolNames,
   anthropicEffortFromRequest,
+  validatedAnthropicEffortFromRequest,
   translateMessages,
   translateTools,
   translateRequest,
@@ -717,6 +718,27 @@ describe('translateRequest', () => {
     });
   });
 
+  it('resolves unsupported effort once against the upstream target', () => {
+    const rounded = translateRequest({
+      model: 'saved-gpt-alias',
+      output_config: { effort: 'max' },
+      messages: [{ role: 'user', content: 'hi' }],
+    }, '@ai-sdk/openai', {
+      effortPolicy: 'down',
+      reasoningMetadata: { upstreamModelId: 'gpt-5.5' },
+    });
+    expect(rounded.providerOptions?.openai?.reasoningEffort).toBe('high');
+
+    expect(() => translateRequest({
+      model: 'saved-gpt-alias',
+      output_config: { effort: 'max' },
+      messages: [{ role: 'user', content: 'hi' }],
+    }, '@ai-sdk/openai', {
+      effortPolicy: 'exact',
+      reasoningMetadata: { upstreamModelId: 'gpt-5.5' },
+    })).toThrow('Effort "max" is not supported');
+  });
+
   it('maps output_config.effort to OpenRouter reasoning when provider metadata allows it', () => {
     const params = translateRequest({
       model: 'z-ai/glm-5.2',
@@ -767,6 +789,21 @@ describe('translateRequest', () => {
   it('reads effort from output_config via anthropicEffortFromRequest', () => {
     expect(anthropicEffortFromRequest({ model: 'm', messages: [], output_config: { effort: 'high' } })).toBe('high');
     expect(anthropicEffortFromRequest({ model: 'm', messages: [] })).toBeUndefined();
+  });
+
+  it('rejects malformed effort controls at request boundaries', () => {
+    expect(() => validatedAnthropicEffortFromRequest({
+      model: 'm',
+      messages: [],
+      // SAFETY: Deliberately malformed runtime fixture.
+      output_config: 42 as never,
+    })).toThrow('output_config must be an object');
+    expect(() => validatedAnthropicEffortFromRequest({
+      model: 'm',
+      messages: [],
+      // SAFETY: Deliberately malformed runtime fixture.
+      output_config: { effort: 42 as never },
+    })).toThrow('output_config.effort must be a string');
   });
 
   it('maps output_config.effort to DeepSeek reasoning_effort via openai-compatible', () => {

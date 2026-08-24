@@ -246,6 +246,13 @@ describe('parseArgs', () => {
       favoritesAlias: 'sol=clodex:openai-oauth:gpt-5.6-sol',
     });
     expect(parseArgs(['models', '--unalias', 'sol'])).toMatchObject({ favoritesUnalias: 'sol' });
+    expect(parseArgs(['models', '--effort-policy', 'up'])).toMatchObject({ effortPolicy: 'up' });
+    expect(parseArgs(['models', '--effort-policy=nearest'])).toMatchObject({
+      error: '--effort-policy must be one of: provider-default, up, down, exact',
+    });
+    expect(parseArgs(['models', '--effort-policy', 'exact', '--list'])).toMatchObject({
+      error: '--effort-policy cannot be combined with --list, --alias, or --unalias',
+    });
     expect(parseArgs(['models', '--agy'])).toMatchObject({ error: 'Unknown models option: --agy' });
   });
 

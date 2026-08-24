@@ -9,6 +9,10 @@ import type { DaemonInferenceCollector } from './collector.js';
 import type { SecondwindSnapshot } from './secondwind.js';
 import type { DiagnosticLogMode, SecondwindMode } from '../types.js';
 import type { ApiProcessingMode } from './api-pricing.js';
+import {
+  isUnsupportedEffortPolicy,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 import type {
   DaemonClaudeModelSnapshot,
 } from './model-service.js';
@@ -60,6 +64,7 @@ interface DaemonDiagnosticLogController {
 interface DaemonClaudeModelController {
   snapshot(): DaemonClaudeModelSnapshot;
   setEnabled(modelId: string, enabled: boolean): Promise<DaemonClaudeModelSnapshot>;
+  setEffortPolicy?(effortPolicy: UnsupportedEffortPolicy): DaemonClaudeModelSnapshot;
 }
 
 export interface DaemonControlApiOptions {
@@ -216,6 +221,23 @@ export async function dispatchDaemonControlRequest(
           return sendJson(400, { error: 'Claude model enabled must be a boolean' });
         }
         return sendJson(200, await options.models.setEnabled(modelId, enabled));
+      }
+      if (request.method === 'POST' && url.pathname === '/v1/claude/effort-policy') {
+        const body = await readJsonBody(request);
+        const effortPolicy = body && isObject(body)
+          ? diagnosticRecord(body).effortPolicy
+          : undefined;
+        if (!isString(effortPolicy) || !isUnsupportedEffortPolicy(effortPolicy)) {
+          return sendJson(400, {
+            error: 'Effort policy must be provider-default, up, down, or exact',
+          });
+        }
+        if (!options.models.setEffortPolicy) {
+          return sendJson(503, { error: 'Effort policy control is unavailable' });
+        }
+        const snapshot = options.models.setEffortPolicy(effortPolicy);
+        setTimeout(options.requestRestart, 25).unref();
+        return sendJson(202, snapshot);
       }
       if (request.method === 'GET' && url.pathname === '/v1/accounts') {
         if (url.searchParams.get('refresh') === '1') await options.accounts.refreshUsage?.();

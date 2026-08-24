@@ -15,6 +15,7 @@ import {
   loadPreferences,
   removeModelAliasesByStoredName,
   removeFavoriteModel,
+  savePreferences,
   setBuiltinModelOverride,
   upsertModelAlias,
 } from '../config/config.js';
@@ -38,11 +39,44 @@ import {
   printHttpProxyModels,
   reportSkippedHttpProxyFavorites,
 } from '../http-proxy/index.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 
 interface FavoritesCommandOptions {
   list?: boolean;
   alias?: string;
   unalias?: string;
+  effortPolicy?: UnsupportedEffortPolicy;
+}
+
+const effortPolicyOptions: Array<{
+  value: UnsupportedEffortPolicy;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'provider-default', label: 'Provider default', hint: 'omit unsupported effort' },
+  { value: 'up', label: 'Round up', hint: 'nearest supported effort above' },
+  { value: 'down', label: 'Round down', hint: 'nearest supported effort below' },
+  { value: 'exact', label: 'Exact only', hint: 'reject unsupported effort' },
+];
+
+function effortPolicyLabel(policy: UnsupportedEffortPolicy): string {
+  return effortPolicyOptions.find(option => option.value === policy)?.label ?? policy;
+}
+
+async function configureEffortPolicy(): Promise<void> {
+  const current = loadPreferences().effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY;
+  const selected = await p.select<UnsupportedEffortPolicy>({
+    message: 'Unsupported effort policy',
+    options: effortPolicyOptions,
+    initialValue: current,
+  });
+  if (p.isCancel(selected) || selected === current) return;
+  savePreferences({ effortPolicy: selected });
+  p.log.success(`Saved effort policy: ${effortPolicyLabel(selected)}.`);
+  p.log.info('A running daemon reloads automatically. Restart standalone servers to apply it.');
 }
 
 interface FavoriteAddition {
@@ -274,9 +308,19 @@ function reportFavoriteAddition(
 
 export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Promise<number> {
   const changesAlias = opts.alias !== undefined || opts.unalias !== undefined;
+  if (opts.effortPolicy !== undefined && (opts.list || changesAlias)) {
+    p.log.error('--effort-policy cannot be combined with --list, --alias, or --unalias.');
+    return 1;
+  }
   if (changesAlias && (opts.list || (opts.alias !== undefined && opts.unalias !== undefined))) {
     p.log.error('--alias/--unalias apply one at a time to proxy-mode favorites.');
     return 1;
+  }
+  if (opts.effortPolicy !== undefined) {
+    savePreferences({ effortPolicy: opts.effortPolicy });
+    p.log.success(`Saved effort policy: ${opts.effortPolicy}.`);
+    p.log.info('Running Clodex processes keep their startup policy; restart them to apply it.');
+    return 0;
   }
   if (opts.alias !== undefined) {
     const parsed = parseModelAliasAssignment(opts.alias);
@@ -350,15 +394,7 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
   }));
 
   if (favoriteProviders.length === 0) {
-    p.log.warn('No providers found.');
-    p.log.info(`${pc.dim('Add a provider with ')}${pc.cyan('clodex providers')}${pc.dim('./')}`);
-    const preferences = loadPreferences();
-    if ((preferences.modelAliases?.length ?? 0) || Object.keys(preferences.builtinModelOverrides ?? {}).length) {
-      const configure = await p.confirm({ message: 'Configure saved aliases and built-in remaps?', initialValue: true });
-      if (!p.isCancel(configure) && configure) await runAliasConfigurator(new Map());
-    }
-    relayOutro('Done');
-    return 0;
+    p.log.warn('No providers found. You can still configure routing and effort policy.');
   }
 
   // Build a flat name lookup: "providerId:modelId" → display label
@@ -390,7 +426,9 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
     const atCap = favorites.length >= maxFavorites;
     options.push({
       value: '__add__',
-      label: atCap ? pc.dim(`+ Add a model → (limit of ${maxFavorites} reached)`) : pc.cyan('+ Add a model →'),
+      label: favoriteProviders.length === 0
+        ? pc.dim('+ Add a model -> (add a provider first)')
+        : atCap ? pc.dim(`+ Add a model → (limit of ${maxFavorites} reached)`) : pc.cyan('+ Add a model →'),
       hint: atCap
         ? 'Remove a favorite first to make room'
         : `${allProviders.length} provider${allProviders.length !== 1 ? 's' : ''} available`,
@@ -399,6 +437,12 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       value: '__aliases__',
       label: 'Configure aliases',
       hint: 'saved names and built-in remaps',
+    });
+    const currentEffortPolicy = loadPreferences().effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY;
+    options.push({
+      value: '__effort_policy__',
+      label: `Unsupported effort policy: ${effortPolicyLabel(currentEffortPolicy)}`,
+      hint: 'global fallback for unsupported effort',
     });
     options.push({ value: '__done__', label: 'Done', hint: '' });
 
@@ -414,7 +458,16 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
 
     if (p.isCancel(choice) || choice === '__done__') break;
 
+    if (choice === '__effort_policy__') {
+      await configureEffortPolicy();
+      continue;
+    }
+
     if (choice === '__add__') {
+      if (favoriteProviders.length === 0) {
+        p.log.warn('Add a provider with `clodex providers` first.');
+        continue;
+      }
       if (atCap) {
         p.log.warn(`Limit of ${maxFavorites} favorites reached — remove one first.`);
         continue;

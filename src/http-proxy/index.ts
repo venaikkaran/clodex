@@ -24,10 +24,12 @@ import type { ProxyModelAlias } from '../proxy/index.js';
 import type { BuiltinModelOverrides } from '../types.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
+import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
 
 export interface LoadedHttpProxyRoutes extends HttpProxyRouteResult {
   favoriteCount: number;
   builtinModelOverrides: BuiltinModelOverrides;
+  effortPolicy?: UnsupportedEffortPolicy;
 }
 
 function contextLabel(contextWindow: number | undefined): string {
@@ -56,6 +58,7 @@ export async function loadHttpProxyRoutes(): Promise<LoadedHttpProxyRoutes> {
       ],
       favoriteCount: 0,
       builtinModelOverrides: prefs.builtinModelOverrides ?? {},
+      effortPolicy: prefs.effortPolicy,
     };
   }
   const rawCatalog = providersForTarget(await fetchProviderCatalog({ agent: 'claude' }), 'claude');
@@ -66,6 +69,7 @@ export async function loadHttpProxyRoutes(): Promise<LoadedHttpProxyRoutes> {
     ...buildHttpProxyRoutes(catalog, favorites, prefs.modelAliases),
     favoriteCount: favorites.length,
     builtinModelOverrides: prefs.builtinModelOverrides ?? {},
+    effortPolicy: prefs.effortPolicy,
   };
 }
 
@@ -181,6 +185,7 @@ export function buildConfiguredHttpProxyOptions(
     resolveRouteForRequest,
     adapterHandle,
     optimizeTranslatedRequest,
+    effortPolicy: loaded.effortPolicy,
   };
 }
 

@@ -214,6 +214,15 @@ describe('dotfolder config', () => {
 
     expect(existsSync(process.env['CLODEX_HOME']!)).toBe(true);
   });
+
+  it('persists a valid effort policy and ignores a malformed saved value', () => {
+    expect(loadPreferences().effortPolicy).toBe('provider-default');
+    savePreferences({ effortPolicy: 'down' });
+    expect(loadPreferences().effortPolicy).toBe('down');
+
+    writeFileSync(getConfigPath(), JSON.stringify({ effortPolicy: 'nearest' }));
+    expect(loadPreferences().effortPolicy).toBe('provider-default');
+  });
 });
 
 describe('bridge-mode memory', () => {

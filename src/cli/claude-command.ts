@@ -403,6 +403,7 @@ export async function runClaudeCommand(
         message => p.log.warn(message),
         normalizeRouteLookupId,
       ),
+      prefs.effortPolicy,
     );
   }
 
@@ -467,6 +468,7 @@ export async function runClaudeCommand(
           headers: activeProvider.headers,
         },
         launchApiKey ?? '',
+        { effortPolicy: prefs.effortPolicy },
       );
       if (!isAgentStdoutMode()) p.log.info(`Anthropic proxy started on port ${proxyHandle.port}`);
     } catch (err) {
@@ -516,6 +518,7 @@ export async function runClaudeCommand(
           headers: activeProvider.headers,
         },
         launchApiKey ?? '',
+        { effortPolicy: prefs.effortPolicy },
       );
       if (!isAgentStdoutMode()) {
         p.log.info(

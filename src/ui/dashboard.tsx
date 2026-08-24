@@ -41,6 +41,11 @@ import {
   type UsageRange,
 } from './dashboard-data.js';
 import { SecondwindMetricLine } from './secondwind-metric-line.js';
+import {
+  DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  UNSUPPORTED_EFFORT_POLICIES,
+  type UnsupportedEffortPolicy,
+} from '../models/effort-policy.js';
 type DashboardView =
   | 'overview'
   | 'usage'
@@ -183,6 +188,85 @@ function ViewTabs({ view }: { view: DashboardView }): React.ReactNode {
   );
 }
 
+function ModelsPanel({
+  models,
+  selectedModelIndex,
+  effortPolicy,
+  pendingEffortPolicy,
+  pendingModelChange,
+}: {
+  models: DaemonClaudeModelView[];
+  selectedModelIndex: number;
+  effortPolicy: UnsupportedEffortPolicy;
+  pendingEffortPolicy?: UnsupportedEffortPolicy;
+  pendingModelChange?: { modelId: string; name: string; enabled: boolean };
+}): React.ReactNode {
+  return (
+    <>
+      <Box borderStyle="round" paddingX={1} flexDirection="column">
+        <Text bold>Claude OpenAI model list</Text>
+        <Text dimColor>
+          Routes change immediately; the patched picker changes for new Claude launches.
+        </Text>
+        {models.length === 0
+          ? <Text dimColor>No OpenAI models are available in the provider registry.</Text>
+          : models.map((model, index) => (
+              <Text
+                key={model.modelId}
+                color={index === selectedModelIndex ? 'cyan' : undefined}
+              >
+                {index === selectedModelIndex ? '›' : ' '}
+                {' '}{model.enabled ? '●' : '○'}
+                {' '}{model.alias ? `${model.alias} · ` : ''}{model.name}
+                {' · '}{model.modelId}
+                {model.contextWindow ? ` · ${compactNumber(model.contextWindow)} context` : ''}
+              </Text>
+            ))}
+      </Box>
+      <Box borderStyle="round" paddingX={1} flexDirection="column">
+        <Text bold>Unsupported effort policy</Text>
+        <Text>
+          {UNSUPPORTED_EFFORT_POLICIES.map((policy, index) => (
+            <React.Fragment key={policy}>
+              {index > 0 ? '  ' : ''}
+              <Text
+                bold={policy === effortPolicy}
+                color={policy === effortPolicy ? 'cyan' : undefined}
+                inverse={policy === effortPolicy}
+              >
+                {policy}
+              </Text>
+            </React.Fragment>
+          ))}
+        </Text>
+        <Text dimColor>Press e to choose the next policy. Saving restarts the daemon.</Text>
+      </Box>
+      {pendingEffortPolicy && (
+        <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column">
+          <Text bold color="yellow">Confirm effort policy change</Text>
+          <Text>
+            Change <Text bold>{effortPolicy}</Text> to <Text bold>{pendingEffortPolicy}</Text>?
+          </Text>
+          <Text dimColor>Press Enter to confirm; any other key cancels.</Text>
+        </Box>
+      )}
+      {pendingModelChange && (
+        <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column">
+          <Text bold color="yellow">Confirm Claude model change</Text>
+          <Text>
+            {pendingModelChange.enabled ? 'Enable' : 'Disable'}{' '}
+            <Text bold>{pendingModelChange.name}</Text>?
+          </Text>
+          <Text dimColor>
+            This updates the live route catalog and repatches Claude. Press Enter to confirm;
+            {' '}any other key cancels.
+          </Text>
+        </Box>
+      )}
+    </>
+  );
+}
+
 function Dashboard(): React.ReactNode {
   const { exit } = useApp();
   const [view, setView] = useState<DashboardView>('overview');
@@ -206,6 +290,9 @@ function Dashboard(): React.ReactNode {
   const [diagnosticLogMode, setDiagnosticLogMode] = useState<DiagnosticLogMode>('error');
   const [secondwind, setSecondwind] = useState<SecondwindSnapshot | null>(null);
   const [models, setModels] = useState<DaemonClaudeModelView[]>([]);
+  const [effortPolicy, setEffortPolicy] = useState<UnsupportedEffortPolicy>(
+    DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+  );
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [selectedModelIndex, setSelectedModelIndex] = useState(0);
   const [message, setMessage] = useState('Connecting to Clodex daemon…');
@@ -222,6 +309,7 @@ function Dashboard(): React.ReactNode {
     name: string;
     enabled: boolean;
   }>();
+  const [pendingEffortPolicy, setPendingEffortPolicy] = useState<UnsupportedEffortPolicy>();
   const refresh = useCallback(async () => {
     if (refreshInFlight.current) return;
     refreshInFlight.current = true;
@@ -244,6 +332,7 @@ function Dashboard(): React.ReactNode {
         setModels(snapshot.models);
         setSelectedModelIndex(index => Math.min(index, Math.max(0, snapshot.models!.length - 1)));
       }
+      if (snapshot.effortPolicy) setEffortPolicy(snapshot.effortPolicy);
       const warnings = [...snapshot.warnings];
       const activeAccount = snapshot.accounts?.find(account => account.selected);
       try {
@@ -354,6 +443,22 @@ function Dashboard(): React.ReactNode {
     ).finally(() => setModelAction(false));
   }, [modelAction]);
 
+  const saveEffortPolicy = useCallback((policy: UnsupportedEffortPolicy) => {
+    if (modelAction || policy === effortPolicy) return;
+    setModelAction(true);
+    setMessage(`Saving effort policy ${policy}…`);
+    daemonControlRequest<DaemonClaudeModelSnapshot>('/v1/claude/effort-policy', {
+      method: 'POST',
+      body: { effortPolicy: policy },
+    }).then(
+      snapshot => {
+        setEffortPolicy(snapshot.effortPolicy);
+        setMessage(`Effort policy saved as ${snapshot.effortPolicy}; daemon restarting.`);
+      },
+      error => setMessage(error instanceof Error ? error.message : String(error)),
+    ).finally(() => setModelAction(false));
+  }, [effortPolicy, modelAction]);
+
   const logout = useCallback((account: Account) => {
     if (accountAction) return;
     setAccountAction(true);
@@ -424,6 +529,17 @@ function Dashboard(): React.ReactNode {
       }
       return;
     }
+    if (pendingEffortPolicy) {
+      if (key.return) {
+        const policy = pendingEffortPolicy;
+        setPendingEffortPolicy(undefined);
+        saveEffortPolicy(policy);
+      } else {
+        setPendingEffortPolicy(undefined);
+        setMessage('Effort policy change cancelled.');
+      }
+      return;
+    }
     if (pendingModelChange) {
       if (key.return) {
         const change = pendingModelChange;
@@ -445,6 +561,7 @@ function Dashboard(): React.ReactNode {
       setPendingRestart(false);
       setPendingSecondwindMode(undefined);
       setPendingModelChange(undefined);
+      setPendingEffortPolicy(undefined);
       return;
     }
     if (input === 'r') {
@@ -531,6 +648,15 @@ function Dashboard(): React.ReactNode {
           `Press Enter to ${model.enabled ? 'disable' : 'enable'} `
           + `${model.alias ?? model.name}; any other key cancels.`,
         );
+        return;
+      }
+      if (input === 'e') {
+        const current = UNSUPPORTED_EFFORT_POLICIES.indexOf(effortPolicy);
+        const next = UNSUPPORTED_EFFORT_POLICIES[
+          (current + 1) % UNSUPPORTED_EFFORT_POLICIES.length
+        ]!;
+        setPendingEffortPolicy(next);
+        setMessage(`Press Enter to save effort policy ${next}; any other key cancels.`);
         return;
       }
     }
@@ -961,44 +1087,14 @@ function Dashboard(): React.ReactNode {
       </>
     );
   } else {
-    controls = `↑/↓ model · Space toggle · Enter confirm · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
-    content = (
-      <>
-        <Box borderStyle="round" paddingX={1} flexDirection="column">
-          <Text bold>Claude OpenAI model list</Text>
-          <Text dimColor>
-            Routes change immediately; the patched picker changes for new Claude launches.
-          </Text>
-          {models.length === 0
-            ? <Text dimColor>No OpenAI models are available in the provider registry.</Text>
-            : models.map((model, index) => (
-                <Text
-                  key={model.modelId}
-                  color={index === selectedModelIndex ? 'cyan' : undefined}
-                >
-                  {index === selectedModelIndex ? '›' : ' '}
-                  {' '}{model.enabled ? '●' : '○'}
-                  {' '}{model.alias ? `${model.alias} · ` : ''}{model.name}
-                  {' · '}{model.modelId}
-                  {model.contextWindow ? ` · ${compactNumber(model.contextWindow)} context` : ''}
-                </Text>
-              ))}
-        </Box>
-        {pendingModelChange && (
-          <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column">
-            <Text bold color="yellow">Confirm Claude model change</Text>
-            <Text>
-              {pendingModelChange.enabled ? 'Enable' : 'Disable'}{' '}
-              <Text bold>{pendingModelChange.name}</Text>?
-            </Text>
-            <Text dimColor>
-              This updates the live route catalog and repatches Claude. Press Enter to confirm;
-              {' '}any other key cancels.
-            </Text>
-          </Box>
-        )}
-      </>
-    );
+    controls = `↑/↓ model · Space toggle · e effort policy · Enter confirm · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
+    content = <ModelsPanel
+      models={models}
+      selectedModelIndex={selectedModelIndex}
+      effortPolicy={effortPolicy}
+      pendingEffortPolicy={pendingEffortPolicy}
+      pendingModelChange={pendingModelChange}
+    />;
   }
 
   return (

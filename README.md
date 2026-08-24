@@ -371,6 +371,7 @@ Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-m
 | `--list` | Print the exact `clodex:<provider-id>:<model-id>` names (and aliases) without opening the manager |
 | `--alias <name=target>` | Save a short name for a favorite, e.g. `--alias sol=clodex:openai-oauth:gpt-5.6-sol` (the `clodex:` prefix is optional in the target) |
 | `--unalias <name>` | Remove a saved short name |
+| `--effort-policy <provider-default\|up\|down\|exact>` | Choose how unsupported reasoning effort is omitted, rounded, or rejected |
 | `--help`, `--version` | Help / version |
 
 ### `clodex profiles`
@@ -388,6 +389,14 @@ clodex profiles delete work
 
 See [routing profiles](docs/routing-profiles.md) for built-in remap precedence
 and running-server behavior.
+
+Clodex uses one effort vocabulary: `off`, `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, and `max`. `off` and `none` are equivalent. The default policy
+is `provider-default`, which omits an unsupported effort and lets the provider
+choose. Adjusted requests include `x-clodex-effort-resolution`; Clodex prints at
+most 32 unique, privacy-safe adjustment warnings per running server. Native
+Anthropic routes use adaptive thinking plus `output_config.effort`. Policy
+changes reload a running daemon. Standalone servers keep their startup policy.
 
 ### `clodex providers [subcommand]`
 
