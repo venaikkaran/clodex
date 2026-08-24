@@ -81,6 +81,23 @@ describe('negative-only Anthropic policy', () => {
   });
 
   it.each([
+    [[null]],
+    [{}],
+  ])('drops tool-search betas for malformed tools %j without throwing', tools => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/messages',
+      clientBeta: ['advanced-tool-use-2025-11-20'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        // SAFETY: Malformed wire input deliberately violates the static request type.
+        tools: tools as never,
+      },
+    })).toEqual([]);
+  });
+
+  it.each([
     [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: 2 } }],
     [{ type: 'clear_thinking_20251015', keep: 'all' }],
     [{

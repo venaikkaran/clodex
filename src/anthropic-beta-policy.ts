@@ -317,10 +317,13 @@ function requestUsesOneMContext(capability: AnthropicCapabilityRequest): boolean
  * matches neither, so an ordinary request cannot admit the token.
  */
 function requestUsesToolSearch(body: AnthropicRequest): boolean {
-  return body.tools?.some(tool =>
-    tool.type?.startsWith(TOOL_SEARCH_TYPE_PREFIX) === true
-    || tool.defer_loading === true,
-  ) ?? false;
+  const tools: unknown = body.tools;
+  return Array.isArray(tools) && tools.some(tool =>
+    isObject(tool) && !Array.isArray(tool) && (
+      isString(tool.type) && tool.type.startsWith(TOOL_SEARCH_TYPE_PREFIX)
+      || tool.defer_loading === true
+    ),
+  );
 }
 
 function safeNonNegativeInteger(value: ProviderDataValue | undefined): boolean {
