@@ -206,8 +206,8 @@ function loadLifetimeMetrics(
 }
 
 function normalizeSecondwindMode(value: SecondwindMode | undefined): SecondwindMode {
-  if (value === 'off' || value === 'shadow') return value;
-  return 'on';
+  if (value === 'shadow' || value === 'on') return value;
+  return 'off';
 }
 
 function percentile(samples: number[], fraction: number): number {

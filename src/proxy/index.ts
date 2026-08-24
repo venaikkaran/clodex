@@ -706,23 +706,22 @@ export async function startProxyCatalog(
       const claudeSessionId = extractClaudeSessionId(anthropicBody, claudeSessionIdHeader);
       const processingMode = requestedProcessingMode(route, anthropicBody);
       if (optimizeRequest) {
-        const optimizedBody = await optimizeRequest({
-          requestId: relayRequestId,
-          body: decodedBody,
-          request: anthropicBody,
-          endpoint: messagesEndpoint,
-          claudeSessionId,
-          claudeAgentId: claudeAgentIdHeader,
-          route,
-          processingMode,
-        });
-        if (optimizedBody !== decodedBody) {
-          try {
+        try {
+          const optimizedBody = await optimizeRequest({
+            requestId: relayRequestId,
+            body: decodedBody,
+            request: anthropicBody,
+            endpoint: messagesEndpoint,
+            claudeSessionId,
+            claudeAgentId: claudeAgentIdHeader,
+            route,
+            processingMode,
+          });
+          if (optimizedBody !== decodedBody) {
             anthropicBody = JSON.parse(optimizedBody.toString('utf8'));
-          } catch {
-            // Optional middleware is fail-open. A malformed rewrite must not
-            // prevent the original inference request from reaching its route.
           }
+        } catch {
+          // Optional optimization must not block or alter the original request.
         }
       }
       if (messagesEndpoint === 'count_tokens' && route.modelFormat !== 'anthropic') {

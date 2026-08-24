@@ -19,7 +19,7 @@ function toolRequest(content: string): JsonObject {
 }
 
 describe('Secondwind daemon service', () => {
-  it('defaults to on and loads the optimizer', async () => {
+  it('defaults to off without loading the optimizer', async () => {
     const createSession = vi.fn(async () => ({
       rewrite: (request: JsonObject) => ({ request }),
       close: () => {},
@@ -33,11 +33,11 @@ describe('Secondwind daemon service', () => {
       sessionId: 'session-1',
       modelId: 'gpt-5.6-sol',
     })).toBe(body);
-    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession).not.toHaveBeenCalled();
     expect(service.snapshot()).toMatchObject({
-      mode: 'on',
-      loaded: true,
-      applied: { requests: 1 },
+      mode: 'off',
+      loaded: false,
+      applied: { requests: 0 },
       shadow: { requests: 0 },
     });
   });

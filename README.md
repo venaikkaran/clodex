@@ -74,7 +74,7 @@ updates, or restore the pristine Claude binary with `clodex patch --restore`.
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
 | Native OpenAI/Codex compaction with durable recovery | Optional |
-| In-process Secondwind tool-output optimization | Built in; defaults on |
+| In-process Secondwind tool-output optimization | Built in; defaults off |
 | Grok exact output-loop detection and same-turn recovery | Built in |
 | Multiple manually selected ChatGPT/Codex accounts | Up to five |
 
@@ -164,6 +164,8 @@ after bounded request or resident-memory budgets, returning native allocator
 high-water memory to the OS.
 
 The selected daemon-wide mode persists and applies to the next request.
+New installations start in `off`; use the dashboard's Secondwind view to
+confirm a live change to `shadow` or `on`.
 Secondwind reports measured tokens and input percentage saved, cache-aware
 API-equivalent savings, lifetime totals, top parent sessions, and median/p95
 latency.

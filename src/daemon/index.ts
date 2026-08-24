@@ -447,8 +447,11 @@ export async function runDaemonCommand(args: string[], cliPath: string): Promise
   }
   if (command === 'restart') {
     try {
-      await daemonControlRequest('/v1/service/restart', { method: 'POST' });
-      console.log('Restart requested.');
+      if (!await restartDaemonIfRunning(cliPath)) {
+        console.error('Clodex daemon is not running.');
+        return 1;
+      }
+      console.log('Restarted Clodex daemon.');
       return 0;
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error));

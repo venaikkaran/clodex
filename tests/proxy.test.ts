@@ -209,6 +209,21 @@ describe('Anthropic endpoint routing', () => {
         model: route.realModelId,
         messages: [{ role: 'user', content: 'optimized in endpoint' }],
       });
+
+      optimizeRequest.mockImplementationOnce(async () => {
+        throw new Error('optimizer failed');
+      });
+      const fallback = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'original after failure' }],
+        stream: false,
+      });
+      expect(fallback.status).toBe(200);
+      expect(upstreamBody).toMatchObject({
+        model: route.realModelId,
+        messages: [{ role: 'user', content: 'original after failure' }],
+      });
     } finally {
       await handle.close();
       restoreTestGlobals();
