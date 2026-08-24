@@ -153,16 +153,29 @@ export function anthropicSseModelRewrite(
     }
     return line;
   };
+  const drainLines = (value: string, final: boolean): string => {
+    let output = '';
+    let offset = 0;
+    const separators = /\r\n|\r|\n/g;
+    for (const match of value.matchAll(separators)) {
+      const separator = match[0];
+      const index = match.index;
+      if (!final && separator === '\r' && index === value.length - 1) break;
+      output += rewriteLine(value.slice(offset, index)) + separator;
+      offset = index + separator.length;
+    }
+    tail = value.slice(offset);
+    return output;
+  };
   return new TransformStream({
     transform(chunk, controller) {
-      const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n');
-      tail = lines.pop() ?? '';
-      const rewritten = lines.map(rewriteLine);
-      if (rewritten.length > 0) controller.enqueue(encoder.encode(`${rewritten.join('\n')}\n`));
+      const output = drainLines(tail + decoder.decode(chunk, { stream: true }), false);
+      if (output) controller.enqueue(encoder.encode(output));
     },
     flush(controller) {
-      const rest = tail + decoder.decode();
-      if (rest) controller.enqueue(encoder.encode(rewriteLine(rest)));
+      const output = drainLines(tail + decoder.decode(), true) + rewriteLine(tail);
+      tail = '';
+      if (output) controller.enqueue(encoder.encode(output));
     },
   });
 }

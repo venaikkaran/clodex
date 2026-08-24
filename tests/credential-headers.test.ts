@@ -20,6 +20,10 @@ describe('isCredentialBearingHeader', () => {
     ' Authentication ',
     ' X-Auth-Key ',
     ' XApiKey ',
+    ' Ocp-Apim-Subscription-Key ',
+    ' x-ACCESS-key ',
+    ' X-RapidAPI-Key ',
+    ' x-consumer-KEY ',
   ])('identifies %s as credential-bearing', (name) => {
     expect(isCredentialBearingHeader(name)).toBe(true);
   });

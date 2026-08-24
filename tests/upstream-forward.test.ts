@@ -155,6 +155,32 @@ describe('anthropicSseModelRewrite', () => {
     expect(output.endsWith('\n\n')).toBe(true);
   });
 
+  it('rewrites CR-only frames while preserving their separators', async () => {
+    const input = (messageStart + textDelta).replaceAll('\n', '\r');
+    const split = input.indexOf('claude-real') + 5;
+    const output = await collectTransform(
+      anthropicSseModelRewrite('clodex:test:alias[1m]'),
+      [input.slice(0, split), input.slice(split)],
+    );
+    expect(output).toContain('"model":"clodex:test:alias[1m]"');
+    expect(output).toContain('"text":"claude-real"');
+    expect(output).not.toContain('\n');
+    expect(output.endsWith('\r\r')).toBe(true);
+  });
+
+  it('preserves CRLF when the separator is split across chunks', async () => {
+    const input = messageStart.replaceAll('\n', '\r\n');
+    const split = input.indexOf('\r') + 1;
+    const output = await collectTransform(
+      anthropicSseModelRewrite('alias'),
+      [input.slice(0, split), input.slice(split)],
+    );
+    expect(output).toBe(
+      'event: message_start\r\n'
+      + 'data: {"type":"message_start","message":{"model":"alias"}}\r\n\r\n',
+    );
+  });
+
   it('relays malformed message_start data unchanged', async () => {
     const malformed = 'data: {"type":"message_start","message":{oops\n\n';
     expect(await collectTransform(anthropicSseModelRewrite('alias'), [malformed])).toBe(malformed);

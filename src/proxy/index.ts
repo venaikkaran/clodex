@@ -6,7 +6,9 @@ import { decodeRequestBody, sendJson, type HttpResponseWriter } from '../transpo
 import { formatAnthropicModelEntry, formatAnthropicModelList } from '../server/models.js';
 import {
   claudeCodeClientModelId,
+  hasOneMContextSuffix,
   normalizeRouteLookupId,
+  ONE_M_CONTEXT_WINDOW,
   stripOneMContextSuffix,
 } from '../models/context-model-id.js';
 import { routeUnavailableMessage } from './route-unavailable.js';
@@ -497,9 +499,14 @@ function anthropicRouteCapability(
 
 function responseModelOverride(
   requestedModelId: string | undefined,
-  realModelId: string,
+  route: ProxyRoute,
 ): string | undefined {
-  return requestedModelId !== undefined && requestedModelId !== realModelId
+  if (
+    requestedModelId !== undefined
+    && hasOneMContextSuffix(requestedModelId)
+    && resolveContextWindow(route.aliasId, route.contextWindow) < ONE_M_CONTEXT_WINDOW
+  ) return undefined;
+  return requestedModelId !== undefined && requestedModelId !== route.realModelId
     ? requestedModelId
     : undefined;
 }
@@ -937,7 +944,7 @@ export async function startProxyCatalog(
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
-            responseModelOverride: resolvedRoute ? responseModelOverride(requestedModelId, route.realModelId) : undefined,
+            responseModelOverride: resolvedRoute ? responseModelOverride(requestedModelId, route) : undefined,
             onUpstreamError: inferenceLogPath
               ? (statusCode, errorContent) => writeInferenceResponseErrorLog(inferenceLogPath, {
                   modelId: originalModel,

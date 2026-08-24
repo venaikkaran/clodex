@@ -529,6 +529,12 @@ describe('createLanguageModel', () => {
       authType: 'oauth',
       providerId: 'xai-oauth',
       claudeSessionId: 'session-123',
+      headers: {
+        Authorization: 'Bearer configured-token',
+        'X-Auth': 'configured-alias',
+        Cookie: 'configured-cookie',
+        'X-Plan': 'coding',
+      },
     }, {
       // SAFETY: The test fixture defines the asserted runtime shape.
       createXai: createXai as never,
@@ -540,6 +546,7 @@ describe('createLanguageModel', () => {
     expect(createXai).toHaveBeenCalledWith({
       apiKey: 'subscription-token',
       baseURL: 'https://cli-chat-proxy.grok.com/v1',
+      headers: { 'X-Plan': 'coding' },
       fetch: xaiFetch,
     });
     expect(responses).toHaveBeenCalledWith('grok-4.6');
@@ -645,6 +652,33 @@ describe('createLanguageModel', () => {
       },
     });
     expect(responses).toHaveBeenCalledWith('gpt-5.5');
+  });
+
+  it('keeps configured credentials out of OpenAI OAuth SDK headers', async () => {
+    const responses = vi.fn((modelId: string) => ({ modelId, provider: 'openai-responses' }));
+    const chat = vi.fn((modelId: string) => ({ modelId, provider: 'openai-chat' }));
+    const createOpenAI = vi.fn(() => ({ responses, chat }));
+
+    await createLanguageModel({
+      npm: '@ai-sdk/openai',
+      modelId: 'gpt-5.5',
+      apiKey: 'resolved-oauth-token',
+      authType: 'oauth',
+      headers: {
+        Authorization: 'Bearer configured-token',
+        'X-Auth': 'configured-alias',
+        Cookie: 'configured-cookie',
+        'X-Plan': 'coding',
+      },
+    }, { createOpenAI: /* SAFETY: The mock implements the required provider factory. */ createOpenAI as never });
+
+    expect(createOpenAI).toHaveBeenCalledWith(expect.objectContaining({
+      apiKey: 'resolved-oauth-token',
+      headers: {
+        'X-Plan': 'coding',
+        originator: 'clodex',
+      },
+    }));
   });
 
   it('falls back to the stored OpenAI account id when the current token has no account claim', async () => {

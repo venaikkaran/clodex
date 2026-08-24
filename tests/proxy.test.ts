@@ -964,6 +964,7 @@ describe('native Anthropic response model echo', () => {
       apiKey: 'provider-key',
       modelFormat: 'anthropic',
       providerId: 'anthropic',
+      contextWindow: 1_000_000,
     };
     const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       // SAFETY: The proxy serializes the known test request object as JSON.
@@ -1033,6 +1034,56 @@ describe('native Anthropic response model echo', () => {
       // SAFETY: The proxy serializes the known test request object as JSON.
       const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { model?: string };
       expect(request.model).toBe(route.realModelId);
+    } finally {
+      await handle.close();
+      restoreTestGlobals();
+    }
+  });
+
+  it('does not echo a requested 1M suffix for a 200K route in JSON or SSE', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'clodex:test:sonnet',
+      realModelId: 'claude-sonnet-real',
+      displayName: 'Claude Sonnet',
+      upstreamUrl: 'https://api.anthropic.com',
+      apiKey: 'provider-key',
+      modelFormat: 'anthropic',
+      providerId: 'anthropic',
+      contextWindow: 200_000,
+    };
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: The proxy serializes the known test request object as JSON.
+      const request = JSON.parse(String(init?.body)) as { stream?: boolean };
+      if (request.stream) {
+        return new Response(
+          'data: {"type":"message_start","message":{"model":"claude-sonnet-real"}}\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(
+        '{"id":"msg_context","type":"message","model":"claude-sonnet-real","content":[]}',
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    stubTestGlobal('fetch', fetchMock);
+    const handle = await startProxyCatalog([route], route.aliasId, false);
+    const requestedModel = `${route.aliasId}[1m]`;
+
+    try {
+      const json = await postToProxy(handle.port, handle.token, {
+        model: requestedModel,
+        messages: [{ role: 'user', content: 'json' }],
+      });
+      const sse = await postToProxy(handle.port, handle.token, {
+        model: requestedModel,
+        messages: [{ role: 'user', content: 'stream' }],
+        stream: true,
+      });
+
+      expect(JSON.parse(json.body)).toMatchObject({ model: route.realModelId });
+      expect(sse.body).toContain(`"model":"${route.realModelId}"`);
+      expect(json.body).not.toContain('[1m]');
+      expect(sse.body).not.toContain('[1m]');
     } finally {
       await handle.close();
       restoreTestGlobals();

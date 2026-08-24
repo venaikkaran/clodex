@@ -265,7 +265,7 @@ export async function createLanguageModel(
           apiKey,
           baseURL: 'https://chatgpt.com/backend-api/codex',
           headers: {
-            ...spec.headers,
+            ...sdkHeaders,
             ...(accountId && { 'ChatGPT-Account-Id': accountId }),
             originator: 'clodex',
             // Responses-Lite models (backend use_responses_lite,
@@ -320,7 +320,7 @@ export async function createLanguageModel(
     const xai = createXai({
       apiKey,
       baseURL: XAI_SUBSCRIPTION_BASE_URL,
-      ...(spec.headers && { headers: spec.headers }),
+      ...(sdkHeaders && { headers: sdkHeaders }),
       fetch: (dependencies.createXaiSubscriptionFetch ?? createXaiSubscriptionFetch)(
         modelId,
         spec.claudeSessionId,

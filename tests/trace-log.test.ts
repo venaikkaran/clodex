@@ -68,6 +68,10 @@ describe('trace log redaction', () => {
     [' Authentication ', 'spaced-authentication-secret'],
     [' X-Auth-Key ', 'spaced-x-auth-key-secret'],
     [' XApiKey ', 'spaced-xapikey-secret'],
+    [' Ocp-Apim-Subscription-Key ', 'subscription-secret'],
+    [' x-ACCESS-key ', 'access-secret'],
+    [' X-RapidAPI-Key ', 'rapidapi-secret'],
+    [' x-consumer-KEY ', 'consumer-secret'],
   ])('redacts the %s alias in JSON diagnostics', (name, value) => {
     const line = JSON.stringify({ [name]: value });
     expect(redactTraceLine(line)).not.toContain(value);
