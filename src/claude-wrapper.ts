@@ -133,7 +133,6 @@ async function main(): Promise<void> {
   }
 
   let launchTicket = process.env['CLODEX_LAUNCH_TICKET'];
-  let attachedNativeContextOwner: boolean | undefined;
   let attachedCompactionMode: CompactionMode | undefined;
   const daemon = readDaemonRuntimeState();
   const liveServers = readLiveServerRuntimeStates();
@@ -145,7 +144,6 @@ async function main(): Promise<void> {
         caPath: daemon.caPath,
         builtinModelOverrides: daemon.builtinModelOverrides,
         startedAt: daemon.startedAt,
-        nativeContextOwner: process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1',
       }
     : undefined;
   const mustUseDaemon = Boolean(
@@ -201,10 +199,10 @@ async function main(): Promise<void> {
       });
       launchTicket = attached?.ticket;
       attachedCompactionMode = attached?.compactionMode;
-      attachedNativeContextOwner = attachedCompactionMode === 'openai-locked';
+      if (!launchTicket) throw new Error('the daemon did not issue a launch ticket');
     } catch (error) {
       process.stderr.write(
-        `clodex-claude: could not attach the OpenAI account${
+        `clodex-claude: could not attach this Claude session${
           requestedAccount ? ` ${JSON.stringify(requestedAccount)}` : ''
         }: ${error instanceof Error ? error.message : String(error)}\n`,
       );
@@ -212,10 +210,6 @@ async function main(): Promise<void> {
     }
   }
   const env = computeWrapperEnv(process.env, state, launchTicket);
-  if (attachedNativeContextOwner !== undefined) {
-    delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
-    if (attachedNativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
-  }
   if (attachedCompactionMode) env['CLODEX_COMPACTION_MODE'] = attachedCompactionMode;
 
   execIntoClaude(claudePath!, claudeArgs, env);

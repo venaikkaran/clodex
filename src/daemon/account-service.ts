@@ -254,13 +254,12 @@ export class DaemonAccountService implements DaemonAccountController {
       const account = this.store.selected(providerId);
       if (account) selected[providerId] = account.id;
     }
-    const pinned: LaunchTicket['accountIds'] = {};
     if (accountId) {
       const account = findAccount(this.store, accountId);
       if (!account) throw new Error(`Managed account not found: ${accountId}`);
       selected[account.providerId] = account.id;
-      pinned[account.providerId] = account.id;
     }
+    const pinned: LaunchTicket['accountIds'] = { ...selected };
     const ticketPayload: LaunchTicketWirePayload = {
       v: 5,
       a: pinned,
@@ -354,28 +353,28 @@ export class DaemonAccountService implements DaemonAccountController {
   }
 
   async routeForTicket(route: ProxyRoute, ticket: string | undefined): Promise<ProxyRoute> {
+    const launch = this.launchForTicket(ticket);
+    if (!launch) {
+      throw new Error('A valid signed v5 Clodex launch ticket is required for translated models');
+    }
+    if (launch.version !== 5) {
+      throw new Error('This launch predates compaction-mode ownership; relaunch Claude to continue');
+    }
     if (
       route.authType !== 'oauth'
       || (route.providerId !== 'openai-oauth' && route.providerId !== 'xai-oauth')
     ) return route;
     const providerId = route.providerId;
-    const launch = this.launchForTicket(ticket);
-    if (
-      providerId === 'openai-oauth'
-      && launch
-      && (launch.version === 3 || launch.version === 4)
-    ) {
-      throw new Error('This launch predates compaction-mode ownership; relaunch Claude to continue');
-    }
-    const compactionMode = launch?.compactionMode ?? 'portable';
-    const nativeCompaction = compactionMode !== 'portable';
-    if (
-      providerId === 'openai-oauth'
-      && nativeCompaction
-      && !catalogSupportsOpenAiNativeCompaction([route], {
+    const compactionMode = launch.compactionMode ?? 'portable';
+    const nativeCompactionCapable = providerId === 'openai-oauth'
+      && catalogSupportsOpenAiNativeCompaction([route], {
         ...process.env,
         CLODEX_OPENAI_COMPACTION: '1',
-      })
+      });
+    const nativeCompaction = compactionMode !== 'portable' && nativeCompactionCapable;
+    if (
+      compactionMode === 'openai-locked'
+      && !nativeCompactionCapable
     ) {
       throw new Error(
         `Compaction mode ${compactionMode} cannot use ${route.realModelId}; relaunch Claude after changing models`,
@@ -384,7 +383,7 @@ export class DaemonAccountService implements DaemonAccountController {
     const launchRoute = providerId === 'openai-oauth'
       ? {
           ...route,
-          ...(launch?.processingMode === 'fast' && { processingMode: 'fast' as const }),
+          ...(launch.processingMode === 'fast' && { processingMode: 'fast' as const }),
           nativeCompaction,
           compactionMode,
         }

@@ -415,20 +415,23 @@ describe('clodex-claude process wrapper', () => {
     });
 
     advertiseServers([{
-      mode: 'endpoint',
+      mode: 'proxy',
       port: proxy.port,
       pid: process.pid,
+      caPath,
       startedAt: new Date().toISOString(),
     }]);
     writeFileSync(join(clodexHome, 'daemon-runtime.json'), JSON.stringify({
-      protocolVersion: 4,
+      protocolVersion: 5,
       instanceId: 'test-daemon',
       pid: process.pid,
       bunPath: process.execPath,
       cliPath: wrapperPath,
       startedAt: new Date().toISOString(),
       ready: true,
+      mode: 'proxy',
       port: proxy.port,
+      caPath,
       controlSocketPath,
       version: 'test',
     }));
@@ -465,7 +468,7 @@ describe('clodex-claude process wrapper', () => {
       // SAFETY: The test fixture defines the asserted runtime shape.
       const firstLaunch = JSON.parse(readFileSync(ticketMarker, 'utf8')) as {
         proxy: string | null;
-        baseUrl: string;
+        baseUrl: string | null;
         ticket: string;
         nativeContextOwner: string | null;
         compactionMode: string | null;
@@ -473,8 +476,8 @@ describe('clodex-claude process wrapper', () => {
       };
       expect(requests).toEqual([{ accountId: 'Two' }]);
       expect(firstLaunch.ticket).toBe('ticket-for-two');
-      expect(firstLaunch.proxy).toBeNull();
-      expect(firstLaunch.baseUrl).toBe(`http://127.0.0.1:${proxy.port}/anthropic`);
+      expect(firstLaunch.proxy).toBe(`http://clodex:ticket-for-two@127.0.0.1:${proxy.port}`);
+      expect(firstLaunch.baseUrl).toBeNull();
       expect(firstLaunch.nativeContextOwner).toBeNull();
       expect(firstLaunch.compactionMode).toBe('hybrid');
       expect(firstLaunch.args).toEqual([]);
@@ -528,7 +531,7 @@ describe('clodex-claude process wrapper', () => {
       expect(requests).toHaveLength(3);
       expect(JSON.parse(readFileSync(ticketMarker, 'utf8'))).toMatchObject({
         ticket: 'ticket-for-two',
-        nativeContextOwner: '1',
+        nativeContextOwner: null,
         compactionMode: 'openai-locked',
       });
     } finally {

@@ -9,6 +9,7 @@ import { ensureHttpProxyCertificates } from '../src/http-proxy/ca.js';
 import { startHttpProxy } from '../src/http-proxy/server.js';
 import { flushTraceLogs } from '../src/observability/trace-log.js';
 import { computeWrapperEnv } from '../src/runtime/wrapper-env.js';
+import { encodeToolUseId, wrapOpenAiPrivateState } from '../src/proxy/shared.js';
 import { requireTcpAddress } from './test-helpers.js';
 import { postAnthropicThroughProxy } from './fixtures/http-proxy-client.js';
 
@@ -47,6 +48,7 @@ describe('mixed-provider selective routing', () => {
     const certificates = ensureHttpProxyCertificates();
     const logPath = join(home, 'mixed-routing.jsonl');
     const anthropicModels: string[] = [];
+    const anthropicBodies: Array<{ model: string; messages?: unknown[] }> = [];
     const adapterRequests: Array<{
       body: { model?: string };
       ticket?: string;
@@ -57,7 +59,8 @@ describe('mixed-provider selective routing', () => {
       cert: certificates.serverCert,
     }, async (request, response) => {
       // SAFETY: This local fixture receives only the request bodies created below.
-      const body = JSON.parse(await readBody(request)) as { model: string };
+      const body = JSON.parse(await readBody(request)) as { model: string; messages?: unknown[] };
+      anthropicBodies.push(body);
       anthropicModels.push(body.model);
       response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
       response.end(JSON.stringify({
@@ -120,7 +123,9 @@ describe('mixed-provider selective routing', () => {
       caPath: proxy.caCertPath,
       startedAt: new Date().toISOString(),
     }, ticket);
-    const send = (model: string) => postAnthropicThroughProxy({
+    const send = (model: string, messages: unknown[] = [
+      { role: 'user', content: 'private visible transcript' },
+    ]) => postAnthropicThroughProxy({
       proxyUrl: wrapperEnv['HTTPS_PROXY']!,
       ca: certificates.caCert,
       headers: {
@@ -130,15 +135,29 @@ describe('mixed-provider selective routing', () => {
       },
       body: {
         model,
-        messages: [{ role: 'user', content: 'private visible transcript' }],
+        messages,
         metadata: { opaque_state: 'private-provider-state' },
       },
     });
+    const openAiState = wrapOpenAiPrivateState('private-encrypted-reasoning', {
+      accountId: 'account-1',
+      modelId: 'gpt-5.6-sol',
+      effort: 'high',
+    });
+    const encodedToolId = encodeToolUseId('call_1', openAiState);
 
     try {
       await expect(send('claude-fable-5')).resolves.toMatchObject({ statusCode: 200 });
       await expect(send('sol')).resolves.toMatchObject({ statusCode: 200 });
-      await expect(send('claude-fable-5')).resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('claude-fable-5', [
+        { role: 'assistant', content: [
+          { type: 'thinking', thinking: 'private OpenAI thought', signature: openAiState },
+          { type: 'tool_use', id: encodedToolId, name: 'Read', input: {} },
+        ] },
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: encodedToolId, content: 'done' },
+        ] },
+      ])).resolves.toMatchObject({ statusCode: 200 });
       await expect(send('claude-future-unknown')).resolves.toMatchObject({ statusCode: 200 });
 
       expect(anthropicModels).toEqual([
@@ -149,6 +168,16 @@ describe('mixed-provider selective routing', () => {
       expect(adapterRequests).toHaveLength(1);
       expect(adapterRequests[0]?.body).toMatchObject({ model: 'sol' });
       expect(adapterRequests[0]?.ticket).toBe(ticket);
+      expect(anthropicBodies[1]?.messages).toEqual([
+        { role: 'assistant', content: [
+          expect.objectContaining({ type: 'tool_use', id: 'call_1', name: 'Read' }),
+        ] },
+        { role: 'user', content: [
+          expect.objectContaining({ type: 'tool_result', tool_use_id: 'call_1', content: 'done' }),
+        ] },
+      ]);
+      expect(JSON.stringify(anthropicBodies)).not.toContain('private-encrypted-reasoning');
+      expect(JSON.stringify(anthropicBodies)).not.toContain('private OpenAI thought');
 
       await flushTraceLogs(logPath);
       const log = readFileSync(logPath, 'utf8');

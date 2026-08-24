@@ -39,6 +39,7 @@ import { HTTP_PROXY_MODEL_PREFIX, type ResolvedHttpProxyAlias } from './routes.j
 import {
   anthropicEffortFromRequest,
   extractClaudeSessionId,
+  stripOpenAiPrivateStateForAnthropic,
   validatedAnthropicEffortFromRequest,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
@@ -240,6 +241,8 @@ export interface HttpProxyOptions {
   }) => Promise<Buffer>;
   /** Optionally rewrite translated requests inside the adapter. */
   optimizeAdapterRequest?: ProxyRequestOptimizer;
+  /** Apply the daemon's privacy setting to translated WebSocket diagnostics. */
+  shouldLogWebSocketDiagnostic?: Parameters<typeof startProxyCatalog>[10];
 }
 
 function nodeErrorCode(error: Error): string | undefined {
@@ -1133,7 +1136,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       options.resolveRouteForRequest,
       0,
       options.optimizeAdapterRequest,
-      undefined,
+      options.shouldLogWebSocketDiagnostic,
       {
         effortPolicy: options.effortPolicy,
         allowDefaultRouteFallback: false,
@@ -1253,7 +1256,11 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         });
       }
 
-      if (messagesEndpoint === 'messages' && options.webSocketDiagnosticsLogPath) {
+      if (
+        messagesEndpoint === 'messages'
+        && options.webSocketDiagnosticsLogPath
+        && options.shouldLogWebSocketDiagnostic?.({ event: 'request_diagnostic' }) !== false
+      ) {
         const provider = route
           ? (route.providerId ?? route.aliasId.split(':')[1] ?? 'unknown')
           : 'anthropic';
@@ -1311,16 +1318,26 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
 
       let anthropicBody = rawBody;
       let rewrittenAnthropicBody = false;
-      let forwardedAnthropicRequest = parsed;
-      if (parsed && isString(parsed.model)) {
+      let forwardedAnthropicRequest = parsed && Array.isArray(parsed.messages)
+        ? stripOpenAiPrivateStateForAnthropic(parsed)
+        : parsed;
+      if (forwardedAnthropicRequest !== parsed) {
+        anthropicBody = Buffer.from(JSON.stringify(forwardedAnthropicRequest));
+        rewrittenAnthropicBody = true;
+      }
+      if (forwardedAnthropicRequest && isString(forwardedAnthropicRequest.model)) {
         const npm = '@ai-sdk/anthropic';
         const reasoningMetadata = {
-          upstreamModelId: parsed.model,
+          upstreamModelId: forwardedAnthropicRequest.model,
         };
-        const capabilities = getPatchReasoningCapabilities(npm, parsed.model, reasoningMetadata);
+        const capabilities = getPatchReasoningCapabilities(
+          npm,
+          forwardedAnthropicRequest.model,
+          reasoningMetadata,
+        );
         try {
           const resolution = resolveRequestEffort(
-            validatedAnthropicEffortFromRequest(parsed),
+            validatedAnthropicEffortFromRequest(forwardedAnthropicRequest),
             capabilities,
             options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
           );
@@ -1329,13 +1346,13 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           );
           if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
           const transformed = applyAnthropicRequestEffort(
-            parsed,
+            forwardedAnthropicRequest,
             resolution,
             npm,
-            parsed.model,
+            forwardedAnthropicRequest.model,
             reasoningMetadata,
           );
-          if (transformed !== parsed) {
+          if (transformed !== forwardedAnthropicRequest) {
             forwardedAnthropicRequest = transformed;
             anthropicBody = Buffer.from(JSON.stringify(transformed));
             rewrittenAnthropicBody = true;

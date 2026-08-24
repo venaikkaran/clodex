@@ -79,7 +79,7 @@ function routeBoundBuiltinModelOverrides(
 }
 
 function defaultDependencies(
-  endpoint: ProxyHandle,
+  endpoint: Pick<ProxyHandle, 'replaceCatalog'>,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): ModelServiceDependencies {
@@ -226,7 +226,7 @@ export class DaemonClaudeModelService {
 }
 
 export function createDaemonClaudeModelController(
-  endpoint: ProxyHandle,
+  endpoint: Pick<ProxyHandle, 'replaceCatalog'>,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): DaemonClaudeModelService {

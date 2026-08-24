@@ -7,10 +7,11 @@ import {
 } from '../config/paths.js';
 import { VERSION } from '../constants.js';
 import {
-  liveProxyModelAliases,
+  buildConfiguredHttpProxyOptions,
   loadHttpProxyRoutes,
 } from '../http-proxy/index.js';
-import { startProxyCatalog, type ProxyHandle } from '../proxy/index.js';
+import { startHttpProxy, type HttpProxyHandle } from '../http-proxy/server.js';
+import { ensureHttpProxyCaBundle } from '../http-proxy/ca.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import {
@@ -51,15 +52,7 @@ import {
   diagnosticLogMode,
   shouldWriteDiagnosticEvent,
 } from '../observability/diagnostic-log-mode.js';
-import type { ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
 import { resolveCompactionMode } from '../compaction-mode.js';
-
-function shouldWriteWebSocketDiagnostic(
-  mode: ReturnType<typeof diagnosticLogMode>,
-  event: ResponsesWebSocketDiagnosticEvent,
-): boolean {
-  return shouldWriteDiagnosticEvent(mode, event);
-}
 
 interface DaemonStatusResponse {
   running: boolean;
@@ -95,7 +88,7 @@ export function resolveDaemonPort(
 export function daemonHelpText(): string {
   return `${pc.bold('clodex daemon')} v${VERSION}
 Manage one persistent per-user Clodex process. The daemon owns the shared
-Anthropic-compatible endpoint, OpenAI WebSocket pools, compaction checkpoints, metrics, and
+selective proxy, OpenAI WebSocket pools, compaction checkpoints, metrics, and
 session diagnostics.
 
 ${pc.bold('Usage:')}
@@ -289,7 +282,7 @@ export async function restartDaemonIfRunning(
 function formatStatus(status: DaemonStatusResponse): string {
   const ws = status.websocket;
   return [
-    `${pc.green('●')} clodex ${status.version} ready (pid ${status.pid}, endpoint ${status.port})`,
+    `${pc.green('●')} clodex ${status.version} ready (pid ${status.pid}, proxy ${status.port})`,
     `  uptime: ${Math.floor(status.uptimeSeconds / 60)}m · active sessions: ${status.activeSessions}`,
     `  WebSockets: ${ws.total} total · ${ws.inFlight} in-flight · ${ws.established} established · ${ws.nursery} nursery · ${ws.isolated} isolated`,
   ].join('\n');
@@ -329,7 +322,7 @@ async function runDaemonProcess(): Promise<number> {
     secondwind.handleTrace(event);
   });
 
-  let endpoint: ProxyHandle | undefined;
+  let endpoint: HttpProxyHandle | undefined;
   let runtime: ReturnType<typeof createDaemonRuntimeState> | undefined;
   let restartRequested = false;
   const shouldRestart = () => restartRequested;
@@ -360,34 +353,42 @@ async function runDaemonProcess(): Promise<number> {
     const resolveRoute = (route: Parameters<typeof accounts.routeForTicket>[0], context: {
       launchTicket?: string;
     }) => accounts.routeForTicket(route, context.launchTicket);
-    endpoint = await startProxyCatalog(
-      loaded.routes,
-      loaded.routes[0]!.aliasId,
-      false,
-      inferenceLogPath,
-      undefined,
-      webSocketDiagnosticsLogPath,
-      liveProxyModelAliases(loaded),
-      resolveRoute,
-      resolveDaemonPort(),
-      async context => secondwind.rewrite({
-        requestId: context.route.modelFormat === 'anthropic'
-          ? undefined
-          : context.requestId,
-        body: context.body,
-        request: diagnosticRecord(context.request),
-        sessionId: context.claudeSessionId
-          ? context.claudeAgentId
-            ? `${context.claudeSessionId}:${context.claudeAgentId}`
-            : context.claudeSessionId
-          : undefined,
-        reportingSessionId: context.claudeSessionId,
-        modelId: context.route.realModelId,
-        processingMode: context.processingMode,
-        recordMetrics: context.endpoint === 'messages',
-      }),
-      event => shouldWriteWebSocketDiagnostic(activeDiagnosticLogMode, event),
-      { effortPolicy: startupPreferences.effortPolicy },
+    endpoint = await startHttpProxy({
+      ...buildConfiguredHttpProxyOptions(
+        loaded,
+        resolveDaemonPort(),
+        false,
+        inferenceLogPath,
+        undefined,
+        webSocketDiagnosticsLogPath,
+        resolveRoute,
+        undefined,
+        undefined,
+        async context => secondwind.rewrite({
+          requestId: context.route.modelFormat === 'anthropic'
+            ? undefined
+            : context.requestId,
+          body: context.body,
+          request: diagnosticRecord(context.request),
+          sessionId: context.claudeSessionId
+            ? context.claudeAgentId
+              ? `${context.claudeSessionId}:${context.claudeAgentId}`
+              : context.claudeSessionId
+            : undefined,
+          reportingSessionId: context.claudeSessionId,
+          modelId: context.route.realModelId,
+          processingMode: context.processingMode,
+          recordMetrics: context.endpoint === 'messages',
+        }),
+      ),
+      shouldLogWebSocketDiagnostic: event => shouldWriteDiagnosticEvent(
+        activeDiagnosticLogMode,
+        event,
+      ),
+    });
+    endpoint.caCertPath = ensureHttpProxyCaBundle(
+      endpoint.caCertPath,
+      process.env['NODE_EXTRA_CA_CERTS'],
     );
     let updateNativeCompactionCapability: ((capable: boolean) => void) | undefined;
     runtime = createDaemonRuntimeState({
@@ -395,16 +396,19 @@ async function runDaemonProcess(): Promise<number> {
       bunPath: process.execPath,
       cliPath: process.argv[1] ?? '',
       ready: false,
+      mode: 'proxy',
       port: endpoint.port,
+      caPath: endpoint.caCertPath,
       controlSocketPath: getDaemonControlSocketPath(),
       version: VERSION,
       builtinModelOverrides,
     });
     writeDaemonRuntimeState(runtime);
     registerServerRuntimeState({
-      mode: 'endpoint',
+      mode: 'proxy',
       port: endpoint.port,
       pid: process.pid,
+      caPath: endpoint.caCertPath,
       builtinModelOverrides,
       startedAt: runtime.startedAt,
     });
@@ -415,9 +419,10 @@ async function runDaemonProcess(): Promise<number> {
         runtime = { ...runtime, builtinModelOverrides: overrides };
         writeDaemonRuntimeState(runtime);
         registerServerRuntimeState({
-          mode: 'endpoint',
+          mode: 'proxy',
           port: runtime.port,
           pid: runtime.pid,
+          caPath: runtime.caPath,
           builtinModelOverrides: overrides,
           startedAt: runtime.startedAt,
         });
@@ -460,7 +465,7 @@ async function runDaemonProcess(): Promise<number> {
       reason: 'persistent daemon',
     });
     console.log(
-      `Clodex daemon ready (pid ${process.pid}, endpoint ${endpoint.port})`,
+      `Clodex daemon ready (pid ${process.pid}, proxy ${endpoint.port})`,
     );
     await shutdown;
   } catch (error) {
@@ -486,7 +491,7 @@ export async function runDaemonCommand(args: string[], cliPath: string): Promise
     try {
       const runtime = await ensureDaemonRunning(cliPath);
       console.log(
-        `${pc.green('●')} Clodex daemon ready (pid ${runtime.pid}, endpoint ${runtime.port})`,
+        `${pc.green('●')} Clodex daemon ready (pid ${runtime.pid}, proxy ${runtime.port})`,
       );
       return 0;
     } catch (error) {

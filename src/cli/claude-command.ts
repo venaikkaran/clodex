@@ -38,8 +38,7 @@ import { loadHttpProxyRoutes } from '../http-proxy/index.js';
 import { runLaunchPatchCheck } from '../patcher/index.js';
 import { ensureDaemonRunning } from '../daemon/index.js';
 import { daemonControlRequest } from '../daemon/control-client.js';
-import { LAUNCH_TICKET_HEADER, setAnthropicCustomHeader } from '../runtime/wrapper-env.js';
-import { getOrCreateProxyToken } from '../proxy/token.js';
+import { computeWrapperEnv } from '../runtime/wrapper-env.js';
 import { catalogUsesNativeContextOwner, launchClaudeViaCatalog } from './catalog-runtime.js';
 import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
@@ -148,7 +147,6 @@ async function runClaudeDaemonEndpointCommand(
   }
 
   let launchTicket: string | undefined;
-  let nativeContextOwner = false;
   const compactionMode = resolveCompactionMode(
     parsed.compactionMode,
     loadPreferences().compactionMode,
@@ -169,9 +167,9 @@ async function runClaudeDaemonEndpointCommand(
       timeoutMs: 5_000,
     });
     launchTicket = attached?.ticket;
-    nativeContextOwner = attached?.compactionMode === 'openai-locked';
+    if (!launchTicket) throw new Error('the daemon did not issue a launch ticket');
   } catch (error) {
-    p.log.error(`Could not attach the OpenAI account: ${error instanceof Error ? error.message : String(error)}`);
+    p.log.error(`Could not attach this Claude session: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
 
@@ -183,42 +181,25 @@ async function runClaudeDaemonEndpointCommand(
     p.log.error('No compatible model is configured for the persistent daemon.');
     return 1;
   }
-  const alias = loaded.aliases.find(item =>
-    normalizeRouteLookupId(item.name) === normalizeRouteLookupId(launchModel),
-  );
-  const routeLookup = alias?.routeId ?? launchModel;
-  const route = loaded.routes.find(item =>
-    normalizeRouteLookupId(item.aliasId) === normalizeRouteLookupId(routeLookup),
-  ) ?? loaded.routes[0];
-  const apiKey = getOrCreateProxyToken();
-  const childEnv = buildChildEnv(
-    `http://127.0.0.1:${runtime.port}`,
-    launchModel,
-    apiKey,
-    runtime.port,
-    route?.contextWindow,
-    true,
-    nativeContextOwner,
-    runtime.builtinModelOverrides,
-  );
+  const childEnv = computeWrapperEnv(process.env, runtime, launchTicket);
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
   childEnv['CLODEX_COMPACTION_MODE'] = compactionMode;
-  if (launchTicket) {
-    childEnv['CLODEX_LAUNCH_TICKET'] = launchTicket;
-    setAnthropicCustomHeader(childEnv, LAUNCH_TICKET_HEADER, launchTicket);
-  }
   childEnv['CLODEX_REQUIRE_SERVER'] = '1';
   childEnv['CLAUDE_CODE_PROCESS_WRAPPER'] ??= runtimePaths.processWrapperPath;
   if (!agentStdout) {
     p.log.info(
-      `Using ${launchModel} through the shared Clodex daemon endpoint on port ${runtime.port}.`,
+      `Using ${launchModel} through the shared Clodex daemon proxy on port ${runtime.port}.`,
     );
   }
   const debugLogPath = parsed.trace
     ? prepareClaudeTraceLog(getSessionLogPath('claude-debug'))
     : undefined;
   const traceArgs = debugLogPath ? ['--debug-file', debugLogPath] : [];
-  const exitCode = await launchClaude(childEnv, launchModel, [...traceArgs, ...claudeArgs]);
+  const exitCode = await launchClaude(
+    childEnv,
+    requestedModel ? undefined : launchModel,
+    [...traceArgs, ...claudeArgs],
+  );
   if (debugLogPath) printTraceLog(debugLogPath);
   return exitCode;
 }

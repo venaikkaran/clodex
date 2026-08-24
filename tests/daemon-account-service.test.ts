@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe('DaemonAccountService launch tickets', () => {
-  it('routes an existing launch through the newly selected account', async () => {
+  it('pins selected accounts so dashboard changes do not move an existing launch', async () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
@@ -51,7 +51,7 @@ describe('DaemonAccountService launch tickets', () => {
     const payload = JSON.parse(
       Buffer.from(launch.ticket.split('.')[0]!, 'base64url').toString('utf8'),
     ) as { a: Record<string, never>; v: number };
-    expect(payload).toMatchObject({ v: 5, a: {}, m: 'portable' });
+    expect(payload).toMatchObject({ v: 5, a: { 'openai-oauth': one.id }, m: 'portable' });
     expect(launch.accountIds).toEqual({ 'openai-oauth': one.id });
     expect(service.accountForTicket(launch.ticket)?.id).toBe(one.id);
     await expect(service.routeForTicket(route, launch.ticket))
@@ -63,11 +63,11 @@ describe('DaemonAccountService launch tickets', () => {
     store.select(two.id);
 
     expect(one.id).not.toBe(two.id);
-    expect(service.accountForTicket(launch.ticket)?.id).toBe(two.id);
+    expect(service.accountForTicket(launch.ticket)?.id).toBe(one.id);
     await expect(service.routeForTicket(route, launch.ticket))
       .resolves.toEqual(expect.objectContaining({
-        apiKey: 'keyring:two-token',
-        metricsAccountId: two.id,
+        apiKey: 'keyring:one-token',
+        metricsAccountId: one.id,
       }));
     expect(service.accountForTicket(undefined)).toBeNull();
   });
@@ -110,7 +110,12 @@ describe('DaemonAccountService launch tickets', () => {
     await expect(service.routeForTicket({
       ...route,
       realModelId: 'gpt-future-unproven',
-    }, enabled.ticket)).rejects.toThrow('relaunch Claude after changing models');
+    }, enabled.ticket)).resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+    const locked = service.createLaunchTicket(undefined, 'standard', 'openai-locked')!;
+    await expect(service.routeForTicket({
+      ...route,
+      realModelId: 'gpt-future-unproven',
+    }, locked.ticket)).rejects.toThrow('relaunch Claude after changing models');
   });
 
   it('rejects pre-v5 OpenAI tickets after daemon restart', async () => {
@@ -275,13 +280,14 @@ describe('DaemonAccountService launch tickets', () => {
       .resolves.not.toHaveProperty('processingMode');
   });
 
-  it('signs the launch policy when no managed OAuth account exists', () => {
+  it('requires a signed v5 launch even when the translated route uses an API key', async () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
     );
     const service = new DaemonAccountService(store);
-    expect(service.createLaunchTicket()).toMatchObject({
+    const launch = service.createLaunchTicket()!;
+    expect(launch).toMatchObject({
       accountIds: {},
       compactionMode: 'hybrid',
     });
@@ -289,6 +295,19 @@ describe('DaemonAccountService launch tickets', () => {
       accountIds: {},
       processingMode: 'fast',
     });
+    const route = {
+      aliasId: 'clodex:openai:gpt-test',
+      realModelId: 'gpt-test',
+      displayName: 'GPT Test',
+      upstreamUrl: 'https://example.test',
+      apiKey: 'provider-key',
+      modelFormat: 'openai' as const,
+      providerId: 'openai',
+      authType: 'api-key' as const,
+    };
+    await expect(service.routeForTicket(route, undefined)).rejects.toThrow('signed v5');
+    await expect(service.routeForTicket(route, 'invalid')).rejects.toThrow('signed v5');
+    await expect(service.routeForTicket(route, launch.ticket)).resolves.toBe(route);
   });
 
   it('imports SuperGrok as a managed provider account and shows its usage', async () => {
@@ -338,7 +357,7 @@ describe('DaemonAccountService launch tickets', () => {
     })]);
   });
 
-  it('follows independent OpenAI and SuperGrok selections for one launch', async () => {
+  it('pins independent OpenAI and SuperGrok selections for one launch', async () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
@@ -362,7 +381,7 @@ describe('DaemonAccountService launch tickets', () => {
     store.select(xaiTwo.id);
 
     expect(service.accountForTicket(launch!.ticket, 'openai-oauth')?.id).toBe(openAi.id);
-    expect(service.accountForTicket(launch!.ticket, 'xai-oauth')?.id).toBe(xaiTwo.id);
+    expect(service.accountForTicket(launch!.ticket, 'xai-oauth')?.id).toBe(xaiOne.id);
     await expect(service.routeForTicket({
       aliasId: 'claude-grok',
       realModelId: 'grok-4.6',
@@ -373,8 +392,8 @@ describe('DaemonAccountService launch tickets', () => {
       providerId: 'xai-oauth',
       authType: 'oauth' as const,
     }, launch!.ticket)).resolves.toEqual(expect.objectContaining({
-      apiKey: 'keyring:xai-two-token',
-      metricsAccountId: xaiTwo.id,
+      apiKey: 'keyring:xai-one-token',
+      metricsAccountId: xaiOne.id,
     }));
     expect(xaiOne.id).not.toBe(xaiTwo.id);
   });
