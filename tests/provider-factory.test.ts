@@ -15,6 +15,7 @@ import {
 import { VERTEX_ANTHROPIC_NPM } from '../src/constants.js';
 import { createXaiSubscriptionFetch } from '../src/oauth/xai-proxy.js';
 import { restoreTestGlobals, stubTestGlobal } from './test-helpers.js';
+import type { OpenAiCompatibleRequestBody } from '../src/model-runtime-compatibility.js';
 
 async function expectCredentialHeadersStripped(
   fetchImpl: typeof fetch,
@@ -733,6 +734,31 @@ describe('createLanguageModel', () => {
       apiKey: 'sk-test',
       baseURL: 'https://api.z.ai/api/coding/paas/v4',
       headers: { 'X-Plan': 'coding' },
+    });
+  });
+
+  it('installs per-model OpenAI-compatible request transforms', async () => {
+    const factory = vi.fn((modelId: string) => ({ modelId }));
+    const createOpenAICompatible = vi.fn(() => factory);
+
+    await createLanguageModel({
+      npm: '@ai-sdk/openai-compatible',
+      modelId: 'deepseek-v4-flash',
+      apiKey: 'sk-test',
+      baseURL: 'https://opencode.ai/zen/go/v1',
+      providerId: 'opencode-go',
+      compatibility: { supportsStore: false, maxTokensField: 'max_tokens' },
+    }, {
+      // SAFETY: The mock implements the provider factory surface exercised here.
+      createOpenAICompatible: createOpenAICompatible as never,
+    });
+
+    // SAFETY: The test supplies the compatibility option that installs this callback.
+    const options = createOpenAICompatible.mock.calls[0]![0] as {
+      transformRequestBody: (body: OpenAiCompatibleRequestBody) => OpenAiCompatibleRequestBody;
+    };
+    expect(options.transformRequestBody({ store: true, max_completion_tokens: 10 })).toEqual({
+      max_tokens: 10,
     });
   });
 

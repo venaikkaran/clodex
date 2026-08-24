@@ -8,6 +8,7 @@ import {
   applyClodexClaudeFastModeEnv,
   removeAnthropicProxyBypass,
 } from '../runtime/wrapper-env.js';
+import { networkEnvBaseline, recordNetworkEnvMutation } from './network-env.js';
 
 export function detectConflicts(): ConflictInfo[] {
   const preserved = new Set<string>(BUILTIN_MODEL_OVERRIDE_ENV_VARS);
@@ -77,13 +78,13 @@ export function buildChildEnv(
  * intact, remove only endpoint modes that would bypass api.anthropic.com, and
  * trust the per-user clodex CA for this child process.
  */
-export function buildHttpProxyChildEnv(proxyPort: number, caCertPath: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  // Bun's process.env proxy does not enumerate variables assigned after process
-  // startup. Read the known proxy-bypass keys directly before filtering them.
-  for (const name of ['NO_PROXY', 'no_proxy'] as const) {
-    if (process.env[name] !== undefined) env[name] = process.env[name];
-  }
+export function buildHttpProxyChildEnv(
+  proxyPort: number,
+  caCertPath: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const baseline = networkEnvBaseline(baseEnv);
+  const env: NodeJS.ProcessEnv = { ...baseline };
   for (const name of CONFLICTING_ENV_VARS) {
     if (name === 'ANTHROPIC_API_KEY' || name === 'ANTHROPIC_AUTH_TOKEN' || name === 'ANTHROPIC_MODEL') continue;
     delete env[name];
@@ -97,5 +98,6 @@ export function buildHttpProxyChildEnv(proxyPort: number, caCertPath: string): N
   removeAnthropicProxyBypass(env);
   applyClaudeProxyReliabilityEnv(env);
   applyClodexClaudeFastModeEnv(env);
+  recordNetworkEnvMutation(baseline, env);
   return env;
 }

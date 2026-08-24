@@ -37,21 +37,26 @@ const providers: LocalProvider[] = [
 ];
 
 describe('HTTP proxy routes', () => {
-  it('uses stable provider-prefixed names and includes only AI SDK favorites', () => {
+  it('uses stable provider-prefixed names for SDK and Anthropic favorites', () => {
     const result = buildHttpProxyRoutes(providers, [
       { providerId: 'groq', modelId: 'llama-3.3-70b' },
       { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
       { providerId: 'missing', modelId: 'gone' },
     ]);
 
-    expect(result.routes).toHaveLength(1);
+    expect(result.routes).toHaveLength(2);
     expect(result.routes[0]).toMatchObject({
       aliasId: 'clodex:groq:llama-3.3-70b[1m]',
       realModelId: 'llama-3.3-70b-versatile',
       npm: '@ai-sdk/groq',
       apiKey: 'groq-key',
     });
-    expect(result.unsupported).toEqual([{ providerId: 'anthropic', modelId: 'claude-sonnet-4-6' }]);
+    expect(result.routes[1]).toMatchObject({
+      realModelId: 'claude-sonnet-4-6',
+      modelFormat: 'anthropic',
+      upstreamUrl: 'https://api.anthropic.com',
+    });
+    expect(result.unsupported).toEqual([]);
     expect(result.unavailable).toEqual([{ providerId: 'missing', modelId: 'gone' }]);
   });
 

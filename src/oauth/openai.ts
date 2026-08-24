@@ -1,15 +1,18 @@
 // openai.ts — native OpenAI ChatGPT Plus/Pro OAuth (device code, ported from OpenCode)
 
-import { positiveSecondsToMs, sleepMs } from './pkce.js';
+import { generateOAuthState, generatePkce, positiveSecondsToMs, sleepMs } from './pkce.js';
 import type { OAuthTokenResponse } from './types.js';
 import { VERSION } from '../constants.js';
 import { isString } from '../runtime/type-guards.js';
 import { postOAuthRefresh } from './refresh-http.js';
+import { startCallbackServer } from './callback-server.js';
 
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const ISSUER = 'https://auth.openai.com';
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3_000;
 const DEVICE_CODE_DEFAULT_EXPIRES_MS = 5 * 60 * 1000;
+const BROWSER_CALLBACK_PORTS = [1455, 1457] as const;
+const BROWSER_CALLBACK_PATH = '/auth/callback';
 
 interface OpenAiIdTokenClaims {
   chatgpt_account_id?: string;
@@ -147,6 +150,85 @@ export async function refreshOpenAiAccessToken(refreshToken: string): Promise<OA
       includeStatus: true,
     },
   );
+}
+
+export function buildOpenAiAuthorizeUrl(redirectUri: string, challenge: string, state: string): string {
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: CLIENT_ID,
+    redirect_uri: redirectUri,
+    scope: 'openid profile email offline_access',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    id_token_add_organizations: 'true',
+    codex_cli_simplified_flow: 'true',
+    state,
+  });
+  return `${ISSUER}/oauth/authorize?${params.toString()}`;
+}
+
+async function exchangeOpenAiAuthorizationCode(
+  code: string,
+  redirectUri: string,
+  codeVerifier: string,
+): Promise<OAuthTokenResponse> {
+  return postOAuthRefresh(
+    `${ISSUER}/oauth/token`,
+    new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: redirectUri,
+      client_id: CLIENT_ID,
+      code_verifier: codeVerifier,
+    }),
+    {
+      contentType: 'form',
+      errorPrefix: 'OpenAI token exchange failed',
+      includeStatus: true,
+    },
+  );
+}
+
+export async function runOpenAiBrowserFlow(
+  onAuthorizeUrl: (info: { url: string }) => void,
+  options?: { ports?: readonly number[]; timeoutMs?: number },
+): Promise<{ tokens: OAuthTokenResponse; accountId?: string }> {
+  const { verifier, challenge } = await generatePkce();
+  const state = generateOAuthState();
+  const ports = options?.ports ?? BROWSER_CALLBACK_PORTS;
+  let server;
+  try {
+    server = await startCallbackServer({
+      ports,
+      path: BROWSER_CALLBACK_PATH,
+      redirectHost: 'localhost',
+      expectedState: state,
+    });
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    if (code === 'EADDRINUSE') {
+      throw new Error(
+        `Ports ${ports.join(' and ')} are in use - close any other OpenAI sign-in and try again.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `Could not start the OAuth callback listener: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
+  try {
+    onAuthorizeUrl({ url: buildOpenAiAuthorizeUrl(server.redirectUri, challenge, state) });
+    const params = await server.waitForCallback(options?.timeoutMs);
+    if (params.error) throw new Error(`OpenAI sign-in failed: ${params.error}`);
+    if (!params.code) throw new Error('OpenAI sign-in returned no authorization code');
+    if (params.state !== state) throw new Error('OpenAI sign-in returned a mismatched state - try again');
+    const tokens = await exchangeOpenAiAuthorizationCode(params.code, server.redirectUri, verifier);
+    return { tokens, accountId: extractOpenAiAccountId(tokens) };
+  } finally {
+    server.close();
+  }
 }
 
 export async function runOpenAiDeviceCodeFlow(

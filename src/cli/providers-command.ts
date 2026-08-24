@@ -116,6 +116,7 @@ export function parseProvidersArgs(args: string[]): ParsedProvidersArgs {
     const positional: string[] = [];
     for (const arg of rest) {
       if (arg === '--native') authMethod = 'native';
+      else if (arg === '--browser') authMethod = 'browser';
       else if (arg.startsWith('-')) {
         return { subcommand: 'auth', showHelp: false, error: `Unknown auth option: ${arg}` };
       } else {
@@ -150,12 +151,13 @@ ${pc.bold('Usage:')}
   clodex providers remove <id>
   clodex providers refresh-models [id]
   clodex providers auth openai
+  clodex providers auth openai --browser
   clodex providers auth xai
 
 ${pc.bold('Subcommands:')}
   (none)      Provider hub wizard
-  add         Choose subscription sign-in or add an OpenAI API key
-  auth        Sign in with ChatGPT or SuperGrok OAuth (device code)
+  add         Choose subscription sign-in or add a provider API key
+  auth        Sign in with ChatGPT or SuperGrok OAuth
   list        Show configured providers
   remove      Remove a provider by id
   refresh-models  Update cached model lists`;
@@ -163,6 +165,22 @@ ${pc.bold('Subcommands:')}
 
 function providerLabel(name: string, modelCount: number, enabled: boolean): string {
   return `${fmtEnabledStar(enabled)} ${fmtProvider(name)} ${pc.dim(`(${modelCount} model${modelCount === 1 ? '' : 's'})`)}`;
+}
+
+export async function promptOAuthMethod(): Promise<ProviderAuthMethod | null> {
+  const choice = await p.select<ProviderAuthMethod>({
+    message: 'How do you want to sign in?',
+    initialValue: 'native',
+    options: [
+      { value: 'native', label: 'Device code', hint: 'works everywhere, including SSH/VPS' },
+      { value: 'browser', label: 'Browser', hint: 'for workspaces that disable device codes' },
+    ],
+  });
+  if (p.isCancel(choice)) {
+    p.cancel('Cancelled.');
+    return null;
+  }
+  return choice;
 }
 
 async function runProvidersAuthWithCleanupState(
@@ -283,15 +301,18 @@ function runProvidersList(): number {
   return 0;
 }
 
-/** Add the OpenAI API-key provider (the only addable template in clodex). */
-async function runTemplateAddFlow(cleanupState?: ProviderCommandCleanupState): Promise<number> {
+/** Add one API-key provider from a built-in template. */
+async function runTemplateAddFlow(
+  templateId: string,
+  cleanupState?: ProviderCommandCleanupState,
+): Promise<number> {
   const registry = loadRegistry();
   const configuredIds = registry.providers.map(provider => provider.id);
-  const template = listAddableTemplates(configuredIds).find(t => t.id === 'openai')
-    ?? getTemplateById('openai');
-  if (!template || configuredIds.includes('openai')) {
-    p.log.info('OpenAI is already configured. Use clodex providers auth openai for ChatGPT OAuth.');
-    return 0;
+  const template = listAddableTemplates(configuredIds).find(t => t.id === templateId);
+  if (!template) {
+    const known = getTemplateById(templateId);
+    p.log.info(known ? `${known.name} is already configured.` : `Unknown provider template: ${templateId}`);
+    return known ? 0 : 1;
   }
 
   if (template.signupUrl) {
@@ -334,25 +355,38 @@ async function runTemplateAddFlow(cleanupState?: ProviderCommandCleanupState): P
 async function runProvidersAddWithCleanupState(
   cleanupState?: ProviderCommandCleanupState,
 ): Promise<number> {
+  const configuredIds = loadRegistry().providers.map(provider => provider.id);
+  const options: Array<{ value: string; label: string; hint: string }> = [];
+  if (!configuredIds.includes('openai-oauth')) {
+    options.push({
+      value: 'openai-oauth',
+      label: 'Sign in with ChatGPT (Plus/Pro plan)',
+      hint: 'OAuth device code or browser - no API key needed',
+    });
+  }
+  if (!configuredIds.includes('xai-oauth')) {
+    options.push({
+      value: 'xai-oauth',
+      label: 'Sign in with SuperGrok',
+      hint: 'OAuth device code - Grok 4.6 only',
+    });
+  }
+  for (const template of listAddableTemplates(configuredIds)) {
+    options.push({
+      value: `api:${template.id}`,
+      label: `${template.name} API key`,
+      hint: template.id === 'openai'
+        ? 'platform.openai.com key (usage-billed)'
+        : 'provider API key (usage-billed)',
+    });
+  }
+  if (options.length === 0) {
+    p.log.info('All built-in providers are already configured.');
+    return 0;
+  }
   const choice: unknown = await p.select({
     message: 'Add a provider',
-    options: [
-      {
-        value: 'openai-oauth',
-        label: 'Sign in with ChatGPT (Plus/Pro plan)',
-        hint: 'OAuth device code — no API key needed',
-      },
-      {
-        value: 'xai-oauth',
-        label: 'Sign in with SuperGrok',
-        hint: 'OAuth device code — Grok 4.6 only',
-      },
-      {
-        value: 'apikey',
-        label: 'OpenAI API key',
-        hint: 'platform.openai.com key (usage-billed)',
-      },
-    ],
+    options,
   });
   if (p.isCancel(choice)) {
     p.cancel('Cancelled.');
@@ -360,12 +394,16 @@ async function runProvidersAddWithCleanupState(
   }
 
   if (choice === 'openai-oauth') {
-    return runProvidersAuthWithCleanupState('openai', undefined, cleanupState);
+    const method = await promptOAuthMethod();
+    if (method === null) return 0;
+    return runProvidersAuthWithCleanupState('openai', method, cleanupState);
   }
   if (choice === 'xai-oauth') {
     return runProvidersAuthWithCleanupState('xai', undefined, cleanupState);
   }
-  if (choice === 'apikey') return runTemplateAddFlow(cleanupState);
+  if (isString(choice) && choice.startsWith('api:')) {
+    return runTemplateAddFlow(choice.slice('api:'.length), cleanupState);
+  }
   return 0;
 }
 
@@ -492,8 +530,12 @@ async function runProviderDetail(id: string): Promise<'back' | 'removed'> {
   }
 
   if (action === 'auth') {
+    const method = id === 'openai' || id === 'openai-oauth'
+      ? await promptOAuthMethod()
+      : 'native';
+    if (method === null) return 'back';
     await runWithCredentialCleanup(state =>
-      runProvidersAuthWithCleanupState(id, undefined, state));
+      runProvidersAuthWithCleanupState(id, method, state));
     return 'back';
   }
 
@@ -529,7 +571,7 @@ async function runProvidersHub(): Promise<number> {
 
     const configuredIds = new Set(entries.map(entry => entry.id));
     if (listVisibleOAuthTemplates(configuredIds).length > 0) {
-      options.push({ value: 'auth-menu', label: '→ Sign in with ChatGPT (OAuth)', hint: 'device code' });
+      options.push({ value: 'auth-menu', label: '→ Sign in with ChatGPT (OAuth)', hint: 'device code or browser' });
     }
     if (entries.length > 0) {
       options.push({ value: 'refresh-all', label: '↺ Refresh all models', hint: 'Update model lists for all providers' });
@@ -552,8 +594,10 @@ async function runProvidersHub(): Promise<number> {
       continue;
     }
     if (choice === 'auth-menu') {
+      const method = await promptOAuthMethod();
+      if (method === null) continue;
       await runWithCredentialCleanup(state =>
-        runProvidersAuthWithCleanupState('openai', undefined, state));
+        runProvidersAuthWithCleanupState('openai', method, state));
       continue;
     }
     if (isString(choice) && choice.startsWith('provider:')) {

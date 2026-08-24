@@ -13,13 +13,17 @@ import {
 } from '../observability/trace-log.js';
 import { classifyFreeStatus, isFreeStatus } from '../models/free-models.js';
 import { PROVIDER_METADATA_TIMEOUT_MS } from '../config/timeouts.js';
+import {
+  OPENCODE_GO_COMPLETIONS_BASE_URL,
+  OPENCODE_GO_PROVIDER_ID,
+} from '../data/opencode-go-models.js';
 
 const TEST_TIMEOUT_MS = PROVIDER_METADATA_TIMEOUT_MS;
 
-interface OpenAiModelListResponse {
+type OpenAiModelListResponse = ProviderModelListRow[] | {
   data?: ProviderModelListRow[];
   models?: ProviderModelListRow[];
-}
+};
 
 interface ProviderModelListRow {
   id?: string;
@@ -107,8 +111,12 @@ function parseNativePricing(pricing: ProviderModelListRow['pricing']): CachedMod
   return cost;
 }
 
-function parseModelList(body: OpenAiModelListResponse, npm: string): CachedModel[] {
-  const rows = body.data ?? body.models ?? [];
+function parseModelList(
+  body: OpenAiModelListResponse,
+  npm: string,
+  allowBareArray = false,
+): CachedModel[] {
+  const rows = Array.isArray(body) ? (allowBareArray ? body : []) : body.data ?? body.models ?? [];
   const format = modelFormatForNpm(npm);
   const models: CachedModel[] = [];
 
@@ -146,6 +154,50 @@ function parseModelList(body: OpenAiModelListResponse, npm: string): CachedModel
   return models;
 }
 
+function materializeTemplateModel(
+  template: ProviderTemplate,
+  model: NonNullable<ProviderTemplate['staticModels']>[number],
+  baseUrl: string,
+): CachedModel {
+  const npm = model.npm ?? template.npm;
+  const { id, upstreamModelId } = normalizeGoogleModelId(model.id, npm);
+  const family = model.family ?? (id.split(/[-/:]/)[0] ?? id);
+  const freeStatus = model.freeStatus ?? classifyFreeStatus({ model });
+  return {
+    ...model,
+    id,
+    name: normalizeGoogleDisplayName(model.name, id),
+    upstreamModelId: model.upstreamModelId ?? upstreamModelId,
+    family,
+    brand: model.brand ?? deriveBrand(family),
+    contextWindow: model.contextWindow ?? resolveContextWindow(id),
+    isFree: model.isFree ?? isFreeStatus(freeStatus),
+    freeStatus,
+    modelFormat: model.modelFormat ?? modelFormatForNpm(npm),
+    npm,
+    apiUrl: model.apiUrl ?? baseUrl,
+  };
+}
+
+export function applyTemplateModelMetadata(
+  template: ProviderTemplate,
+  discovered: CachedModel[],
+): CachedModel[] {
+  const curated = new Map(
+    (template.staticModels ?? []).map(model => {
+      const normalized = materializeTemplateModel(template, model, model.apiUrl ?? '');
+      return [normalized.id, normalized] as const;
+    }),
+  );
+  const visible = template.staticModelPolicy === 'allowlist'
+    ? discovered.filter(model => curated.has(model.id))
+    : discovered;
+  return visible.map(model => {
+    const overlay = curated.get(model.id);
+    return overlay ? Object.assign({}, model, overlay, { id: model.id }) : model;
+  });
+}
+
 export interface FetchTemplateModelsResult {
   models: CachedModel[];
   baseUrl: string;
@@ -170,20 +222,18 @@ export async function fetchTemplateModels(
     };
   }
 
+  if (template.id === OPENCODE_GO_PROVIDER_ID && baseUrl !== OPENCODE_GO_COMPLETIONS_BASE_URL) {
+    return {
+      models: [],
+      baseUrl: '',
+      error: `${template.name} does not support a custom API base URL.`,
+      hint: 'This provider always uses its own endpoint. Remove the custom URL and try again.',
+    };
+  }
+
   if (template.modelSource === 'static-seed') {
-    const models: CachedModel[] = (template.staticModels || []).map(sm => {
-      const family = sm.id.split(/[-/:]/)[0] ?? sm.id;
-      return {
-        id: sm.id,
-        name: sm.name,
-        upstreamModelId: sm.id,
-        family,
-        brand: deriveBrand(family),
-        contextWindow: resolveContextWindow(sm.id),
-        modelFormat: modelFormatForNpm(template.npm),
-        npm: template.npm,
-      };
-    });
+    const models = (template.staticModels ?? [])
+      .map(model => materializeTemplateModel(template, model, baseUrl));
     return { models, baseUrl };
   }
 
@@ -266,13 +316,19 @@ export async function fetchTemplateModels(
       // Failed to parse, use empty object
     }
 
-    const models = parseModelList(json, template.npm);
+    const discovered = parseModelList(json, template.npm, template.id === OPENCODE_GO_PROVIDER_ID);
+    const models = applyTemplateModelMetadata(template, discovered);
     if (models.length === 0) {
+      const filteredOut = template.staticModelPolicy === 'allowlist' && discovered.length > 0;
       return {
         models: [],
         baseUrl,
-        error: 'Connected but no models were returned.',
-        hint: 'The API key may be valid but model listing is unavailable for this provider.',
+        error: filteredOut
+          ? `Connected, but none of the ${discovered.length} models upstream returned are supported.`
+          : 'Connected but no models were returned.',
+        hint: filteredOut
+          ? 'The upstream catalog may have renamed its models, or clodex\'s list may be out of date.'
+          : 'The API key may be valid but model listing is unavailable for this provider.',
       };
     }
 

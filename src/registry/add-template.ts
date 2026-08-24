@@ -26,6 +26,7 @@ import {
   pricingPlatformForProvider,
 } from './pricing.js';
 import type { RegistryProvider } from './types.js';
+import { registerTraceSecret } from '../observability/trace-log.js';
 
 export interface AddTemplateResult {
   added: boolean;
@@ -95,6 +96,12 @@ export async function addProviderFromTemplate(
   });
   if (existingState.error) return existingState.error;
 
+  if (trimmedKey) registerTraceSecret(trimmedKey);
+  if (trimmedKey && template.verifyCredential) {
+    const credentialError = await template.verifyCredential(trimmedKey);
+    if (credentialError) return { added: false, error: credentialError };
+  }
+
   const fetched = await fetchTemplateModels(template, trimmedKey, opts?.baseUrl);
   if (fetched.error || fetched.models.length === 0) {
     return {
@@ -116,11 +123,11 @@ export async function addProviderFromTemplate(
 
   const pricingCache = loadPricingCache();
   const platform = pricingPlatformForProvider(template.id, template.id);
-  const pricedModels = enrichModelsWithPricing(
-    usableModels.map(m => Object.assign({}, m, { apiUrl: fetched.baseUrl })),
-    buildPricingIndex(pricingCache),
-    platform,
-  );
+  const discoveredModels = usableModels.map(m =>
+    Object.assign({}, m, { apiUrl: m.apiUrl ?? fetched.baseUrl }));
+  const pricedModels = template.preserveModelPricing
+    ? discoveredModels
+    : enrichModelsWithPricing(discoveredModels, buildPricingIndex(pricingCache), platform);
   const account = `provider:${template.id}`;
   const result: AddTemplateResult = await withProviderMutationLock(template.id, async () => {
     const currentState = await withRegistryWriteLock(() => {

@@ -53,6 +53,7 @@ export function localModelToRoute(lp: LocalProvider, model: LocalProviderModel):
     reasoning: model.reasoning,
     interleavedReasoningField: model.interleavedReasoningField,
     useResponsesLite: model.useResponsesLite,
+    compatibility: model.compatibility,
   };
 }
 

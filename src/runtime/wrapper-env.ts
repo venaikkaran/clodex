@@ -10,8 +10,12 @@ import {
   applyBuiltinModelOverridesWithProvenance,
   clearInheritedBuiltinOverrides,
 } from '../models/builtin-alias-env.js';
+import {
+  networkEnvBaseline,
+  PROXY_ENV_VARS,
+  recordNetworkEnvMutation,
+} from '../environment/network-env.js';
 
-const PROXY_ENV_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'] as const;
 const REQUIRE_SERVER_ENV = 'CLODEX_REQUIRE_SERVER';
 const LAUNCH_TICKET_ENV = 'CLODEX_LAUNCH_TICKET';
 export const LAUNCH_TICKET_HEADER = 'x-clodex-launch-ticket';
@@ -106,7 +110,8 @@ export function computeWrapperEnv(
   state: ServerRuntimeState | null,
   launchTicket?: string,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  const baseline = networkEnvBaseline(baseEnv);
+  const env: NodeJS.ProcessEnv = { ...baseline };
   // No live server: launch claude completely untouched — a down server must
   // never break launching claude.
   if (!state) {
@@ -131,6 +136,7 @@ export function computeWrapperEnv(
     removeAnthropicProxyBypass(env);
     applyClaudeProxyReliabilityEnv(env);
     applyClodexClaudeFastModeEnv(env);
+    recordNetworkEnvMutation(baseline, env);
     return env;
   }
 
@@ -151,5 +157,6 @@ export function computeWrapperEnv(
   applyBuiltinModelOverridesWithProvenance(env, state.builtinModelOverrides, baseEnv);
   applyClaudeProxyReliabilityEnv(env);
   applyClodexClaudeFastModeEnv(env);
+  recordNetworkEnvMutation(baseline, env);
   return env;
 }

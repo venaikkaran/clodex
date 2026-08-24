@@ -113,6 +113,7 @@ describe('isPatchedClaudeSource', () => {
     'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return!1}',
     'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return!1}',
     'function ait(e){return ww(lo(e))?.default_effort??"high"}',
+    'function childEnv(){let a=isRemote(process.env.CLAUDE_CODE_REMOTE)?1:2;if(!a)return process.env;let p={...process.env};delete p.CLAUDE_CODE_OAUTH_TOKEN;delete p.CLAUDE_CODE_SUBSCRIPTION_TYPE;delete p.CLAUDE_BG_PTY_AUTH;for(let k of Object.keys(p))if(k.startsWith("OTEL_"))delete p[k];delete p.CLAUDE_CODE_OTEL_DIAG_STDERR;return p}',
   ].join('\n');
 
   it('is false for pristine Claude Code source', () => {

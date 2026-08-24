@@ -75,6 +75,7 @@ const PRISTINE_BUNDLE = [
   'var KNOWN=["sonnet","opus","haiku","fable","opusplan"];',
   'function rz(x){switch(x){case"best":{return "opus"}default:return null}}',
   'function opts(e,t,r){let n=cur(),o=(n==="opus")?[n,r]:[r];for(let i of o)Dlh(e,i,t);return e}',
+  'function childEnv(){let a=isRemote(process.env.CLAUDE_CODE_REMOTE)?1:2;if(!a)return process.env;let p={...process.env};delete p.CLAUDE_CODE_OAUTH_TOKEN;delete p.CLAUDE_CODE_SUBSCRIPTION_TYPE;delete p.CLAUDE_BG_PTY_AUTH;for(let k of Object.keys(p))if(k.startsWith("OTEL_"))delete p[k];delete p.CLAUDE_CODE_OTEL_DIAG_STDERR;return p}',
   'function RS(e,t){let r=FAc();if(r!==void 0)return r;if(EHi(e,t))return Dve;return $Ac(e,t)}',
   // Fork-required native context ownership anchors (PATCH X1-X4).
   'function aY(e,t,r=Mv()){let n=lo(e),o=JE(e,r);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW){let l=UNe("CLAUDE_CODE_AUTO_COMPACT_WINDOW",process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,Tfo,Nds);if(l.status!=="invalid"){let c=Math.max(Tfo,l.effective);return{window:Math.min(o,c),configured:c,source:"env"}}}return{window:o,configured:o,source:"auto"}}',

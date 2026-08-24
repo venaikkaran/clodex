@@ -461,8 +461,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 11,
-      digest: '2ea3db1e06f54615b8bcb651fcc7bbdd00aa590ffae5b995d36e8ef7a528f666',
+      version: 12,
+      digest: 'dff3668dc592775e3b46813757658e0ee9f09d9eef3f85fd86a098e4041e4ff9',
     });
   });
 });
@@ -657,6 +657,7 @@ const CLAUDE_CORE_FIXTURE = [
   'var KNOWN=["sonnet","opus","haiku","fable","opusplan"];',
   'function rz(x){switch(x){case"best":{return "opus"}default:return null}}',
   'function opts(e,t,r){let n=cur(),o=(n==="opus")?[n,r]:[r];for(let i of o)Dlh(e,i,t);return e}',
+  'function childEnv(){let a=isRemote(process.env.CLAUDE_CODE_REMOTE)?1:2;if(!a)return process.env;let p={...process.env};delete p.CLAUDE_CODE_OAUTH_TOKEN;delete p.CLAUDE_CODE_SUBSCRIPTION_TYPE;delete p.CLAUDE_BG_PTY_AUTH;for(let k of Object.keys(p))if(k.startsWith("OTEL_"))delete p[k];delete p.CLAUDE_CODE_OTEL_DIAG_STDERR;return p}',
   'function RS(e,t){let r=FAc();if(r!==void 0)return r;if(EHi(e,t))return Dve;return $Ac(e,t)}',
   'function Lbo(){if(lK("hipaa"))return!1;return QE_()&&iEs().enabled}',
   'function Fw(e){let t=Rd();if(oSs(e))return!Syo(t.enabledMcpServers).includes(e);return Syo(t.disabledMcpServers).includes(e)}',
@@ -1327,6 +1328,68 @@ const config = {
       + 'clodex:openai:mystery = Mystery (OpenAI).');
   });
 
+  it('patches the model picker when platform minification renames its variables', () => {
+    const renamed = CLAUDE_FIXTURE.replace(
+      'function opts(e,t,r){let n=cur(),o=(n==="opus")?[n,r]:[r];for(let i of o)Dlh(e,i,t);return e}',
+      'function opts(a,t,n){let r=cur(),o=(r==="opus")?[r,n]:[n];for(let i of o)Dlh(a,i,t);return a}',
+    );
+
+    const result = applyClodexPatches(renamed, config);
+
+    expect(result.results).toContainEqual({ status: 'OK', name: 'PATCH 5: model picker options' });
+    expect(result.content).toContain('a.push(_o)');
+    expect(result.content).not.toContain('e.push(_o)');
+  });
+
+  it('patches fork lifecycle sites when platform minification renames parameters', () => {
+    const renamed = CLAUDE_FIXTURE
+      .replace(
+        'function uMu(e,t,r,n=t,o){let i=o??Sfo(t,r),s=r.enabled?i:t,a=s-20000,l=r.testBlockingOverride,',
+        'function uMu(e,t,n,r=t,o){let i=o??Sfo(t,n),s=n.enabled?i:t,a=s-20000,l=n.testBlockingOverride,',
+      )
+      .replace(
+        'function gMu(e,t,r,n){let o=Uds(t,r,n),i=o.enabled?r:void 0,s=CSe(t,i);if(!JGe(t,r))return e>=Hds(s,o);',
+        'function gMu(e,t,n,r){let o=Uds(t,n,r),i=o.enabled?n:void 0,s=CSe(t,i);if(!JGe(t,n))return e>=Hds(s,o);',
+      )
+      .replace(
+        'function aY(e,t,r=Mv()){let n=lo(e),o=JE(e,r);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)',
+        'function aY(e,t,n=Mv()){let r=lo(e),o=JE(e,n);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)',
+      )
+      .replace(
+        'function jNr(e,t,r=!0,n){if(USe(),!r)dfr({fastMode:e});else if(r)js("userSettings",{fastMode:e});UNr({fastMode:e},t)}',
+        'function jNr(a,b,c=!0,d){if(USe(),!c)dfr({fastMode:a});else if(c)js("userSettings",{fastMode:a});UNr({fastMode:a},b)}',
+      )
+      .replace(
+        'async function Tsi(e,t,r,n,o=!0,i){let s=$Se();if(s)return`Fast mode unavailable: ${s}`;',
+        'async function Tsi(a,b,c,d,f=!0,g){let s=$Se();if(s)return`Fast mode unavailable: ${s}`;',
+      );
+
+    const result = applyClodexPatches(renamed, config);
+
+    for (const name of [
+      'PATCH X2: native context guard',
+      'PATCH X3: native precompute owner',
+      'PATCH X4: native context window',
+      'PATCH X9d: Clodex Fast session-only writes',
+      'PATCH X9e: Clodex Fast session-only status',
+    ]) {
+      expect(result.results).toContainEqual({ status: 'OK', name });
+    }
+    expect(result.content).toContain('if(process.env.CLODEX_CLAUDE_FAST_MODE==="1")c=!1');
+    expect(result.content).toContain('if(process.env.CLODEX_CLAUDE_FAST_MODE==="1")f=!1');
+  });
+
+  it('patches child command network isolation into the shared env builder', () => {
+    const result = applyClodexPatches(CLAUDE_FIXTURE, config);
+
+    expect(result.results).toContainEqual({
+      status: 'OK',
+      name: 'PATCH 10: child network environment',
+    });
+    expect(result.content).toContain('/*ccpatch:child-network-env*/');
+    expect(result.content).toContain('CLAUDE_CODE_CLODEX_NETWORK_ENV');
+  });
+
   it('falls back to the old "Custom model (id)" description when no label is known', () => {
     const out = runPatchScript({ 'clodex:openai-oauth:gpt-5.6-sol': { alias: 'sol', context: 272_000 } });
     expect(out).toContain('{value:"sol",label:"Sol",description:"Custom model (clodex:openai-oauth:gpt-5.6-sol)"}');
@@ -1381,6 +1444,7 @@ const config = {
       ['PATCH 8b: xhigh effort capability', 'OK'],
       ['PATCH 8c: max effort capability', 'OK'],
       ['PATCH 9: default effort', 'OK'],
+      ['PATCH 10: child network environment', 'OK'],
     ]);
     const rerun = applyClodexPatches(fresh.content, config);
     expect(rerun.results.map(r => [r.name, r.status])).toEqual([
@@ -1413,6 +1477,7 @@ const config = {
       ['PATCH 8b: xhigh effort capability (refresh)', 'SKIP'],
       ['PATCH 8c: max effort capability (refresh)', 'SKIP'],
       ['PATCH 9: default effort (refresh)', 'SKIP'],
+      ['PATCH 10: child network environment', 'SKIP'],
     ]);
   });
 

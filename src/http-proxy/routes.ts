@@ -66,7 +66,10 @@ export function buildHttpProxyRoutes(
       unavailable.push(favorite);
       continue;
     }
-    if (model.modelFormat !== 'openai' || !isSdkMigratedNpm(model.npm)) {
+    const supported = model.modelFormat === 'anthropic'
+      ? Boolean(model.baseUrl)
+      : isSdkMigratedNpm(model.npm);
+    if (!supported) {
       unsupported.push(favorite);
       continue;
     }

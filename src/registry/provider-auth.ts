@@ -1,6 +1,6 @@
 // provider-auth.ts — clodex providers auth (native subscription device-code flows)
 
-import { printOAuthStepsPanel } from '../ui/prompts.js';
+import { printOAuthBrowserPanel, printOAuthStepsPanel } from '../ui/prompts.js';
 import pc from 'picocolors';
 import * as p from '@clack/prompts';
 import open from 'open';
@@ -10,7 +10,7 @@ import {
   saveProviderCredential,
 } from '../config/environment.js';
 import { credentialInstanceAuthRef } from '../credentials/helper.js';
-import { runOpenAiDeviceCodeFlow } from '../oauth/openai.js';
+import { runOpenAiBrowserFlow, runOpenAiDeviceCodeFlow } from '../oauth/openai.js';
 import { runXaiDeviceCodeFlow } from '../oauth/xai.js';
 import {
   supportsNativeOAuth,
@@ -38,7 +38,7 @@ import type { RegistryProvider } from './types.js';
 
 ;
 
-export type ProviderAuthMethod = 'native';
+export type ProviderAuthMethod = 'native' | 'browser';
 
 export interface ProviderAuthOptions {
   method?: ProviderAuthMethod;
@@ -87,6 +87,29 @@ async function runNativeDeviceCode(providerId: NativeOAuthProviderId): Promise<S
   } catch (err) {
     spinner.stop('');
     throw err;
+  }
+}
+
+async function runNativeBrowserSignIn(providerId: NativeOAuthProviderId): Promise<StoredOAuthCredential> {
+  if (providerId !== 'openai' && providerId !== 'openai-oauth') {
+    throw new Error('Browser sign-in is only available for OpenAI.');
+  }
+  const label = PROVIDER_DISPLAY[providerId];
+  printOAuthBrowserPanel(`${label} - Sign in`, label);
+  const spinner = p.spinner({ indicator: 'timer' });
+  spinner.start('Opening your browser...');
+  try {
+    const { tokens, accountId } = await runOpenAiBrowserFlow(({ url }) => {
+      spinner.stop('');
+      p.log.info(`If the browser did not open, visit: ${pc.cyan(url)}`);
+      openBrowser(url);
+      spinner.start('Waiting for sign-in in your browser...');
+    });
+    spinner.stop(pc.green('Signed in to OpenAI ChatGPT'));
+    return tokensToStoredCredential(tokens, undefined, accountId);
+  } catch (error) {
+    spinner.stop('');
+    throw error;
   }
 }
 
@@ -217,7 +240,7 @@ async function persistNativeOAuthCredential(
 
 export async function authenticateProvider(
   providerId: string,
-  _options: ProviderAuthOptions = {},
+  options: ProviderAuthOptions = {},
 ): Promise<ProviderAuthResult> {
   const registryId = toOAuthRegistryId(providerId);
 
@@ -236,7 +259,9 @@ export async function authenticateProvider(
     );
   }
 
-  const cred = await runNativeDeviceCode(providerId);
+  const cred = options.method === 'browser'
+    ? await runNativeBrowserSignIn(providerId)
+    : await runNativeDeviceCode(providerId);
   const persisted = await persistNativeOAuthCredential(providerId, cred);
 
   const refreshSpinner = p.spinner();
@@ -261,9 +286,14 @@ export function providerAuthHelpText(): string {
 
 ${pc.bold('Usage:')}
   clodex providers auth openai
+  clodex providers auth openai --browser
   clodex providers auth xai
 
 ${pc.bold('Device code (works on SSH/VPS):')}
   openai   ChatGPT Plus/Pro (device code at auth.openai.com/codex/device)
-  xai      SuperGrok (device code at auth.x.ai)`;
+  xai      SuperGrok (device code at auth.x.ai)
+
+${pc.bold('Browser sign-in:')}
+  --browser   use this when your OpenAI workspace disables device codes
+              (requires a browser on this machine; unavailable over plain SSH)`;
 }

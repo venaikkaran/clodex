@@ -1,13 +1,46 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'bun:test';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
 import {
+  buildOpenAiAuthorizeUrl,
   extractOpenAiAccountId,
   refreshOpenAiAccessToken,
+  runOpenAiBrowserFlow,
   runOpenAiDeviceCodeFlow,
 } from '../src/oauth/openai.js';
-import { asMocked, type JsonObject } from './test-helpers.js';
+import { startCallbackServer } from '../src/oauth/callback-server.js';
+import { asMocked, requireTcpAddress, type JsonObject } from './test-helpers.js';
 
 function buildJwt(claims: JsonObject): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+}
+
+function hitCallback(authorizeUrl: string, query: (state: string) => string): Promise<number> {
+  const authorize = new URL(authorizeUrl);
+  const redirect = new URL(authorize.searchParams.get('redirect_uri')!);
+  const state = authorize.searchParams.get('state')!;
+  return new Promise((resolve, reject) => {
+    const request = http.get(
+      `${redirect.origin}${redirect.pathname}?${query(state)}`,
+      response => {
+        const status = response.statusCode ?? 0;
+        response.resume();
+        response.once('end', () => resolve(status));
+      },
+    );
+    request.once('error', reject);
+  });
+}
+
+function getStatus(url: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const request = http.get(url, response => {
+      const status = response.statusCode ?? 0;
+      response.resume();
+      response.once('end', () => resolve(status));
+    });
+    request.once('error', reject);
+  });
 }
 
 describe('oauth/openai', () => {
@@ -72,6 +105,76 @@ describe('oauth/openai', () => {
       } as Response);
 
       await expect(refreshOpenAiAccessToken('refresh_123')).rejects.toThrow(/OpenAI token refresh failed \(401\)/);
+    });
+  });
+
+  describe('browser OAuth', () => {
+    it('builds the registered PKCE authorize URL', () => {
+      const url = new URL(buildOpenAiAuthorizeUrl('http://localhost:1455/auth/callback', 'challenge', 'state'));
+      expect(url.origin).toBe('https://auth.openai.com');
+      expect(url.searchParams.get('client_id')).toBe('app_EMoamEEZ73f0CkXaXp7hrann');
+      expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:1455/auth/callback');
+      expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+      expect(url.searchParams.get('state')).toBe('state');
+    });
+
+    it('rejects forged state, then exchanges the valid callback code', async () => {
+      // SAFETY: The browser token exchange only reads the mocked response fields.
+      asMocked(global.fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'browser_access' }),
+      } as Response);
+
+      let forgedStatus = 0;
+      let seenAuthorizeUrl = '';
+      const result = await runOpenAiBrowserFlow(({ url }) => {
+        seenAuthorizeUrl = url;
+        void hitCallback(url, () => 'code=forged&state=forged').then(status => {
+          forgedStatus = status;
+          return hitCallback(url, state => `code=valid&state=${encodeURIComponent(state)}`);
+        });
+      }, { ports: [0], timeoutMs: 2_000 });
+
+      expect(forgedStatus).toBe(400);
+      expect(result.tokens.access_token).toBe('browser_access');
+      const [exchangeUrl, exchangeInit] = asMocked(global.fetch).mock.calls[0]!;
+      expect(exchangeUrl).toBe('https://auth.openai.com/oauth/token');
+      // SAFETY: fetch mock calls preserve the RequestInit passed by the token exchange.
+      const body = new URLSearchParams(String((exchangeInit as RequestInit).body));
+      expect(body.get('code')).toBe('valid');
+      const verifier = body.get('code_verifier')!;
+      expect(createHash('sha256').update(verifier).digest('base64url'))
+        .toBe(new URL(seenAuthorizeUrl).searchParams.get('code_challenge'));
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the next callback port and ignores requests to other paths', async () => {
+      const occupied = http.createServer((_req, response) => response.end());
+      await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+      const occupiedPort = requireTcpAddress(occupied.address(), 'missing occupied address').port;
+      const callback = await startCallbackServer({
+        ports: [occupiedPort, 0],
+        path: '/auth/callback',
+        redirectHost: 'localhost',
+        expectedState: 'expected',
+      });
+
+      try {
+        expect(callback.port).not.toBe(occupiedPort);
+        expect(await getStatus(`http://localhost:${callback.port}/wrong?code=ignored&state=expected`)).toBe(404);
+        const completed = callback.waitForCallback(2_000);
+        expect(await getStatus(`${callback.redirectUri}?code=valid&state=expected`)).toBe(200);
+        expect(await completed).toEqual({ code: 'valid', state: 'expected' });
+      } finally {
+        callback.close();
+        await new Promise<void>((resolve, reject) => occupied.close(error => error ? reject(error) : resolve()));
+      }
+    });
+
+    it('times out if the browser never completes sign-in', async () => {
+      await expect(runOpenAiBrowserFlow(vi.fn(), { ports: [0], timeoutMs: 20 }))
+        .rejects.toThrow(/OAuth timeout/);
+      expect(global.fetch).not.toHaveBeenCalled();
     });
   });
 

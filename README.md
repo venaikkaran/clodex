@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/%40bman654%2Fclodex.svg)](https://www.npmjs.com/package/@bman654/clodex)
 
 **clodex** lets you use OpenAI Codex and Grok 4.6 inside Claude Code. Sign in
-with a ChatGPT/Codex or SuperGrok subscription, or use an OpenAI API key. Pick
+with a ChatGPT/Codex or SuperGrok subscription, or use an OpenAI or OpenCode Go API key. Pick
 an enabled model from Claude's `/model` menu and keep the Claude Code
 experience around them:
 
@@ -58,8 +58,9 @@ Inside Claude Code, `/model` switches between your enabled Codex models. Bare
 `clodex` opens the daemon dashboard; `clodex start` starts it without opening
 the dashboard.
 
-OAuth credentials are stored in the OS credential store. OpenAI API-key users can use
-`clodex providers add` instead. Favorites and aliases feed `/model`, routing,
+OAuth credentials are stored in the OS credential store. Browser-based ChatGPT
+sign-in is available when device-code authorization is disabled. API-key users
+can use `clodex providers add`. Favorites and aliases feed `/model`, routing,
 subagent model selection, and patching. Re-run `clodex patch` after Claude Code
 updates, or restore the pristine Claude binary with `clodex patch --restore`.
 
@@ -393,15 +394,18 @@ and running-server behavior.
 | Subcommand | Effect |
 | --- | --- |
 | *(none)* | Provider hub wizard |
-| `add` | Choose subscription sign-in or add an OpenAI API key |
-| `auth openai` | Sign in with ChatGPT/Codex-plan OAuth (device code) |
+| `add` | Choose subscription sign-in or add an OpenAI or OpenCode Go API key |
+| `auth openai` | Sign in with ChatGPT/Codex-plan OAuth (device code or browser) |
+| `auth openai --browser` | Sign in through a loopback browser callback |
 | `auth xai` | Sign in with a SuperGrok subscription (device code) |
 | `list` | Show configured providers |
 | `remove <id>` | Remove a provider by id |
 | `refresh-models [id]` | Update cached model lists |
 
-Providers supported: `openai` (API key), `openai-oauth` (ChatGPT/Codex plan),
-and `xai-oauth` (SuperGrok subscription). The xAI provider exposes only
+Providers supported: `openai` (API key), `opencode-go` (API key),
+`openai-oauth` (ChatGPT/Codex plan), and `xai-oauth` (SuperGrok subscription).
+OpenCode Go uses a curated mixed-protocol catalog; see
+[docs/opencode-go.md](./docs/opencode-go.md). The xAI provider exposes only
 `grok-4.6`; clodex does not support xAI API keys.
 
 ### Root

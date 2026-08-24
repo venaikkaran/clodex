@@ -120,6 +120,12 @@ describe('parseProvidersArgs', () => {
       removeId: 'openai',
       authMethod: 'native',
     });
+    expect(parseProvidersArgs(['auth', 'openai', '--browser'])).toEqual({
+      subcommand: 'auth',
+      showHelp: false,
+      removeId: 'openai',
+      authMethod: 'browser',
+    });
   });
 
   it('rejects the removed import subcommand', () => {
@@ -136,6 +142,7 @@ describe('parseProvidersArgs', () => {
     expect(help).toContain('providers remove');
     expect(help).toContain('refresh-models');
     expect(help).toContain('auth openai');
+    expect(help).toContain('auth openai --browser');
     expect(help).not.toContain('import');
     expect(help).not.toContain('OpenCode');
   });
@@ -404,7 +411,7 @@ describe('provider command cleanup reconciliation', () => {
     const authRef = helperRef('provider:retired');
     await queueCredentialDelete(authRef);
     const deleteSpy = vi.spyOn(env, 'deleteProviderCredential').mockResolvedValue(true);
-    selectMock.mockResolvedValue('apikey');
+    selectMock.mockResolvedValue('api:openai');
     passwordMock.mockResolvedValue('test-key');
     addTemplateMock.mockResolvedValue({
       added: false,
@@ -467,7 +474,7 @@ describe('provider command cleanup reconciliation', () => {
     const authRef = helperRef('provider:replaced');
     selectMock
       .mockResolvedValueOnce('add')
-      .mockResolvedValueOnce('apikey');
+      .mockResolvedValueOnce('api:openai');
     passwordMock.mockResolvedValue('test-key');
     addTemplateMock.mockImplementation(async () => {
       await queueCredentialDelete(authRef);
@@ -494,6 +501,7 @@ describe('provider command cleanup reconciliation', () => {
     selectMock
       .mockResolvedValueOnce('provider:openai')
       .mockResolvedValueOnce('auth')
+      .mockResolvedValueOnce('native')
       .mockResolvedValueOnce('done');
     authenticateProviderMock.mockImplementation(async () => {
       await queueCredentialDelete(authRef);
@@ -511,6 +519,47 @@ describe('provider command cleanup reconciliation', () => {
     expect(warnMock).toHaveBeenCalledWith(
       'Credential cleanup is pending and will be retried by the next provider command.',
     );
+  });
+});
+
+describe('hub OAuth method picker', () => {
+  let home: string;
+  const previousHome = process.env.CLODEX_HOME;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'clodex-oauth-picker-'));
+    process.env.CLODEX_HOME = home;
+    selectMock.mockReset();
+    authenticateProviderMock.mockReset();
+  });
+
+  afterEach(() => {
+    if (previousHome === undefined) delete process.env.CLODEX_HOME;
+    else process.env.CLODEX_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('forwards browser sign-in to provider authentication', async () => {
+    selectMock
+      .mockResolvedValueOnce('auth-menu')
+      .mockResolvedValueOnce('browser')
+      .mockResolvedValueOnce('done');
+    authenticateProviderMock.mockResolvedValue({
+      registryProvider: openaiEntry({ id: 'openai-oauth', name: 'OpenAI (ChatGPT)' }),
+      credentialCleanupPending: false,
+    });
+
+    await expect(runProvidersCommand([])).resolves.toBe(0);
+
+    expect(authenticateProviderMock).toHaveBeenCalledWith('openai', { method: 'browser' });
+    // SAFETY: This call is the OAuth method picker created above.
+    const picker = selectMock.mock.calls[1]?.[0] as {
+      initialValue?: string;
+      options: Array<{ value: string }>;
+    };
+    expect(picker.initialValue).toBe('native');
+    expect(picker.options.map(option => option.value)).toEqual(['native', 'browser']);
   });
 });
 
@@ -536,17 +585,17 @@ describe('providers add menu', () => {
     vi.restoreAllMocks();
   });
 
-  it('offers ChatGPT OAuth, SuperGrok OAuth, and the OpenAI API key', async () => {
+  it('offers OAuth and both API-key providers', async () => {
     selectMock.mockResolvedValue('noop');
 
     await runProvidersAdd();
 
     const options = selectMock.mock.calls[0]?.[0].options.map((option: { value: string }) => option.value);
-    expect(options).toEqual(['openai-oauth', 'xai-oauth', 'apikey']);
+    expect(options).toEqual(['openai-oauth', 'xai-oauth', 'api:openai', 'api:opencode-go']);
   });
 
   it('reports pending cleanup after an API-key provider is committed', async () => {
-    selectMock.mockResolvedValue('apikey');
+    selectMock.mockResolvedValue('api:openai');
     passwordMock.mockResolvedValue('api-key');
     addTemplateMock.mockResolvedValue({
       added: true,

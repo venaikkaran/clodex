@@ -381,6 +381,59 @@ it('logs inference routing metadata without request content', async () => {
     });
   });
 
+  it('forwards Anthropic-native token counts to the backend', async () => {
+    const upstream = await startUpstream({ input_tokens: 17 });
+    handles.push(upstream);
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([
+        model('claude-native', 'anthropic', 'zen', { baseUrl: upstream.baseUrl }),
+      ]),
+    });
+
+    const response = await fetch(`${server.url}/anthropic/v1/messages/count_tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'anthropic-beta': 'test-beta' },
+      body: JSON.stringify({ model: 'claude-native', messages: [{ role: 'user', content: 'count this' }] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ input_tokens: 17 });
+    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/v1/messages/count_tokens',
+      authorization: 'Bearer real-opencode-key',
+      body: { model: 'claude-native', messages: [{ role: 'user', content: 'count this' }] },
+    });
+  });
+
+  it('estimates token counts locally for translated and incompatible models', async () => {
+    const catalog = createGatewayModelCatalog([
+      {
+        ...model('translated', 'openai', 'go'),
+        npm: '@ai-sdk/openai',
+      },
+      {
+        ...model('no-count-endpoint', 'anthropic', 'zen', { baseUrl: 'https://unused.example' }),
+        compatibility: { supportsCountTokens: false },
+      },
+    ]);
+    const server = await startTestServer({ catalog });
+
+    for (const modelId of ['anthropic-go__translated', 'no-count-endpoint']) {
+      const response = await fetch(`${server.url}/anthropic/v1/messages/count_tokens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'count this locally' }] }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-relay-token-count-source')).toBe('local-estimate');
+      expect(await response.json()).toEqual({ input_tokens: expect.any(Number) });
+    }
+    expect(createLanguageModel).not.toHaveBeenCalled();
+  });
+
   it('forwards anonymous Anthropic-native messages without authentication headers', async () => {
     const upstream = await startUpstream({
       id: 'msg-anonymous',
