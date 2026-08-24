@@ -271,7 +271,7 @@ async function handleAnthropicCountTokens(
   plog: PLog,
 ): Promise<void> {
   const body = await readJson(req);
-  if (!body || !isAnthropicBody(body)) {
+  if (!body || !isAnthropicRequest(body)) {
     sendJson(res, 400, { error: { message: 'Invalid JSON body' } });
     return;
   }
