@@ -56,6 +56,17 @@ export interface ModelServiceDependencies {
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
 }
 
+function routeBoundBuiltinModelOverrides(
+  loaded: LoadedHttpProxyRoutes,
+): BuiltinModelOverrides {
+  return routableBuiltinOverrides(
+    loaded.builtinModelOverrides,
+    [...loaded.aliases.map(alias => alias.name), ...loaded.routes.map(route => route.aliasId)],
+    undefined,
+    normalizeRouteLookupId,
+  );
+}
+
 function defaultDependencies(
   endpoint: ProxyHandle,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
@@ -131,7 +142,11 @@ export class DaemonClaudeModelService {
       MAX_MODEL_CATALOG,
     );
     if (!mutation.ok) throw new Error(`Claude model list is limited to ${MAX_MODEL_CATALOG} models`);
-    if (!mutation.changed) return this.snapshot();
+    if (!mutation.changed) {
+      const loaded = await this.dependencies.loadRoutes();
+      this.dependencies.publishBuiltinModelOverrides(routeBoundBuiltinModelOverrides(loaded));
+      return this.snapshot();
+    }
 
     let loaded: LoadedHttpProxyRoutes;
     try {
@@ -159,12 +174,7 @@ export class DaemonClaudeModelService {
       loaded.routes[0]!.aliasId,
       this.dependencies.liveAliases(loaded),
     );
-    this.dependencies.publishBuiltinModelOverrides(routableBuiltinOverrides(
-      loaded.builtinModelOverrides,
-      [...loaded.aliases.map(alias => alias.name), ...loaded.routes.map(route => route.aliasId)],
-      undefined,
-      normalizeRouteLookupId,
-    ));
+    this.dependencies.publishBuiltinModelOverrides(routeBoundBuiltinModelOverrides(loaded));
     return this.snapshot();
   }
 }

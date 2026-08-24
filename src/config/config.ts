@@ -331,6 +331,8 @@ export type SetFavoriteModelEnabledResult =
   };
 
 function routingRevision(config: UserPreferences): string {
+  // Keep this aligned with cli/args.routingPreferencesSnapshot. When the
+  // effort-policy branch merges, add its daemon-startup effortPolicy here.
   return JSON.stringify([
     config.favoriteModels ?? [],
     config.modelAliases ?? [],

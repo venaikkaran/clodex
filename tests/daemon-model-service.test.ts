@@ -179,6 +179,30 @@ describe('daemon Claude model service', () => {
     expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({});
   });
 
+  it('republishes remaps when retrying after runtime publication fails', async () => {
+    const state = harness(
+      [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      { sonnet: 'clodex:openai-oauth:gpt-5.6-luna' },
+    );
+    state.publishBuiltinModelOverrides.mockImplementationOnce(() => {
+      throw new Error('runtime state write failed');
+    });
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true))
+      .rejects.toThrow('runtime state write failed');
+    expect(state.replaceCatalog).toHaveBeenCalledOnce();
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true)).resolves.toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({ modelId: 'gpt-5.6-luna', enabled: true }),
+      ]),
+    });
+    expect(state.replaceCatalog).toHaveBeenCalledOnce();
+    expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({
+      sonnet: 'clodex:openai-oauth:gpt-5.6-luna',
+    });
+  });
+
   it('rolls configuration back and leaves the live catalog alone when patching fails', async () => {
     const state = harness([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },

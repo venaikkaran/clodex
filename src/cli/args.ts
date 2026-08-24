@@ -22,6 +22,8 @@ function routingPreferencesSnapshot(): string {
   try {
     const preferences: UserPreferences | null = JSON.parse(raw);
     if (!preferences || !isObject(preferences)) return raw;
+    // Keep this projection aligned with config.routingRevision. When the
+    // effort-policy branch merges, add its daemon-startup effortPolicy here.
     return JSON.stringify({
       favoriteModels: preferences.favoriteModels,
       modelAliases: preferences.modelAliases,
