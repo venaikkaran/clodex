@@ -13,7 +13,6 @@ import {
   catalogSupportsOpenAiNativeCompaction,
 } from '../oauth/responses-compaction.js';
 import type { BuiltinModelOverrides } from '../types.js';
-import { shouldUseOpenAiResponsesEndpoint } from '../provider-factory.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
