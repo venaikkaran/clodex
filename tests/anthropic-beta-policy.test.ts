@@ -156,6 +156,14 @@ describe('negative-only Anthropic policy', () => {
       },
     };
     expect(resolveCapabilityBetaTokens(base)).toEqual(['interleaved-thinking-2025-05-14']);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        ...base.body,
+        // SAFETY: Anthropic server tools use a discriminator instead of a client-tool name.
+        tools: [{ type: 'web_search_20250305' }] as never,
+      },
+    })).toEqual(['interleaved-thinking-2025-05-14']);
     expect(resolveCapabilityBetaTokens({ ...base, body: { ...base.body, tools: [] } })).toEqual([]);
     expect(resolveCapabilityBetaTokens({
       ...base,
@@ -185,6 +193,12 @@ describe('negative-only Anthropic policy', () => {
       ...base,
       body: { ...base.body, tools: /* SAFETY: Malformed wire input violates the static type. */ [null] as never },
     })).toEqual([]);
+    for (const tools of [[{}], [{ name: '' }], [{ name: '   ' }]]) {
+      expect(resolveCapabilityBetaTokens({
+        ...base,
+        body: { ...base.body, tools: /* SAFETY: Malformed wire input violates the static type. */ tools as never },
+      })).toEqual([]);
+    }
   });
 
   it('keeps the new request betas on Anthropic endpoints only', () => {

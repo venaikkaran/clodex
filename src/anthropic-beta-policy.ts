@@ -220,6 +220,28 @@ const TOOL_SEARCH_BETAS: readonly string[] = [
 const CONTEXT_MANAGEMENT_BETA = 'context-management-2025-06-27';
 const INTERLEAVED_THINKING_BETA = 'interleaved-thinking-2025-05-14';
 const THINKING_TOKEN_COUNT_BETA = 'thinking-token-count-2026-05-13';
+const ANTHROPIC_SERVER_TOOL_TYPES: ReadonlySet<string> = new Set([
+  'advisor_20260301',
+  'bash_20241022',
+  'bash_20250124',
+  'code_execution_20250522',
+  'code_execution_20250825',
+  'code_execution_20260120',
+  'computer_20241022',
+  'computer_20250124',
+  'computer_20251124',
+  'memory_20250818',
+  'text_editor_20241022',
+  'text_editor_20250124',
+  'text_editor_20250429',
+  'text_editor_20250728',
+  'tool_search_tool_bm25_20251119',
+  'tool_search_tool_regex_20251119',
+  'web_fetch_20250910',
+  'web_fetch_20260209',
+  'web_search_20250305',
+  'web_search_20260209',
+]);
 const CLEAR_TOOL_USES_KEYS = new Set([
   'type',
   'trigger',
@@ -396,7 +418,12 @@ function requestUsesInterleavedThinking(body: AnthropicRequest): boolean {
     && Number.isSafeInteger(thinking.budget_tokens)
     && thinking.budget_tokens >= 1_024
     && Array.isArray(body.tools)
-    && body.tools.some(tool => isObject(tool) && !Array.isArray(tool));
+    && body.tools.some(tool =>
+      isObject(tool) && !Array.isArray(tool) && (
+        isString(tool.name) && tool.name.trim().length > 0
+        || isString(tool.type) && ANTHROPIC_SERVER_TOOL_TYPES.has(tool.type)
+      ),
+    );
 }
 
 function requestUsesThinkingTokenCount(body: AnthropicRequest): boolean {
