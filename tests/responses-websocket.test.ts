@@ -1875,6 +1875,74 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
+  it('does not emit or lock a synthetic marker when the durable lock quota is full', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-locked-quota-'));
+    const accountId = 'acct-locked-quota';
+    const checkpointKey = responsesCheckpointPartitionKey(
+      WS_URL,
+      sessionPayload([]),
+      { accountId },
+      '',
+    )!;
+    for (let index = 0; index < 16; index += 1) {
+      const markerId = randomUUID();
+      const summary = syntheticClaudeCompactionSummary(markerId);
+      const assistant = syntheticAssistantMessage(`msg_quota_${index}`, summary);
+      expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+        version: 4,
+        retention: 'locked',
+        markerId,
+        checkpointKey,
+        lineageKey: randomUUID(),
+        requestInputHashes: [checkpointItemHash({ role: 'user', content: [`old-${index}`] })],
+        requestInputKinds: ['user'],
+        expectedAssistantHashes: [checkpointItemHash(assistant)],
+        expectedAssistantKinds: ['message'],
+        compactedInput: [
+          { type: 'compaction', encrypted_content: `old-lock-${index}` },
+          assistant,
+        ],
+        claudeCompactionSummaryHash: compactionSummaryHash(summary),
+        lastUsedAt: Date.now(),
+      }, 16, 256)).toMatchObject({ ok: true, retention: 'locked' });
+    }
+
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({
+      output: [{ type: 'compaction', encrypted_content: 'unsaved-native-state' }],
+      usage: { input_tokens: 20, output_tokens: 5 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactThreshold: 100_000,
+      compactionMode: 'openai-locked',
+      // SAFETY: The test fixture implements the fetch response used by compaction.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const user = { role: 'user', content: [{ type: 'input_text', text: 'current task' }] };
+    const compact = await withResponsesWebSocketDiagnosticContext(
+      { claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([user])),
+      }),
+    );
+
+    expect(compact.status).toBe(507);
+    expect(await compact.json()).toMatchObject({
+      error: {
+        code: 'native_compaction_checkpoint_persistence_failed',
+        message: expect.stringContaining('quota-full'),
+      },
+    });
+    expect(compactFetch).toHaveBeenCalledOnce();
+    expect(fakeSockets).toHaveLength(0);
+    expect(readdirSync(checkpointStoreDir)).toHaveLength(16);
+    expect(readdirSync(checkpointStoreDir).every(name => name.startsWith('v4-l-'))).toBe(true);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
   it('never triggers compaction without new incremental input', async () => {
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
       accountId: 'acct-empty-delta',
@@ -6398,6 +6466,103 @@ beforeEach(() => {
         '',
         identity,
       ));
+  });
+
+  it('restores persisted checkpoints only for the same account and compatible model target', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-checkpoint-compat-'));
+    const accountId = 'account-a';
+    const user = { role: 'user', content: [{ type: 'input_text', text: 'start' }] };
+    const assistant = { role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] };
+    const sourcePayload = sessionPayload([user]);
+    for (const [compHash, encryptedContent] of [
+      [undefined, 'exact-native-state'],
+      ['family-56', 'family-native-state'],
+    ] as const) {
+      const checkpointKey = responsesCheckpointPartitionKey(
+        WS_URL,
+        sourcePayload,
+        { accountId, compHash },
+        '',
+      )!;
+      expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+        version: 4,
+        retention: 'cache',
+        checkpointKey,
+        lineageKey: randomUUID(),
+        requestInputHashes: [checkpointItemHash(user)],
+        requestInputKinds: ['user'],
+        expectedAssistantHashes: [checkpointItemHash(assistant)],
+        expectedAssistantKinds: ['assistant'],
+        compactedInput: [{ type: 'compaction', encrypted_content: encryptedContent }],
+        lastInputTokens: 50,
+        lastUsedAt: Date.now(),
+      }, 16, 256)).toMatchObject({ ok: true, retention: 'cache' });
+    }
+
+    const cases = [
+      {
+        label: 'matching compHash across model and effort',
+        options: { accountId, compHash: 'family-56' },
+        model: 'gpt-5.6-luna',
+        effort: 'xhigh',
+        restored: 'family-native-state',
+      },
+      {
+        label: 'different account with matching compHash',
+        options: { accountId: 'account-b', compHash: 'family-56' },
+        model: 'gpt-5.6-luna',
+        effort: 'xhigh',
+      },
+      {
+        label: 'different model without compHash',
+        options: { accountId },
+        model: 'gpt-5.6-luna',
+        effort: 'high',
+      },
+      {
+        label: 'different effort without compHash',
+        options: { accountId },
+        model: 'gpt-5.6-sol',
+        effort: 'low',
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      resetResponsesWebSocketConnectionsForTests();
+      fakeSockets.length = 0;
+      const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+        ...testCase.options,
+        checkpointStoreDir,
+        compactThreshold: 100_000,
+      });
+      const nextUser = {
+        role: 'user',
+        content: [{ type: 'input_text', text: `continue: ${testCase.label}` }],
+      };
+      const fullInput = [user, assistant, nextUser];
+      const response = await wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload(fullInput, {
+          model: testCase.model,
+          reasoning: { effort: testCase.effort },
+        })),
+      });
+      const socket = lastSocket();
+      socket.emit('open');
+      const sent = JSON.parse(socket.send.mock.calls[0]![0] as string);
+      if ('restored' in testCase) {
+        expect(sent.input).toEqual([
+          { type: 'compaction', encrypted_content: testCase.restored },
+          nextUser,
+        ]);
+      } else {
+        expect(sent.input).toEqual(fullInput);
+      }
+      emitTextResponse(socket, `resp_compat_${testCase.effort}`, 'done');
+      await readAll(response);
+    }
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
   it('detects a locked marker in an Anthropic user continuation only', () => {
