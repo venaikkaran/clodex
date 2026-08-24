@@ -121,6 +121,7 @@ export function localProvidersToServerModels(localProviders: LocalProvider[]): S
       reasoning: model.reasoning,
       interleavedReasoningField: model.interleavedReasoningField,
       useResponsesLite: model.useResponsesLite,
+      compatibility: model.compatibility,
       headers: provider.headers,
       providerData: provider.providerData,
     }))

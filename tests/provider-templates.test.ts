@@ -10,13 +10,13 @@ import { fetchTemplateModels } from '../src/registry/fetch-template-models.js';
 import { stubTestGlobal } from './test-helpers.js';
 
 describe('provider templates', () => {
-  it('offers exactly the OpenAI API-key template as addable', () => {
-    expect(listSupportedTemplates().map(t => t.id)).toEqual(['openai']);
+  it('offers OpenAI and OpenCode Go API-key templates', () => {
+    expect(listSupportedTemplates().map(t => t.id)).toEqual(['openai', 'opencode-go']);
   });
 
   it('filters templates by search query', () => {
     const templates = listSupportedTemplates();
-    expect(filterTemplates(templates, 'open').map(t => t.id)).toEqual(['openai']);
+    expect(filterTemplates(templates, 'open').map(t => t.id)).toEqual(['openai', 'opencode-go']);
     expect(filterTemplates(templates, 'groq')).toEqual([]);
   });
 
@@ -38,8 +38,8 @@ describe('provider templates', () => {
   });
 
   it('excludes already-configured providers from addable list', () => {
-    expect(listAddableTemplates(['openai']).map(t => t.id)).toEqual([]);
-    expect(listAddableTemplates([]).map(t => t.id)).toEqual(['openai']);
+    expect(listAddableTemplates(['openai']).map(t => t.id)).toEqual(['opencode-go']);
+    expect(listAddableTemplates([]).map(t => t.id)).toEqual(['openai', 'opencode-go']);
   });
 });
 

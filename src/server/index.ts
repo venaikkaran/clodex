@@ -179,6 +179,7 @@ function enrichServerModelReasoning(model: ServerModelInfo): ServerModelInfo {
     supportedParameters: model.supportedParameters,
     reasoning: model.reasoning,
     interleavedReasoningField: model.interleavedReasoningField,
+    compatibility: model.compatibility,
   });
   if (!caps.defaultLevel) return model;
   return { ...model, defaultEffort: caps.defaultLevel };

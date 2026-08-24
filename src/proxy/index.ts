@@ -34,6 +34,7 @@ import {
 import { createLanguageModel, isSdkMigratedNpm, maxToolsForNpm } from '../provider-factory.js';
 import type { ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
 import type { ProviderDataValue } from '../types.js';
+import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
 import { randomUUID } from 'node:crypto';
 import {
   translateRequest as sdkTranslateRequest,
@@ -382,6 +383,7 @@ export interface ProxyRoute {
   interleavedReasoningField?: string;
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
+  compatibility?: ModelRuntimeCompatibility;
   /** Static headers sent on every upstream request (e.g. a plan/auth-tracking header a custom endpoint requires). */
   headers?: Record<string, string>;
 }
@@ -725,7 +727,10 @@ export async function startProxyCatalog(
           }
         }
       }
-      if (messagesEndpoint === 'count_tokens' && route.modelFormat !== 'anthropic') {
+      if (
+        messagesEndpoint === 'count_tokens'
+        && (route.modelFormat !== 'anthropic' || route.compatibility?.supportsCountTokens === false)
+      ) {
         const inputTokens = estimateAnthropicInputTokens(anthropicBody);
         plog(() => `token-count: local estimate model=${originalModel} input_tokens=${inputTokens}`);
         res.setHeader('x-relay-token-count-source', 'local-estimate');
@@ -897,6 +902,7 @@ export async function startProxyCatalog(
               reasoning: route.reasoning,
               interleavedReasoningField: route.interleavedReasoningField,
               upstreamModelId: route.realModelId,
+              compatibility: route.compatibility,
             },
           });
           plog(() =>
@@ -914,6 +920,7 @@ export async function startProxyCatalog(
             providerData: route.providerData,
             headers: route.headers,
             useResponsesLite: route.useResponsesLite,
+            compatibility: route.compatibility,
             openAiCompactThreshold: openAiOAuth
               ? resolveOpenAiCompactionThreshold(route.contextWindow)
               : undefined,
@@ -1207,6 +1214,7 @@ export function startProxy(
     reasoning?: boolean;
     interleavedReasoningField?: string;
     useResponsesLite?: boolean;
+    compatibility?: ModelRuntimeCompatibility;
     processingMode?: ApiProcessingMode;
     headers?: Record<string, string>;
   },
@@ -1232,6 +1240,7 @@ export function startProxy(
     reasoning: sdk?.reasoning,
     interleavedReasoningField: sdk?.interleavedReasoningField,
     useResponsesLite: sdk?.useResponsesLite,
+    compatibility: sdk?.compatibility,
     processingMode: sdk?.processingMode,
     headers: sdk?.headers,
   }], clientModelId, debug);

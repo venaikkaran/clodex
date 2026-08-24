@@ -11,7 +11,8 @@ if (mode === 'fail' || mode === `fail-${operation}`) process.exit(1);
 if (mode === 'hang-ignore-term') {
   writeFileSync(`${storePath}.helper-pid`, String(process.pid), { encoding: 'utf8', mode: 0o600 });
   process.on('SIGTERM', () => {});
-  setInterval(() => {}, 1_000);
+  // Bound a leak if a test worker dies before it can reach cleanup.
+  setTimeout(() => process.exit(9), 60_000);
   await new Promise(() => {});
 }
 

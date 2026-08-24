@@ -9,6 +9,9 @@ import { findModelsDevModel } from './models-dev.js';
 import type { CachedModel, ProviderRegistry, RegistryProvider } from './types.js';
 import { isValidProviderId } from './validate.js';
 import { classifyFreeStatus, isFreeStatus } from '../models/free-models.js';
+import { OPENCODE_GO_PROVIDER_ID, openCodeGoApiUrl } from '../data/opencode-go-models.js';
+import { getTemplateById } from '../providers/templates.js';
+import { applyTemplateModelMetadata } from './fetch-template-models.js';
 
 export type CredentialResolver = (provider: RegistryProvider) => string | null;
 
@@ -50,7 +53,14 @@ export function cachedModelToLocal(
   });
 
   const npm = cached.npm ?? provider.api.npm ?? '';
-  const apiUrl = cached.apiUrl ?? provider.api.url ?? '';
+  const retainedOpenCodeGo = provider.id === OPENCODE_GO_PROVIDER_ID
+    || provider.templateId === OPENCODE_GO_PROVIDER_ID;
+  let apiUrl = cached.apiUrl ?? provider.api.url ?? '';
+  if (retainedOpenCodeGo) {
+    const pinnedUrl = openCodeGoApiUrl(npm);
+    if (!pinnedUrl) return null;
+    apiUrl = pinnedUrl;
+  }
   const endpoint = resolveEndpoint(npm, apiUrl);
   if (endpoint === null) return null;
 
@@ -78,6 +88,8 @@ export function cachedModelToLocal(
     reasoning: cached.reasoning ?? modelsDev?.reasoning,
     interleavedReasoningField: cached.interleavedReasoningField ?? modelsDev?.interleaved?.field,
     useResponsesLite: cached.useResponsesLite,
+    modalities: cached.modalities,
+    compatibility: cached.compatibility,
   };
 }
 
@@ -113,7 +125,15 @@ function materializeOne(
   const anonymous = explicitAnonymous || legacyAnonymous;
   const apiKey = anonymous ? '' : credential ?? '';
   const models: LocalProviderModel[] = [];
-  for (const cached of provider.modelsCache?.models ?? []) {
+  const cachedModels = provider.modelsCache?.models ?? [];
+  const retainedTemplate = provider.id === OPENCODE_GO_PROVIDER_ID
+    || provider.templateId === OPENCODE_GO_PROVIDER_ID
+    ? getTemplateById(OPENCODE_GO_PROVIDER_ID)
+    : undefined;
+  const materializedModels = retainedTemplate
+    ? applyTemplateModelMetadata(retainedTemplate, cachedModels)
+    : cachedModels;
+  for (const cached of materializedModels) {
     const freeStatus = classifyFreeStatus({
       model: cached,
       providerId: provider.id,

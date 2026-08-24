@@ -27,6 +27,7 @@ import { classifyFreeStatus, isFreeStatus } from '../models/free-models.js';
 import { PROVIDER_METADATA_TIMEOUT_MS } from '../config/timeouts.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
 import { isObject, isString } from '../runtime/type-guards.js';
+import { getTemplateById } from '../providers/templates.js';
 
 const PRICING_API_URL = 'https://ai-model-pricing.com/api/v1/pricing.json';
 const FETCH_TIMEOUT_MS = PROVIDER_METADATA_TIMEOUT_MS;
@@ -250,6 +251,7 @@ function applyPricingToRegistryProviders(
   let changed = false;
   for (const provider of registry.providers) {
     if (!provider.modelsCache?.models.length) continue;
+    if (getTemplateById(provider.templateId)?.preserveModelPricing) continue;
     const platform = TEMPLATE_TO_PRICING_PLATFORM[provider.templateId] ?? TEMPLATE_TO_PRICING_PLATFORM[provider.id];
     const enriched = enrichModelsWithPricing(provider.modelsCache.models, index, platform);
     if (JSON.stringify(enriched) !== JSON.stringify(provider.modelsCache.models)) {

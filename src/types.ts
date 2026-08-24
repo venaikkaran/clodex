@@ -1,6 +1,7 @@
 // src/types.ts
 
 import type { FreeStatus } from './models/free-models.js';
+import type { ModelRuntimeCompatibility } from './model-runtime-compatibility.js';
 
 type StarterCommand =
   | 'root'
@@ -52,6 +53,7 @@ export interface LocalProviderModel {
   isFree?: boolean;
   freeStatus?: FreeStatus;
   modalities?: ('text' | 'image')[];
+  compatibility?: ModelRuntimeCompatibility;
 }
 
 export interface LocalProvider {

@@ -45,6 +45,7 @@
     "test:parallel": "bun test --isolate --parallel=8 --timeout=30000 --only-failures --path-ignore-patterns='**/proxy-launch-ticket.test.ts' --path-ignore-patterns='**/proxy-live-catalog.test.ts'",
     "test:listener-isolation": "bun test --isolate --parallel=1 --timeout=30000 --only-failures tests/proxy-launch-ticket.test.ts tests/proxy-live-catalog.test.ts",
     "test:file": "bun test --timeout=30000",
+    "update:opencode-go": "bun scripts/update-opencode-go-models.mjs",
     "lint": "oxlint --config oxlint.config.ts .",
     "lint:dead-code": "knip",
     "lint:lockfile": "bun dedupe --check",

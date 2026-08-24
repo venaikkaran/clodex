@@ -21,6 +21,10 @@
 // skip the resolver and /model picker patches).
 
 import { isReservedModelAlias } from '../models/aliases.js';
+import {
+  CHILD_NETWORK_ENV_VARS,
+  NETWORK_ENV_CONTRACT_VAR,
+} from '../environment/network-env.js';
 
 /**
  * Version of the transform set below — NOT of the patch-state manifest, whose
@@ -33,7 +37,7 @@ import { isReservedModelAlias } from '../models/aliases.js';
  * and never receive the new transforms, silently. `tests/patcher.test.ts` pins a
  * hash of this file to force that decision to be made rather than forgotten.
  */
-export const PATCH_TRANSFORMS_VERSION = 11;
+export const PATCH_TRANSFORMS_VERSION = 12;
 
 export interface PatchScriptModelEntry {
   alias?: string;
@@ -118,6 +122,61 @@ function safe(value: string): string {
   return value.replace(/`/g, "'").replace(/\$\{/g, '(');
 }
 
+function blockEndIndex(text: string, open: number): number {
+  const depths: number[] = [0];
+  const templates: boolean[] = [false];
+  for (let i = open; i < text.length; i++) {
+    const char = text[i];
+    const inTemplate = templates[templates.length - 1];
+    if (inTemplate) {
+      if (char === '\\') { i++; continue; }
+      if (char === '`') { templates.pop(); depths.pop(); continue; }
+      if (char === '$' && text[i + 1] === '{') {
+        templates.push(false);
+        depths.push(0);
+        i++;
+      }
+      continue;
+    }
+    if (char === '\\') { i++; continue; }
+    if (char === '"' || char === "'") {
+      const quote = char;
+      for (i++; i < text.length; i++) {
+        if (text[i] === '\\') { i++; continue; }
+        if (text[i] === quote) break;
+      }
+      continue;
+    }
+    if (char === '`') { templates.push(true); depths.push(0); continue; }
+    if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (char === '/' && text[i + 1] === '*') {
+      i = text.indexOf('*/', i + 2);
+      if (i < 0) return -1;
+      i++;
+      continue;
+    }
+    if (char === '{') {
+      const depthIndex = depths.length - 1;
+      depths[depthIndex] = (depths[depthIndex] ?? 0) + 1;
+      continue;
+    }
+    if (char === '}') {
+      if (depths[depths.length - 1] === 0 && templates.length > 1) {
+        templates.pop();
+        depths.pop();
+        continue;
+      }
+      const depthIndex = depths.length - 1;
+      depths[depthIndex] = (depths[depthIndex] ?? 0) - 1;
+      if (depths.length === 1 && depths[0] === 0) return i;
+    }
+  }
+  return -1;
+}
+
 /** One report line, same format the tweakcc-sandbox script wrote to stderr. */
 export function formatPatchSiteLine(result: PatchSiteResult): string {
   return '  ' + result.status.padEnd(4) + ' ' + result.name + (result.extra ? ' — ' + result.extra : '');
@@ -129,6 +188,7 @@ export function formatPatchSiteLine(result: PatchSiteResult): string {
  * `PatchApplyError` when the config is invalid or a required site fails —
  * nothing should be written to the binary in that case.
  */
+// oxlint-disable-next-line eslint/max-lines-per-function
 export function applyClodexPatches(source: string, config: PatchScriptModelConfig): ApplyPatchesOutcome {
   let js = source;
   const MODEL_CONFIG = config;
@@ -381,16 +441,22 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
         (a) => '{value:' + q(a) + ',label:' + q(a.charAt(0).toUpperCase() + a.slice(1)) + ',description:' + q(displayFor(a, ALIAS_TO_ID[a]!)) + '}'
       )
       .join(',');
-    const inject = missing.length
-      ? '[' + entries + '].forEach(function(_o){if(!e.some(function(_i){return _i.value===_o.value}))e.push(_o)});'
+    const injectInto = (options: string) => missing.length
+      ? '[' + entries + '].forEach(function(_o){if(!' + options
+        + '.some(function(_i){return _i.value===_o.value}))' + options + '.push(_o)});'
       : '';
+    const pickerSite = 'PATCH 5: model picker options';
+    const pickerAnchor = /\(([\w$]+)==="opus"(?:\|\|\1==="sonnet")?\)[^;{}]*\?\[\1,([\w$]+)\]:\[\2\];for\(let ([\w$]+) of [\w$]+\)[\w$]+\(([\w$]+),\3,[\w$]+\);/;
+    const pickerMatches = js.match(new RegExp(pickerAnchor.source, 'g')) ?? [];
     if (ALIASES.length === 0) {
-      log('SKIP', 'PATCH 5: model picker options', 'no aliases configured');
+      log('SKIP', pickerSite, 'no aliases configured');
+    } else if (pickerMatches.length !== 1) {
+      log('FAIL', pickerSite, 'model picker appears ' + pickerMatches.length + ' times (expected 1)');
     } else {
       applyOnce(
-        'PATCH 5: model picker options',
-        /(\?\[[\w$]+,r\]:\[r\];for\(let [\w$]+ of [\w$]+\)[\w$]+\(e,[\w$]+,t\);)/,
-        (m) => m + inject,
+        pickerSite,
+        pickerAnchor,
+        (match, _selected, _requested, _item, options) => match + injectInto(options),
         { required: false, noopIsSkip: true }
       );
     }
@@ -481,12 +547,11 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     const MARKER = '/*clodex:native-context-guard*/';
     applyOnce(
       'PATCH X2: native context guard',
-      new RegExp(String.raw`function ([\w$]+)\(e,t,r,n=t,o\)\{let ([\w$]+)=o\?\?([\w$]+)\(t,r\),([\w$]+)=r\.enabled\?\2:t,([\w$]+)=\4-20000,([\w$]+)=r\.testBlockingOverride,`),
-      (_m, fn, threshold, thresholdFor, active, warn, blocking) =>
-        'function ' + fn + '(e,t,r,n=t,o){' + MARKER
+      /(function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\4,([\w$]+)\)\{)(let ([\w$]+)=\7\?\?([\w$]+)\(\4,\5\),([\w$]+)=\5\.enabled\?\9:\4,([\w$]+)=\11-20000,([\w$]+)=\5\.testBlockingOverride,)/,
+      (_m, head, _fn, _usage, _window, _options, _blockingDefault, _override, body) =>
+        head + MARKER
         + 'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{level:"ok",pctLeft:100};'
-        + 'let ' + threshold + '=o??' + thresholdFor + '(t,r),' + active + '=r.enabled?' + threshold + ':t,'
-        + warn + '=' + active + '-20000,' + blocking + '=r.testBlockingOverride,',
+        + body,
       { marker: MARKER, required: true }
     );
   }
@@ -496,13 +561,11 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     const MARKER = '/*clodex:native-precompute-owner*/';
     applyOnce(
       'PATCH X3: native precompute owner',
-      /function ([\w$]+)\(e,t,r,n\)\{let ([\w$]+)=([\w$]+)\(t,r,n\),([\w$]+)=\2\.enabled\?r:void 0,([\w$]+)=([\w$]+)\(t,\4\);if\(!([\w$]+)\(t,r\)\)return e>=([\w$]+)\(\5,\2\);/,
-      (_m, fn, options, readOptions, enabledWindow, context, resolveContext, useAlternatePath, thresholdFor) =>
-        'function ' + fn + '(e,t,r,n){' + MARKER
+      /(function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{)(let ([\w$]+)=([\w$]+)\(\4,\5,\6\),([\w$]+)=\8\.enabled\?\5:void 0,([\w$]+)=([\w$]+)\(\4,\10\);if\(!([\w$]+)\(\4,\5\)\)return \3>=([\w$]+)\(\11,\8\);)/,
+      (_m, head, _fn, _usage, _model, _window, _extra, body) =>
+        head + MARKER
         + 'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return!1;'
-        + 'let ' + options + '=' + readOptions + '(t,r,n),' + enabledWindow + '=' + options + '.enabled?r:void 0,'
-        + context + '=' + resolveContext + '(t,' + enabledWindow + ');if(!' + useAlternatePath
-        + '(t,r))return e>=' + thresholdFor + '(' + context + ',' + options + ');',
+        + body,
       { marker: MARKER, required: true }
     );
   }
@@ -522,14 +585,12 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     const MARKER = '/*clodex:native-context-window*/';
     applyOnce(
       'PATCH X4: native context window',
-      /function ([\w$]+)\(e,t,r=([\w$]+)\(\)\)\{let ([\w$]+)=([\w$]+)\(e\),([\w$]+)=([\w$]+)\(e,r\);if\(process\.env\.CLAUDE_CODE_AUTO_COMPACT_WINDOW\)/,
-      (_m, resolver, readClientData, modelKey, normalizeModel, modelCap, resolveModelCap) =>
-        'function ' + resolver + '(e,t,r=' + readClientData + '()){let '
-        + modelKey + '=' + normalizeModel + '(e),' + modelCap + '=' + resolveModelCap
-        + '(e,r);' + MARKER
+      /(function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+)=([\w$]+)\(\)\)\{)(let ([\w$]+)=([\w$]+)\(\3\),([\w$]+)=([\w$]+)\(\3,\5\);)(if\(process\.env\.CLAUDE_CODE_AUTO_COMPACT_WINDOW\))/,
+      (_m, head, _resolver, _model, _setting, _clientData, _readClientData, declarations, _modelKey, _normalizeModel, modelCap, _resolveModelCap, autoCompactGuard) =>
+        head + declarations + MARKER
         + 'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{window:' + modelCap
         + ',configured:' + modelCap + ',source:"owner"};'
-        + 'if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)',
+        + autoCompactGuard,
       { marker: MARKER, required: true }
     );
   }
@@ -728,17 +789,17 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
 
     applyOnce(
       'PATCH X9d: Clodex Fast session-only writes',
-      /(function ([\w$]+)\(e,t,r=!0,n\)\{)(if\(([\w$]+)\(\),!r\))/,
-      (_m, head, _toggle, body) =>
-        head + '/*ccpatch:fast-session-write*/if(' + envGate + ')r=!1;' + body,
+      /(function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+)=!0,([\w$]+)\)\{)(if\(([\w$]+)\(\),!\5\))/,
+      (_m, head, _fn, _value, _context, persist, _extra, body) =>
+        head + '/*ccpatch:fast-session-write*/if(' + envGate + ')' + persist + '=!1;' + body,
       { marker: '/*ccpatch:fast-session-write*/', required: true },
     );
 
     applyOnce(
       'PATCH X9e: Clodex Fast session-only status',
-      /(async function ([\w$]+)\(e,t,r,n,o=!0,i\)\{)(let [\w$]+=[\w$]+\(\);if\([\w$]+\)return`Fast mode unavailable: \$\{[\w$]+\}`;)/,
-      (_m, head, _toggle, body) =>
-        head + '/*ccpatch:fast-session-status*/if(' + envGate + ')o=!1;' + body,
+      /(async function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+),([\w$]+)=!0,([\w$]+)\)\{)(let [\w$]+=[\w$]+\(\);if\([\w$]+\)return`Fast mode unavailable: \$\{[\w$]+\}`;)/,
+      (_m, head, _fn, _value, _context, _model, _request, persist, _extra, body) =>
+        head + '/*ccpatch:fast-session-status*/if(' + envGate + ')' + persist + '=!1;' + body,
       { marker: '/*ccpatch:fast-session-status*/', required: true },
     );
 
@@ -886,6 +947,83 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
         { required: false },
       );
     }
+  }
+
+  // PATCH 10 - restore the external network environment for child commands.
+  // The injected contract uses compare-before-revert so settings overrides win.
+  {
+    const patchName = 'PATCH 10: child network environment';
+    const marker = '/*ccpatch:child-network-env*/';
+    const contractVar = q(NETWORK_ENV_CONTRACT_VAR);
+    const networkVars = JSON.stringify(CHILD_NETWORK_ENV_VARS);
+    const requiredBodyLiterals = [
+      '{...process.env',
+      'CLAUDE_CODE_REMOTE',
+      'CLAUDE_CODE_OAUTH_TOKEN',
+      'CLAUDE_CODE_SUBSCRIPTION_TYPE',
+      'CLAUDE_BG_PTY_AUTH',
+      '"OTEL_"',
+      'CLAUDE_CODE_OTEL_DIAG_STDERR',
+    ];
+
+    const passthroughSites = source.includes(marker)
+      ? 1
+      : (source.match(/\)return process\.env;let [\w$]+=\{/g) ?? []).length;
+    if (passthroughSites !== 1) {
+      log('FAIL', patchName, 'child env passthrough appears ' + passthroughSites + ' times (expected 1)');
+      fail('clodex patch: required patch failed: ' + patchName);
+    }
+    applyOnce(
+      patchName,
+      /(function [\w$]+\(\)\{)(let (?:[^;{}]|\{[^;{}]*\})*?[\w$]+\(process\.env\.CLAUDE_CODE_REMOTE\)\?(?:(?!\}\s*function )[\s\S])*?\)return process\.env;let ([\w$]+)=\{(?:(?!\}\s*function )[\s\S])*?return \3)(\})/,
+      (match, head, body, _copyVar, tail) => {
+        const at = js.indexOf(match);
+        const bound = at < 0
+          ? -1
+          : blockEndIndex(js, at + head.length - 1) - at - (match.length - 1);
+        const targetIsValid = requiredBodyLiterals.every(literal => body.includes(literal))
+          && !/\bfunction\s*[\w$]*\(/.test(body)
+          && bound === 0;
+        if (!targetIsValid) {
+          log('FAIL', patchName, 'target validation failed');
+          fail('clodex patch: child network environment target validation failed');
+        }
+        const restoredBody = body.replace(/process\.env/g, '_clodexChildEnv');
+        const restore = marker
+          + 'let _clodexChildEnv=process.env,_clodexNetworkRaw=_clodexChildEnv[' + contractVar + '];'
+          + 'if(_clodexNetworkRaw!==void 0){_clodexChildEnv={..._clodexChildEnv};'
+          + 'delete _clodexChildEnv[' + contractVar + '];try{'
+          + 'let _clodexNetwork=JSON.parse(_clodexNetworkRaw);'
+          + 'if(_clodexNetwork&&typeof _clodexNetwork==="object"&&!Array.isArray(_clodexNetwork)'
+          + '&&_clodexNetwork.version===1&&_clodexNetwork.original'
+          + '&&typeof _clodexNetwork.original==="object"&&!Array.isArray(_clodexNetwork.original)'
+          + '&&_clodexNetwork.injected&&typeof _clodexNetwork.injected==="object"'
+          + '&&!Array.isArray(_clodexNetwork.injected)'
+          + '&&Object.keys(_clodexNetwork.original).every(_clodexKey=>'
+          + networkVars + '.includes(_clodexKey)'
+          + '&&(typeof _clodexNetwork.original[_clodexKey]==="string"'
+          + '||_clodexNetwork.original[_clodexKey]===null)'
+          + '&&Object.prototype.hasOwnProperty.call(_clodexNetwork.injected,_clodexKey))'
+          + '&&Object.keys(_clodexNetwork.injected).every(_clodexKey=>'
+          + networkVars + '.includes(_clodexKey)'
+          + '&&(typeof _clodexNetwork.injected[_clodexKey]==="string"'
+          + '||_clodexNetwork.injected[_clodexKey]===null)'
+          + '&&Object.prototype.hasOwnProperty.call(_clodexNetwork.original,_clodexKey)))'
+          + 'for(let _clodexKey of ' + networkVars + '){'
+          + 'if(Object.prototype.hasOwnProperty.call(_clodexNetwork.original,_clodexKey)'
+          + '&&Object.prototype.hasOwnProperty.call(_clodexNetwork.injected,_clodexKey)){'
+          + 'let _clodexOriginal=_clodexNetwork.original[_clodexKey],'
+          + '_clodexInjected=_clodexNetwork.injected[_clodexKey],'
+          + '_clodexCurrent=_clodexChildEnv[_clodexKey]===void 0?null:_clodexChildEnv[_clodexKey];'
+          + 'if((typeof _clodexOriginal==="string"||_clodexOriginal===null)'
+          + '&&(typeof _clodexInjected==="string"||_clodexInjected===null)'
+          + '&&_clodexCurrent===_clodexInjected){if(_clodexOriginal===null)'
+          + 'delete _clodexChildEnv[_clodexKey];else '
+          + '_clodexChildEnv[_clodexKey]=_clodexOriginal}}}}catch(_clodexError){}}';
+        return head + restore + restoredBody + tail;
+      },
+      { marker, required: true },
+    );
   }
 
   return { content: js, results: report };

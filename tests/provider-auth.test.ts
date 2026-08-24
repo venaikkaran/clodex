@@ -23,9 +23,18 @@ const journalState = createHoisted(() => ({
 }));
 
 vi.mock('../src/ui/prompts.js', () => ({
+  printOAuthBrowserPanel: vi.fn(),
   printOAuthStepsPanel: vi.fn(),
 }));
 vi.mock('../src/oauth/openai.js', () => ({
+  runOpenAiBrowserFlow: vi.fn(async () => ({
+    tokens: {
+      access_token: 'browser-access',
+      refresh_token: 'browser-refresh',
+      expires_in: 3600,
+    },
+    accountId: 'acct-browser',
+  })),
   runOpenAiDeviceCodeFlow: vi.fn(async () => ({
     tokens: {
       access_token: 'openai-access',
@@ -141,7 +150,7 @@ import {
   provisionProviderCredential,
   saveProviderCredential,
 } from '../src/config/environment.js';
-import { runOpenAiDeviceCodeFlow } from '../src/oauth/openai.js';
+import { runOpenAiBrowserFlow, runOpenAiDeviceCodeFlow } from '../src/oauth/openai.js';
 import { runXaiDeviceCodeFlow } from '../src/oauth/xai.js';
 import { reconcilePendingCredentialDeletes } from '../src/registry/credential-lifecycle.js';
 import * as cleanupJournal from '../src/registry/credential-cleanup-journal.js';
@@ -196,6 +205,10 @@ describe('authenticateProvider', () => {
       tokens: { access_token: 'openai-access', refresh_token: 'openai-refresh', expires_in: 3600 },
       accountId: 'acct-123',
     });
+    asMocked(runOpenAiBrowserFlow).mockReset().mockResolvedValue({
+      tokens: { access_token: 'browser-access', refresh_token: 'browser-refresh', expires_in: 3600 },
+      accountId: 'acct-browser',
+    });
     asMocked(runXaiDeviceCodeFlow).mockReset().mockResolvedValue({
       tokens: {
         access_token: 'xai-access',
@@ -239,6 +252,14 @@ describe('authenticateProvider', () => {
     expect(result.credential.access).toBe('openai-access');
     expect(result.registryProvider.name).toBe('OpenAI (ChatGPT)');
     expect(result.registryProvider.authRef).toBe(credentialRef);
+  });
+
+  it('uses browser OAuth when requested', async () => {
+    const result = await authenticateProvider('openai', { method: 'browser' });
+
+    expect(runOpenAiBrowserFlow).toHaveBeenCalledOnce();
+    expect(runOpenAiDeviceCodeFlow).not.toHaveBeenCalled();
+    expect(result.credential.access).toBe('browser-access');
   });
 
   it('stops before device authorization when the credential store preflight fails', async () => {

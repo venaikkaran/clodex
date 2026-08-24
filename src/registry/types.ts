@@ -1,6 +1,7 @@
 // src/registry/types.ts — native provider registry schema (no secrets)
 
 import type { FreeStatus } from '../models/free-models.js';
+import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
 
 export const REGISTRY_SCHEMA_VERSION = 1;
 
@@ -31,6 +32,8 @@ export interface CachedModel {
   interleavedReasoningField?: string;
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
+  compatibility?: ModelRuntimeCompatibility;
+  modalities?: ('text' | 'image')[];
 }
 
 export interface RegistryProvider {

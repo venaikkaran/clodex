@@ -254,10 +254,80 @@ async function routeRequest(req: Request, res: HttpResponseWriter, options: Serv
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/anthropic/v1/messages/count_tokens') {
+      await handleAnthropicCountTokens(req, res, options, plog);
+      return;
+    }
+
     sendJson(res, 404, { error: { message: 'Not found' } });
   } catch (err) {
     sendJson(res, 500, { error: { message: err instanceof Error ? err.message : String(err) } });
   }
+}
+
+async function handleAnthropicCountTokens(
+  req: Request,
+  res: HttpResponseWriter,
+  options: ServerOptions,
+  plog: PLog,
+): Promise<void> {
+  const body = await readJson(req);
+  if (!body || !isAnthropicBody(body)) {
+    sendJson(res, 400, { error: { message: 'Invalid JSON body' } });
+    return;
+  }
+
+  const model = lookupModel(res, options.catalog, body.model);
+  if (!model) {
+    plog(`model not found: ${body.model}`);
+    return;
+  }
+  if (model.modelFormat !== 'anthropic' && model.modelFormat !== 'openai') {
+    sendJson(res, 400, { error: { message: `Unsupported model format: ${model.modelFormat}` } });
+    return;
+  }
+
+  if (model.modelFormat !== 'anthropic' || model.compatibility?.supportsCountTokens === false) {
+    const inputTokens = estimateAnthropicInputTokens(body);
+    plog(() => `token-count: local estimate model=${body.model} input_tokens=${inputTokens}`);
+    res.setHeader('x-relay-token-count-source', 'local-estimate');
+    sendJson(res, 200, { input_tokens: inputTokens });
+    return;
+  }
+
+  if (model.baseUrl && !/^https?:\/\//i.test(model.baseUrl)) {
+    sendJson(res, 400, { error: { message: 'Invalid provider baseUrl: must be http:// or https://' } });
+    return;
+  }
+  if (!model.baseUrl) {
+    sendJson(res, 400, { error: { message: `Model ${model.id} has no Anthropic baseUrl configured` } });
+    return;
+  }
+
+  let apiKey: string;
+  try {
+    apiKey = await resolveModelApiKey(model, options.apiKey);
+  } catch (error) {
+    sendJson(res, 401, { error: { message: error instanceof Error ? error.message : String(error) } });
+    return;
+  }
+
+  const authType = model.authType ?? 'api';
+  const isOAuth = authType === 'oauth';
+  const refreshToken = isOAuth && model.providerId && model.authRef
+    ? (rejectedAccessToken: string) => resolveModelApiKey(model, options.apiKey, rejectedAccessToken)
+    : undefined;
+  const countTokensUrl = `${model.baseUrl}/v1/messages/count_tokens`;
+  const forwardBody = diagnosticRecord({ ...body, model: upstreamModelId(model) });
+  plog(() => `anthropic-count-tokens -> ${countTokensUrl} oauth=${isOAuth}`);
+  await relayAnthropicMessages(res, countTokensUrl, forwardBody, apiKey, false, {
+    inboundBeta: req.headers.get('anthropic-beta') ?? undefined,
+    authType,
+    log: message => plog(message),
+    extraHeaders: model.headers,
+    refreshToken,
+    onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
+  });
 }
 
 async function handleAnthropicMessages(
@@ -415,6 +485,7 @@ async function handleAnthropicMessages(
         reasoning: model.reasoning,
         interleavedReasoningField: model.interleavedReasoningField,
         upstreamModelId: upstreamModelId(model),
+        compatibility: model.compatibility,
       },
       maxTools: npmMaxTools,
     });
@@ -605,6 +676,7 @@ async function getOrInitLanguageModel(
       oauthAccountId: model.oauthAccountId,
       headers: model.headers,
       useResponsesLite: model.useResponsesLite,
+      compatibility: model.compatibility,
       openAiCompactThreshold: model.authType === 'oauth'
         ? resolveOpenAiCompactionThreshold(model.contextWindow)
         : undefined,

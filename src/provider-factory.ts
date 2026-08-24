@@ -16,6 +16,11 @@ import {
   injectClaudeIdentity,
 } from './oauth/claude-identity.js';
 import { isCredentialBearingHeader } from './credentials/headers.js';
+import {
+  transformOpenAiCompatibleRequestBody,
+  type ModelRuntimeCompatibility,
+  type OpenAiCompatibleRequestBody,
+} from './model-runtime-compatibility.js';
 import { getResponsesCheckpointsPath } from './config/paths.js';
 import {
   createXaiSubscriptionFetch,
@@ -128,6 +133,8 @@ export interface ProviderModelSpec {
   onWebSocketDiagnostic?: (event: ResponsesWebSocketDiagnosticEvent) => void;
   /** Stable Claude session id used for SuperGrok proxy request correlation. */
   claudeSessionId?: string;
+  /** Provider-neutral per-model wire quirks. */
+  compatibility?: ModelRuntimeCompatibility;
 }
 
 export interface ProviderFactoryDependencies {
@@ -309,6 +316,10 @@ export async function createLanguageModel(
       ...(spec.authType !== 'none' && apiKey.trim() && { apiKey }),
       ...(spec.authType === 'none' && { fetch: fetchWithoutCredentialHeaders }),
       ...(spec.headers && { headers: spec.headers }),
+      ...(spec.compatibility && {
+        transformRequestBody: (body: OpenAiCompatibleRequestBody) =>
+          transformOpenAiCompatibleRequestBody(body, spec.compatibility!),
+      }),
     };
     model = createOpenAICompatible({
       ...options,
@@ -353,6 +364,7 @@ export interface ReasoningMetadata {
   supportedParameters?: string[];
   reasoning?: boolean;
   interleavedReasoningField?: string;
+  compatibility?: ModelRuntimeCompatibility;
   /**
    * Bare upstream model id (e.g. 'grok-4.6'), distinct from the request's `model`
    * field which may be a gateway alias or catalog slug (e.g. 'xai-oauth__grok-4.6').
@@ -652,6 +664,54 @@ function mapCodexEffortToGeminiBudget(effort: string): number | undefined {
   return GEMINI_25_BUDGETS.get(level);
 }
 
+function compatibilityReasoningCapabilities(
+  metadata?: ReasoningMetadata,
+): ReasoningCapabilities | undefined {
+  const compatibility = metadata?.compatibility;
+  if (!compatibility) return undefined;
+  if (compatibility.supportsReasoningEffort === false) {
+    return metadata.reasoning === false
+      ? EMPTY_REASONING
+      : { ...EMPTY_REASONING, mode: 'internal-only', source: 'provider-metadata', confidence: 'documented' };
+  }
+  if (compatibility.reasoningEffortMap) {
+    const levels = Object.entries(compatibility.reasoningEffortMap)
+      .filter(([, mapped]) => mapped !== null)
+      .map(([level]) => level);
+    if (levels.length === 0) return EMPTY_REASONING;
+    const preferred = ['medium', 'high', 'max', 'low'].find(level => levels.includes(level));
+    return {
+      levels,
+      defaultLevel: preferred ?? levels[0]!,
+      supportsSummaries: false,
+      mode: 'controllable',
+      source: 'provider-metadata',
+      confidence: 'documented',
+      wireFormat: compatibility.thinkingFormat === 'deepseek'
+        ? { kind: 'deepseek-thinking' }
+        : { kind: 'openai-reasoning-effort' },
+    };
+  }
+  return undefined;
+}
+
+function compatibilityReasoningEffort(
+  effort: string,
+  modelId: string,
+  compatibility: ModelRuntimeCompatibility,
+): string | undefined {
+  if (compatibility.supportsReasoningEffort === false) return undefined;
+  if (compatibility.reasoningEffortMap) {
+    return Object.prototype.hasOwnProperty.call(compatibility.reasoningEffortMap, effort)
+      ? compatibility.reasoningEffortMap[effort] ?? undefined
+      : undefined;
+  }
+  if (compatibility.supportsReasoningEffort === true || compatibility.thinkingFormat !== undefined) {
+    return mapCodexEffortToOpenAI(effort, modelId);
+  }
+  return undefined;
+}
+
 /** Per-model reasoning UI + wire metadata for Codex catalog and adapters. */
 export function getReasoningCapabilities(
   npm: string,
@@ -659,6 +719,8 @@ export function getReasoningCapabilities(
   metadata?: ReasoningMetadata,
 ): ReasoningCapabilities {
   const id = modelId.toLowerCase();
+  const compatibilityCapabilities = compatibilityReasoningCapabilities(metadata);
+  if (compatibilityCapabilities) return compatibilityCapabilities;
 
   if (isOpenRouterRoute(npm, metadata)) {
     return openRouterReasoningCapabilities(metadata);
@@ -829,8 +891,12 @@ export function getPatchReasoningCapabilities(
   modelId: string,
   metadata?: ReasoningMetadata,
 ): ReasoningCapabilities {
+  if (metadata?.compatibility?.supportsReasoningEffort === false) {
+    return compatibilityReasoningCapabilities(metadata) ?? EMPTY_REASONING;
+  }
   if (
     metadata?.reasoning === false
+    && !metadata.compatibility?.reasoningEffortMap
     && !hasSupportedParameter(metadata, 'reasoning_effort')
     && !hasSupportedParameter(metadata, 'reasoning')
   ) {
@@ -861,6 +927,13 @@ export function effortProviderOptions(
   metadata?: ReasoningMetadata,
 ): ProviderOptions | undefined {
   if (!effort) return undefined;
+
+  if (npm === '@ai-sdk/openai-compatible' && modelId && metadata?.compatibility) {
+    const reasoningEffort = compatibilityReasoningEffort(effort, modelId, metadata.compatibility);
+    if (!reasoningEffort) return undefined;
+    const key = metadata.providerId ? toCamelCase(metadata.providerId) : 'openaiCompatible';
+    return { [key]: { reasoningEffort } };
+  }
 
   if (isOpenRouterRoute(npm, metadata)) {
     const caps = openRouterReasoningCapabilities(metadata);

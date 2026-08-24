@@ -6,6 +6,7 @@ import { normalizeModelAliases } from '../models/aliases.js';
 import { maskGatewayModelId } from './vendor-mask.js';
 import type { FreeStatus } from '../models/free-models.js';
 import type { ModelAlias, ProviderDataValue } from '../types.js';
+import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
 
 export interface GatewayModelOptions {
   maskGatewayIds?: boolean;
@@ -44,6 +45,7 @@ export interface ServerModelInfo {
   interleavedReasoningField?: string;
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
+  compatibility?: ModelRuntimeCompatibility;
   /** Fallback reasoning effort when the client omits output_config.effort. */
   defaultEffort?: string;
   contextWindow?: number;

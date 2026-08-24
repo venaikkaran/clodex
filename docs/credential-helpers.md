@@ -156,8 +156,21 @@ helper delete clodex <account>
 
 The service and account arguments are identifiers, not secrets. Credential
 contents are never passed in arguments or environment variables. Helper
-standard error is not copied into Clodex diagnostics, and output and runtime
-are bounded.
+standard error is drained and discarded rather than copied into Clodex
+diagnostics. Standard output is capped at 1 MiB. Clodex force-kills the helper
+after 30 seconds by default; `CLODEX_CREDENTIAL_HELPER_TIMEOUT_MS` can set a
+1-60 second limit. Processes started by the helper are outside that bound.
+
+## Process lifetime
+
+Prefer `exec` in wrapper scripts so the process Clodex starts is the process
+doing the work. If a helper starts children, give them their own hard deadline
+and clean them up by process id. Do not use `kill 0` in a signal handler: it can
+signal the wrapper itself and re-enter the handler. A child that ignores
+`SIGTERM` needs a bounded escalation to `SIGKILL`.
+
+Prefer a non-interactive credential path. A helper that opens a passphrase
+prompt can otherwise wait until Clodex reaches its runtime limit.
 
 The helper protocol transports credential bytes without interpreting them.
 For non-OAuth provider references, Clodex preserves valid opaque JSON secrets.
