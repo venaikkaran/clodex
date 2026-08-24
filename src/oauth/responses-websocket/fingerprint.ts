@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isObject, isString } from '../../runtime/type-guards.js';
 import { RESPONSES_LITE_HEADER } from './types.js';
-import type { ResponsesWebSocketFetchOptions, JsonObject, JsonValue } from './types.js';
+import type {
+  ResponsesWebSocketDiagnosticContext,
+  ResponsesWebSocketFetchOptions,
+  JsonObject,
+  JsonValue,
+} from './types.js';
 
 export interface HeaderRecord {
   [key: string]: string;
@@ -131,6 +136,7 @@ export function responsesWebSocketPartitionKey(
   payload: JsonObject,
   options: Pick<ResponsesWebSocketFetchOptions, 'providerId' | 'accountId'> = {},
   authorizationFingerprint = '',
+  identity: Pick<ResponsesWebSocketDiagnosticContext, 'claudeSessionId' | 'claudeAgentId'> = {},
 ): string | undefined {
   const promptCacheKey = payload.prompt_cache_key;
   const model = payload.model;
@@ -147,6 +153,8 @@ export function responsesWebSocketPartitionKey(
     effort,
     promptCacheKey,
     authorizationFingerprint,
+    identity.claudeSessionId ?? '',
+    identity.claudeAgentId ?? '',
   ].join('\x1f');
   return createHash('sha256').update(material).digest('hex');
 }
@@ -156,6 +164,7 @@ export function responsesCheckpointPartitionKey(
   payload: JsonObject,
   options: Pick<ResponsesWebSocketFetchOptions, 'providerId' | 'accountId'>,
   authorizationFingerprint: string,
+  identity: Pick<ResponsesWebSocketDiagnosticContext, 'claudeSessionId' | 'claudeAgentId'> = {},
 ): string | undefined {
   // OAuth access tokens rotate; compacted state belongs to the stable account,
   // model, effort, and Claude session cache key rather than one token. API-key
@@ -165,6 +174,7 @@ export function responsesCheckpointPartitionKey(
     payload,
     options,
     options.accountId ? '' : authorizationFingerprint,
+    identity,
   );
 }
 

@@ -311,13 +311,15 @@ function reusableNurseryHead(
 
 export function reusableCacheAffinityHead(
   key: string | undefined,
+  cacheAffinityKey: string | undefined,
   claudeAgentId: string | undefined,
   promptFieldHashes: PromptFieldHashes,
 ): ConnectionEntry | undefined {
   return reusableNurseryHead(key)
-    ?? connectionEntries(key)
+    ?? connectionEntries()
       .filter(entry => (
         !entry.inFlight
+        && entry.cacheAffinityKey === cacheAffinityKey
         && entry.recyclableAgentHead === true
         && claudeAgentId !== undefined
         && entry.claudeAgentId !== claudeAgentId
@@ -653,6 +655,7 @@ export function createConnection(
   headers: HeaderRecord,
   persistent: boolean,
   key: string | undefined,
+  cacheAffinityKey: string | undefined,
   checkpointKey: string | undefined,
   checkpointStoreDir: string | undefined,
   options: ConnectionEntry['options'],
@@ -667,6 +670,7 @@ export function createConnection(
     lineageId: allocateLineageDebugId(),
     lineageKey: randomUUID(),
     key: persistent ? key : undefined,
+    cacheAffinityKey: persistent ? cacheAffinityKey : undefined,
     checkpointKey: persistent ? checkpointKey : undefined,
     checkpointStoreDir: persistent ? checkpointStoreDir : undefined,
     socket,

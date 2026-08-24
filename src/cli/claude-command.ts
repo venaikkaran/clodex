@@ -526,7 +526,14 @@ export async function runClaudeCommand(
       proxyHandle.port,
       selectedModel.contextWindow,
       true,
-      activeProvider.id === 'openai-oauth',
+      catalogUsesNativeContextOwner([{
+        providerId: activeProvider.id,
+        authType: activeProvider.authType,
+        modelFormat: selectedModel.modelFormat,
+        npm: selectedModel.npm,
+        realModelId: selectedModel.upstreamModelId,
+        contextWindow: selectedModel.contextWindow,
+      }]),
     );
   }
 

@@ -3,6 +3,7 @@ import { isObject } from '../../../runtime/type-guards.js';
 import type {
   JsonObject,
   JsonValue,
+  ResponsesWebSocketDiagnosticContext,
   ResponsesWebSocketFetchOptions,
 } from '../types.js';
 import {
@@ -78,6 +79,7 @@ export function prepareResponsesRequest(
   wsUrl: string,
   init: RequestInit | undefined,
   options: ResponsesWebSocketFetchOptions,
+  identity: Pick<ResponsesWebSocketDiagnosticContext, 'claudeSessionId' | 'claudeAgentId'> = {},
 ) {
   const headers = toHeaderRecord(init?.headers);
   headers['OpenAI-Beta'] = CODEX_RESPONSES_WEBSOCKETS_BETA;
@@ -119,6 +121,12 @@ export function prepareResponsesRequest(
     : bypassForParallelTools
       ? `${wsUrl}#full-responses-parallel-tools`
       : wsUrl;
+  const cacheAffinityKey = responsesWebSocketPartitionKey(
+    partitionUrl,
+    payload,
+    options,
+    authorizationFingerprint,
+  );
   return {
     headers,
     payload,
@@ -127,12 +135,15 @@ export function prepareResponsesRequest(
       payload,
       options,
       authorizationFingerprint,
+      identity,
     ),
+    cacheAffinityKey,
     checkpointKey: responsesCheckpointPartitionKey(
       partitionUrl,
       payload,
       options,
       authorizationFingerprint,
+      identity,
     ),
     promptFingerprint,
     promptFieldHashes,

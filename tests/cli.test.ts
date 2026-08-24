@@ -19,7 +19,10 @@ afterEach(() => {
 describe('catalogUsesNativeContextOwner', () => {
   const nativeRoute = {
     providerId: 'openai-oauth',
+    authType: 'oauth' as const,
     modelFormat: 'openai' as const,
+    npm: '@ai-sdk/openai',
+    realModelId: 'gpt-5.6-sol',
     contextWindow: 272_000,
   };
 
@@ -28,12 +31,33 @@ describe('catalogUsesNativeContextOwner', () => {
     expect(catalogUsesNativeContextOwner([nativeRoute, nativeRoute], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([
       nativeRoute,
-      { providerId: 'anthropic', modelFormat: 'anthropic', contextWindow: 200_000 },
+      {
+        providerId: 'anthropic', authType: 'oauth', modelFormat: 'anthropic',
+        npm: '@ai-sdk/anthropic', realModelId: 'claude-opus-4-6', contextWindow: 200_000,
+      },
     ], enabled)).toBe(false);
     expect(catalogUsesNativeContextOwner([
-      { providerId: 'xai-oauth', modelFormat: 'openai', contextWindow: 500_000 },
+      {
+        providerId: 'xai-oauth', authType: 'oauth', modelFormat: 'openai',
+        npm: '@ai-sdk/xai', realModelId: 'grok-4.6', contextWindow: 500_000,
+      },
     ], enabled)).toBe(false);
-    expect(catalogUsesNativeContextOwner([nativeRoute], {})).toBe(false);
+    expect(catalogUsesNativeContextOwner([nativeRoute], {})).toBe(true);
+    expect(catalogUsesNativeContextOwner([nativeRoute], {
+      CLODEX_OPENAI_COMPACTION: '0',
+    })).toBe(false);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      authType: 'api',
+      npm: '@ai-sdk/openai',
+      realModelId: 'gpt-5.6-sol',
+    }])).toBe(false);
+    expect(catalogUsesNativeContextOwner([{
+      ...nativeRoute,
+      authType: 'oauth',
+      npm: '@ai-sdk/openai',
+      realModelId: 'davinci-002',
+    }])).toBe(false);
     expect(catalogUsesNativeContextOwner([], enabled)).toBe(false);
   });
 });

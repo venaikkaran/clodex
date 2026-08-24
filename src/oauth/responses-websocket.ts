@@ -47,6 +47,7 @@ import {
   hydrateCompactionCheckpoint,
   debugKey,
   emitDiagnostic,
+  repartitionEntry,
 } from './responses-websocket/state.js';
 import {
   changedPromptFields,
@@ -118,17 +119,18 @@ export function createResponsesWebSocketFetch(
     const WebSocket = options.webSocketConstructor
       ?? loadBunNativeWebSocket();
     const proxyUrl = outboundProxyUrlForTarget(wsUrl);
+    const diagnosticCorrelation = diagnosticContext.getStore();
     const {
       headers,
       payload,
       partitionKey,
+      cacheAffinityKey,
       checkpointKey,
       promptFingerprint,
       promptFieldHashes,
       instructionsSnapshot,
       rehomedInstructions,
-    } = prepareResponsesRequest(wsUrl, init, options);
-    const diagnosticCorrelation = diagnosticContext.getStore();
+    } = prepareResponsesRequest(wsUrl, init, options, diagnosticCorrelation);
     if (rehomedInstructions) {
       emitDiagnostic(options, {
         event: 'ws_instructions_rehomed',
@@ -581,6 +583,7 @@ export function createResponsesWebSocketFetch(
               headers,
               Boolean(partitionKey),
               partitionKey,
+              cacheAffinityKey,
               checkpointKey,
               checkpointStoreDir,
               resolvedOptions,
@@ -864,6 +867,7 @@ export function createResponsesWebSocketFetch(
       },
       findReusableHead: () => reusableCacheAffinityHead(
         partitionKey,
+        cacheAffinityKey,
         diagnosticCorrelation?.claudeAgentId,
         promptFieldHashes,
       ),
@@ -1050,6 +1054,7 @@ export function createResponsesWebSocketFetch(
             headers,
             persistent,
             partitionKey,
+            cacheAffinityKey,
             checkpointKey,
             checkpointStoreDir,
             resolvedOptions,
@@ -1065,13 +1070,17 @@ export function createResponsesWebSocketFetch(
           headers,
           persistent,
           partitionKey,
+          cacheAffinityKey,
           checkpointKey,
           checkpointStoreDir,
           resolvedOptions,
           debug,
           proxyUrl,
         );
-        if (decision === 'history_mismatch_reused_head') beginRecycledLineage(entry);
+        if (decision === 'history_mismatch_reused_head') {
+          beginRecycledLineage(entry);
+          repartitionEntry(entry, partitionKey, checkpointKey, checkpointStoreDir);
+        }
         if (decision === 'compaction_checkpoint' && selectedCheckpoint) {
           entry.lineageId = selectedCheckpoint.lineageId;
           entry.lineageKey = selectedCheckpoint.lineageKey;

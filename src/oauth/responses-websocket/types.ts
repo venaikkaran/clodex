@@ -156,6 +156,8 @@ export interface ConnectionEntry {
   lineageId: number;
   lineageKey: string;
   key?: string;
+  /** Identity-neutral physical prompt-cache partition. */
+  cacheAffinityKey?: string;
   checkpointKey?: string;
   checkpointStoreDir?: string;
   socket: ResponsesWebSocket;

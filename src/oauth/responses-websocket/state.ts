@@ -445,6 +445,19 @@ export function unregisterEntry(entry: ConnectionEntry): void {
   if (entries.size === 0) connections.delete(entry.key);
 }
 
+export function repartitionEntry(
+  entry: ConnectionEntry,
+  key: string | undefined,
+  checkpointKey: string | undefined,
+  checkpointStoreDir: string | undefined,
+): void {
+  unregisterEntry(entry);
+  entry.key = key;
+  entry.checkpointKey = checkpointKey;
+  entry.checkpointStoreDir = checkpointStoreDir;
+  registerEntry(entry);
+}
+
 export function debugKey(key: string | undefined): string {
   return key ? key.slice(0, 12) : 'none';
 }

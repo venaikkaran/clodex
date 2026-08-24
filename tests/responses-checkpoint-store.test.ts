@@ -27,9 +27,9 @@ function checkpoint(
     version: 2,
     checkpointKey,
     lineageKey,
-    requestInputHashes: ['request-hash'],
+    requestInputHashes: ['1'.repeat(16)],
     requestInputKinds: ['user'],
-    expectedAssistantHashes: ['assistant-hash'],
+    expectedAssistantHashes: ['2'.repeat(16)],
     expectedAssistantKinds: ['assistant'],
     compactedInput: [{ type: 'compaction', encrypted_content: 'opaque-state' }],
     lastInputTokens: 42,
@@ -62,6 +62,9 @@ describe('Responses checkpoint store', () => {
     const directory = storeDirectory('checkpoint-large');
     const value = checkpoint('9'.repeat(64));
     value.compactedInput = [{
+      type: 'compaction',
+      encrypted_content: 'opaque-state',
+    }, {
       type: 'function_call_output',
       call_id: 'large-tool-result',
       output: 'x'.repeat(9 * 1024 * 1024),
@@ -88,6 +91,36 @@ describe('Responses checkpoint store', () => {
 
     expect(loadStoredResponsesCheckpoints(directory, 1_001, 1_000)).toEqual([]);
     expect(readdirSync(directory)).toEqual(['unrelated.json']);
+  });
+
+  it('rejects malformed checkpoint counters, timestamps, hashes, and items', () => {
+    const directory = storeDirectory('checkpoint-strict-validation');
+    const now = Date.now();
+    const invalid = [
+      { lastInputTokens: -1 },
+      { postCompactionInputTokens: 1.5 },
+      { nextCompactionInputTokens: 0 },
+      { lastUsedAt: now + 1 },
+      { requestInputHashes: ['not-a-hash'] },
+      { expectedAssistantHashes: ['f'.repeat(17)] },
+      { claudeCompactionSummaryHash: 'short' },
+      { promptFieldHashes: { tools: 'not-a-hash' } },
+      { compactedInput: ['plaintext'] },
+      { compactedInput: [{ type: 'compaction', encrypted_content: '' }] },
+    ];
+
+    for (const [index, change] of invalid.entries()) {
+      const value = { ...checkpoint(index.toString(16).padStart(64, '0'), randomUUID(), now), ...change };
+      // SAFETY: Runtime validation is the behavior under test.
+      expect(saveStoredResponsesCheckpoint(directory, value as StoredResponsesCheckpoint, 8, 32)).toBe(false);
+    }
+    expect(readdirSync(directory)).toEqual([]);
+
+    const future = checkpoint('f'.repeat(64), randomUUID(), now + 1);
+    const name = `${future.checkpointKey}-${future.lineageKey}.json`;
+    writeFileSync(join(directory, name), JSON.stringify(future), { mode: 0o600 });
+    expect(loadStoredResponsesCheckpoints(directory, now, 10_000)).toEqual([]);
+    expect(readdirSync(directory)).toEqual([]);
   });
 
   it('rejects symlinked stores without modifying their targets', () => {

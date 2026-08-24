@@ -7,7 +7,6 @@ function isJsonObject(value: JsonValue): value is JsonObject {
   return isObject(value) && !Array.isArray(value);
 }
 
-const ENABLED_VALUES = new Set(['1', 'true', 'on', 'enabled']);
 const COMPACT_BODY_FIELDS = [
   'model',
   'input',
@@ -95,18 +94,18 @@ export class ResponsesCompactionError extends Error {
 }
 
 /**
- * Resolve the native-compaction threshold. Opted-in GPT models compact at
+ * Resolve the native-compaction threshold. Compatible GPT models compact at
  * 350K input tokens, capped at 90% of smaller advertised context windows.
  *
- * Native compaction is experimental and off by default. Set
- * CLODEX_OPENAI_COMPACTION=1 to opt in.
+ * Native compaction is enabled by default. Set CLODEX_OPENAI_COMPACTION=0 to
+ * keep Claude's own context lifecycle instead.
  */
 export function resolveOpenAiCompactionThreshold(
   contextWindow: number | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): number | undefined {
   const configured = env.CLODEX_OPENAI_COMPACTION?.trim().toLowerCase();
-  if (!configured || !ENABLED_VALUES.has(configured)) return undefined;
+  if (configured === '0') return undefined;
 
   const usableContextWindow = isNumber(contextWindow)
     && Number.isFinite(contextWindow)

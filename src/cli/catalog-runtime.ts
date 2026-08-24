@@ -11,6 +11,7 @@ import {
 } from '../observability/trace-log.js';
 import { resolveOpenAiCompactionThreshold } from '../oauth/responses-compaction.js';
 import type { BuiltinModelOverrides } from '../types.js';
+import { shouldUseOpenAiResponsesEndpoint } from '../provider-factory.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
@@ -33,12 +34,18 @@ export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): v
 }
 
 export function catalogUsesNativeContextOwner(
-  catalogRoutes: Array<Pick<ProxyRoute, 'providerId' | 'modelFormat' | 'contextWindow'>>,
+  catalogRoutes: Array<Pick<
+    ProxyRoute,
+    'providerId' | 'authType' | 'modelFormat' | 'npm' | 'realModelId' | 'contextWindow'
+  >>,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return catalogRoutes.length > 0 && catalogRoutes.every(route =>
     route.providerId === 'openai-oauth'
+    && route.authType === 'oauth'
     && route.modelFormat === 'openai'
+    && route.npm === '@ai-sdk/openai'
+    && shouldUseOpenAiResponsesEndpoint(route.realModelId)
     && resolveOpenAiCompactionThreshold(route.contextWindow, env) !== undefined);
 }
 

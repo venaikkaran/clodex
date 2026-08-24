@@ -16,8 +16,9 @@ describe('Responses standalone compaction', () => {
     expect(RESPONSES_COMPACT_TIMEOUT_MS).toBe(10 * 60_000);
   });
 
-  it('is opt-in and defaults enabled GPT sessions to 350K within the safe model window', () => {
-    expect(resolveOpenAiCompactionThreshold(272_000, {})).toBeUndefined();
+  it('defaults compatible GPT sessions to 350K and supports an explicit opt-out', () => {
+    expect(resolveOpenAiCompactionThreshold(272_000, {}))
+      .toBe(Math.floor(272_000 * OPENAI_COMPACTION_MAX_CONTEXT_RATIO));
     expect(resolveOpenAiCompactionThreshold(272_000, {
       CLODEX_OPENAI_COMPACTION: '0',
     })).toBeUndefined();
@@ -49,9 +50,8 @@ describe('Responses standalone compaction', () => {
       CLODEX_OPENAI_COMPACTION: 'true',
       CLODEX_OPENAI_COMPACT_THRESHOLD: '1.5',
     })).toBe(Math.floor(272_000 * OPENAI_COMPACTION_MAX_CONTEXT_RATIO));
-    expect(resolveOpenAiCompactionThreshold(1_000_000, {
-      CLODEX_OPENAI_COMPACTION: 'true',
-    })).toBe(OPENAI_COMPACTION_DEFAULT_THRESHOLD);
+    expect(resolveOpenAiCompactionThreshold(1_000_000, {}))
+      .toBe(OPENAI_COMPACTION_DEFAULT_THRESHOLD);
     expect(resolveOpenAiCompactionThreshold(undefined, {
       CLODEX_OPENAI_COMPACTION: 'true',
     })).toBeUndefined();

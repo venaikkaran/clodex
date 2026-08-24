@@ -30,9 +30,9 @@ function checkpoint(
     lineageId: lastUsedAt,
     lineageKey: randomUUID(),
     key,
-    requestInputHashes: [`request-${lastUsedAt}`],
+    requestInputHashes: [lastUsedAt.toString(16).padStart(16, '0')],
     requestInputKinds: ['user'],
-    expectedAssistantHashes: [`assistant-${lastUsedAt}`],
+    expectedAssistantHashes: [(lastUsedAt + 1).toString(16).padStart(16, '0')],
     expectedAssistantKinds: ['assistant'],
     compactedInput: [{ type: 'compaction', encrypted_content: `state-${lastUsedAt}` }],
     lastUsedAt,
@@ -80,7 +80,7 @@ describe('Responses WebSocket checkpoint state', () => {
     expect(checkpointEntries().every(entry => entry.requestInputHashes.length === 0)).toBe(true);
 
     loadCompactionCheckpointStore(directory, 31, requestedKey);
-    expect(checkpointEntries(requestedKey)[0]?.requestInputHashes).toEqual(['request-10']);
+    expect(checkpointEntries(requestedKey)[0]?.requestInputHashes).toEqual(['000000000000000a']);
     expect(checkpointEntries(requestedKey)[0]?.compactedInput).toBeUndefined();
     expect(checkpointEntries(otherKey)[0]?.requestInputHashes).toEqual([]);
     expect(hydrateCompactionCheckpoint(checkpointEntries(requestedKey)[0]!, 31)?.compactedInput)

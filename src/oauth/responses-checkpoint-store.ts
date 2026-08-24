@@ -23,6 +23,10 @@ const STORE_VERSION = 2;
 const MAX_CHECKPOINT_FILE_BYTES = 64 * 1024 * 1024;
 const CHECKPOINT_FILE_SUFFIX = '.json';
 const CHECKPOINT_KEY_PATTERN = /^[a-f0-9]{64}$/;
+const ITEM_HASH_PATTERN = /^[a-f0-9]{16}$/;
+const SUMMARY_HASH_PATTERN = /^[a-f0-9]{64}$/;
+const PROMPT_FIELD_HASH_PATTERN = /^[a-f0-9]{12}$/;
+const ITEM_KIND_PATTERN = /^[a-zA-Z0-9_.:-]{1,80}$/;
 const LINEAGE_KEY_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const CHECKPOINT_FILE_PATTERN =
   /^[a-f0-9]{64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.json$/;
@@ -58,7 +62,37 @@ function isJsonObject<Value>(value: Value): value is Value & JsonObject {
   return isObject(value) && !Array.isArray(value);
 }
 
-function isStoredCheckpoint<Value>(value: Value): value is Value & StoredResponsesCheckpoint {
+function isSafeCounter(value: JsonValue, minimum = 0): value is number {
+  return isNumber(value) && Number.isSafeInteger(value) && value >= minimum;
+}
+
+function isHashArray(value: JsonValue): value is string[] {
+  return isStringArray(value) && value.every(hash => ITEM_HASH_PATTERN.test(hash));
+}
+
+function isKindArray(value: JsonValue): value is string[] {
+  return isStringArray(value) && value.every(kind => ITEM_KIND_PATTERN.test(kind));
+}
+
+function isPromptFieldHashes(value: JsonValue): value is PromptFieldHashes {
+  return isJsonObject(value) && Object.entries(value).every(([field, hash]) => (
+    field.length > 0
+    && field.length <= 128
+    && isString(hash)
+    && PROMPT_FIELD_HASH_PATTERN.test(hash)
+  ));
+}
+
+function isCheckpointItem(value: JsonValue): value is JsonObject {
+  if (!isJsonObject(value)) return false;
+  const kind = isString(value.type) ? value.type : value.role;
+  return isString(kind) && ITEM_KIND_PATTERN.test(kind);
+}
+
+function isStoredCheckpoint<Value>(
+  value: Value,
+  now: number,
+): value is Value & StoredResponsesCheckpoint {
   if (!isJsonObject(value)) return false;
   const record = value;
   return record.version === STORE_VERSION
@@ -66,22 +100,31 @@ function isStoredCheckpoint<Value>(value: Value): value is Value & StoredRespons
     && CHECKPOINT_KEY_PATTERN.test(record.checkpointKey)
     && isString(record.lineageKey)
     && LINEAGE_KEY_PATTERN.test(record.lineageKey)
-    && isStringArray(record.requestInputHashes)
-    && isStringArray(record.requestInputKinds)
+    && isHashArray(record.requestInputHashes)
+    && isKindArray(record.requestInputKinds)
     && record.requestInputHashes.length === record.requestInputKinds.length
-    && isStringArray(record.expectedAssistantHashes)
-    && isStringArray(record.expectedAssistantKinds)
+    && isHashArray(record.expectedAssistantHashes)
+    && isKindArray(record.expectedAssistantKinds)
     && record.expectedAssistantHashes.length === record.expectedAssistantKinds.length
     && Array.isArray(record.compactedInput)
+    && record.compactedInput.length > 0
+    && record.compactedInput.every(isCheckpointItem)
+    && record.compactedInput.some(item => (
+      (item.type === 'compaction' || item.type === 'compaction_summary')
+      && isString(item.encrypted_content)
+      && item.encrypted_content.length > 0
+    ))
+    && (record.lastInputTokens === undefined || isSafeCounter(record.lastInputTokens))
     && (record.postCompactionInputTokens === undefined
-      || (isNumber(record.postCompactionInputTokens)
-        && Number.isSafeInteger(record.postCompactionInputTokens)
-        && record.postCompactionInputTokens >= 0))
+      || isSafeCounter(record.postCompactionInputTokens))
     && (record.nextCompactionInputTokens === undefined
-      || (isNumber(record.nextCompactionInputTokens)
-        && Number.isSafeInteger(record.nextCompactionInputTokens)
-        && record.nextCompactionInputTokens > 0))
-    && isNumber(record.lastUsedAt);
+      || isSafeCounter(record.nextCompactionInputTokens, 1))
+    && (record.claudeCompactionSummaryHash === undefined
+      || (isString(record.claudeCompactionSummaryHash)
+        && SUMMARY_HASH_PATTERN.test(record.claudeCompactionSummaryHash)))
+    && (record.promptFieldHashes === undefined || isPromptFieldHashes(record.promptFieldHashes))
+    && isSafeCounter(record.lastUsedAt)
+    && record.lastUsedAt <= now;
 }
 
 function checkpointPath(directory: string, checkpointKey: string, lineageKey: string): string {
@@ -131,7 +174,7 @@ export function loadStoredResponsesCheckpoints(
         continue;
       }
       const parsed: JsonValue = JSON.parse(readFileSync(path, 'utf8'));
-      if (!isStoredCheckpoint(parsed) || now - parsed.lastUsedAt >= ttlMs) {
+      if (!isStoredCheckpoint(parsed, now) || now - parsed.lastUsedAt >= ttlMs) {
         rmSync(path, { force: true });
         continue;
       }
@@ -188,7 +231,7 @@ export function loadStoredResponsesCheckpoint(
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_CHECKPOINT_FILE_BYTES) return undefined;
     const parsed: JsonValue = JSON.parse(readFileSync(path, 'utf8'));
-    return isStoredCheckpoint(parsed) ? parsed : undefined;
+    return isStoredCheckpoint(parsed, Date.now()) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -200,6 +243,7 @@ export function saveStoredResponsesCheckpoint(
   maxPerPartition: number,
   maxTotal: number,
 ): boolean {
+  if (!isStoredCheckpoint(checkpoint, Date.now())) return false;
   const serialized = `${JSON.stringify(checkpoint)}\n`;
   if (Buffer.byteLength(serialized, 'utf8') > MAX_CHECKPOINT_FILE_BYTES) return false;
   ensurePrivateDirectory(directory);

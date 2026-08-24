@@ -305,7 +305,14 @@ export function finalizeResponsesSession({
       decision = 'history_mismatch_new_head';
     }
   } else if (partitionKey) {
-    decision = 'new_partition_head';
+    const reusable = findReusableHead();
+    if (reusable) {
+      selected = reusable;
+      decision = 'history_mismatch_reused_head';
+      debugMessage = `new identity partition reusing cache-affine connection=${reusable.debugId}`;
+    } else {
+      decision = 'new_partition_head';
+    }
   } else {
     decision = 'unpartitioned_socket';
   }

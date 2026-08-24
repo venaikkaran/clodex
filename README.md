@@ -73,7 +73,7 @@ updates, or restore the pristine Claude binary with `clodex patch --restore`.
 | Correct per-model context windows in patched Claude Code | Yes |
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
-| Native OpenAI/Codex compaction with durable recovery | Optional |
+| Native OpenAI/Codex compaction with durable recovery | Default on compatible OAuth Responses routes |
 | In-process Secondwind tool-output optimization | Built in; defaults off |
 | Grok exact output-loop detection and same-turn recovery | Built in |
 | Multiple manually selected ChatGPT/Codex accounts | Up to five |
@@ -134,7 +134,7 @@ OpenAI rate windows and the configured SuperGrok included-credit limit and reset
 
 ### Native OpenAI/Codex compaction
 
-Optional native compaction keeps long model-facing chains inside OpenAI instead
+Native compaction keeps long model-facing chains inside OpenAI instead
 of asking a model to summarize the full Claude transcript. Clodex first uses a
 cache-warm in-band `compaction_trigger`; when no live response head is
 available, it falls back to `POST /responses/compact`. Manual `/compact` stores
@@ -142,10 +142,10 @@ the opaque result behind a synthetic Claude checkpoint, and durable checkpoints
 allow matching parent, subagent, and workflow histories to recover after daemon
 restart.
 
-Native compaction is off by default because OpenAI's compacted chain and
-Claude's saved transcript are different state. Enable and tune it with
-`CLODEX_OPENAI_COMPACTION=1`; the default GPT trigger is 350K input tokens.
-Override it with `CLODEX_OPENAI_COMPACT_THRESHOLD` when needed, and read the
+Compatible ChatGPT/Codex OAuth Responses sessions enable native compaction by
+default. Set `CLODEX_OPENAI_COMPACTION=0` to opt out. The default GPT trigger is
+350K input tokens, capped at 90% of the model window. Override it with
+`CLODEX_OPENAI_COMPACT_THRESHOLD` when needed, and read the
 [native compaction guide](docs/native-codex-compaction.md) before doing so.
 
 ### Secondwind

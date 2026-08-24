@@ -2149,7 +2149,7 @@ beforeEach(() => {
     ])).flat();
     const retainedUser = retainedTurns.at(-1)!;
     const handedOff = await withResponsesWebSocketDiagnosticContext(
-      { estimatedInputTokens: 4_300, claudeAgentId: 'account-handoff-resume' },
+      { estimatedInputTokens: 4_300 },
       () => handoffFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
@@ -4976,6 +4976,40 @@ beforeEach(() => {
     await readAll(second);
   });
 
+  it('never continues an identical transcript from another Claude agent', async () => {
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-agent-partition',
+    });
+    const root = [{ role: 'user', content: [{ type: 'input_text', text: 'shared root' }] }];
+    const first = await withResponsesWebSocketDiagnosticContext(
+      { claudeSessionId: 'session-a', claudeAgentId: 'agent-a' },
+      () => wsFetch('https://x', {
+        method: 'POST', headers: {}, body: JSON.stringify(sessionPayload(root)),
+      }),
+    );
+    const firstSocket = lastSocket();
+    firstSocket.emit('open');
+    emitTextResponse(firstSocket, 'resp_agent_partition_a', 'same answer');
+    await readAll(first);
+
+    const echoed = { role: 'assistant', content: [{ type: 'output_text', text: 'same answer' }] };
+    const next = { role: 'user', content: [{ type: 'input_text', text: 'same next turn' }] };
+    const second = await withResponsesWebSocketDiagnosticContext(
+      { claudeSessionId: 'session-a', claudeAgentId: 'agent-b' },
+      () => wsFetch('https://x', {
+        method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([...root, echoed, next])),
+      }),
+    );
+    const secondSocket = lastSocket();
+    if (secondSocket !== firstSocket) secondSocket.emit('open');
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const sent = JSON.parse(secondSocket.send.mock.calls.at(-1)![0] as string);
+    expect(sent.previous_response_id).toBeUndefined();
+    expect(sent.input).toEqual([...root, echoed, next]);
+    emitTextResponse(secondSocket, 'resp_agent_partition_b', 'done');
+    await readAll(second);
+  });
+
   it('recycles a terminal subagent head for a later agent root', async () => {
     const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
@@ -5997,7 +6031,7 @@ beforeEach(() => {
     });
   });
 
-  it('partitions by provider, account, model, effort, session, and credential fingerprint', () => {
+  it('partitions by provider, account, model, effort, session, agent, and credential fingerprint', () => {
     const payload = sessionPayload([]);
     const options = { providerId: 'openai', accountId: 'a' };
     const base = responsesWebSocketPartitionKey(WS_URL, payload, options, 'credential-a');
@@ -6036,6 +6070,26 @@ beforeEach(() => {
       payload,
       options,
       'credential-b',
+    ));
+    expect(base).not.toBe(responsesWebSocketPartitionKey(
+      WS_URL,
+      payload,
+      options,
+      'credential-a',
+      { claudeSessionId: 'session-a' },
+    ));
+    expect(responsesWebSocketPartitionKey(
+      WS_URL,
+      payload,
+      options,
+      'credential-a',
+      { claudeSessionId: 'session-a', claudeAgentId: 'agent-a' },
+    )).not.toBe(responsesWebSocketPartitionKey(
+      WS_URL,
+      payload,
+      options,
+      'credential-a',
+      { claudeSessionId: 'session-a', claudeAgentId: 'agent-b' },
     ));
     expect(base).toBe(responsesWebSocketPartitionKey(WS_URL, {
       ...payload,
@@ -6260,10 +6314,13 @@ beforeEach(() => {
         content: [{ type: 'input_text', text: 'i'.repeat(80_000) }],
       },
     ];
-    const first = await wsFetch('https://example.test/responses', {
-      method: 'POST', headers: {},
-      body: JSON.stringify(sessionPayload(root, { model: 'gpt-5.4' })),
-    });
+    const first = await withResponsesWebSocketDiagnosticContext(
+      { claudeAgentId: 'workflow-later-candidate' },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload(root, { model: 'gpt-5.4' })),
+      }),
+    );
     const original = lastSocket();
     original.emit('open');
     emitToolCallResponse(original, 'resp_later_candidate_base', 'call_later');
@@ -6296,16 +6353,19 @@ beforeEach(() => {
     await readAll(recovered);
 
     const nextUser = { role: 'user', content: [{ type: 'input_text', text: 'next' }] };
-    const continued = await wsFetch('https://example.test/responses', {
-      method: 'POST', headers: {},
-      body: JSON.stringify(sessionPayload([
-        ...root,
-        echoedCall,
-        toolOutput,
-        { role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
-        nextUser,
-      ], { model: 'gpt-5.4' })),
-    });
+    const continued = await withResponsesWebSocketDiagnosticContext(
+      { claudeAgentId: 'workflow-later-candidate' },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          ...root,
+          echoedCall,
+          toolOutput,
+          { role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
+          nextUser,
+        ], { model: 'gpt-5.4' })),
+      }),
+    );
     const continuationSocket = lastSocket();
     const continuationPayload = JSON.parse(
       // SAFETY: The test fixture defines the asserted runtime shape.
@@ -7117,19 +7177,22 @@ beforeEach(() => {
     await readAll(afterRestart);
 
     const nextUser = { role: 'user', content: [{ type: 'input_text', text: 'continue' }] };
-    const continued = await afterRestartFetch('https://example.test/responses', {
-      method: 'POST', headers: {},
-      body: JSON.stringify(sessionPayload([
-        ...root,
-        echoedReasoning,
-        echoedCall,
-        echoedCustomCall,
-        toolOutput,
-        customOutput,
-        { role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
-        nextUser,
-      ], { model: 'gpt-5.4' })),
-    });
+    const continued = await withResponsesWebSocketDiagnosticContext(
+      { claudeAgentId: 'workflow-restart' },
+      () => afterRestartFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          ...root,
+          echoedReasoning,
+          echoedCall,
+          echoedCustomCall,
+          toolOutput,
+          customOutput,
+          { role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
+          nextUser,
+        ], { model: 'gpt-5.4' })),
+      }),
+    );
     // SAFETY: The test fixture defines the asserted runtime shape.
     const continuationPayload = JSON.parse(recoveredSocket.send.mock.calls.at(-1)![0] as string);
     expect(continuationPayload.previous_response_id).toBe('resp_overflow_after_restart');
