@@ -19,6 +19,11 @@ import type {
 import { ControlRequestDiagnostics } from './control-diagnostics.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
 import type { DiagnosticValue } from '../observability/trace-log.js';
+import {
+  DEFAULT_COMPACTION_MODE,
+  isCompactionMode,
+  type CompactionMode,
+} from '../compaction-mode.js';
 
 const MAX_CONTROL_BODY_BYTES = 64 * 1024;
 const MAX_METRICS_RANGE_MS = 32 * 24 * 60 * 60_000;
@@ -42,12 +47,12 @@ export interface DaemonAccountController {
   list(): Promise<DaemonAccountView[]> | DaemonAccountView[];
   select(id: string): Promise<void> | void;
   refreshUsage?(): Promise<void>;
-  createLaunchTicket(accountId?: string, processingMode?: ApiProcessingMode, nativeCompaction?: boolean): {
+  createLaunchTicket(accountId?: string, processingMode?: ApiProcessingMode, compactionMode?: CompactionMode): {
     ticket: string;
     accountIds: Partial<Record<'openai-oauth' | 'xai-oauth', string>>;
     accountLabel: string;
     processingMode: ApiProcessingMode;
-    nativeCompaction: boolean;
+    compactionMode: CompactionMode;
   } | null;
 }
 
@@ -76,6 +81,8 @@ export interface DaemonControlApiOptions {
   diagnosticLogs: DaemonDiagnosticLogController;
   models: DaemonClaudeModelController;
   nativeCompactionCapable?: boolean;
+  compactionMode?: CompactionMode;
+  setCompactionMode?: (mode: CompactionMode) => void;
   requestRestart: () => void;
   requestStop: () => void;
 }
@@ -192,6 +199,28 @@ export async function dispatchDaemonControlRequest(
       if (request.method === 'GET' && url.pathname === '/v1/secondwind') {
         return sendJson(200, options.secondwind.snapshot());
       }
+      if (request.method === 'GET' && url.pathname === '/v1/compaction') {
+        return sendJson(200, { mode: options.compactionMode ?? DEFAULT_COMPACTION_MODE });
+      }
+      if (request.method === 'POST' && url.pathname === '/v1/compaction') {
+        const body = await readJsonBody(request);
+        const mode = body && isObject(body)
+          ? diagnosticRecord(body).mode
+          : undefined;
+        if (!isString(mode) || !isCompactionMode(mode)) {
+          return sendJson(400, {
+            error: 'Compaction mode must be hybrid, portable, or openai-locked',
+          });
+        }
+        if (process.env['CLODEX_OPENAI_COMPACTION']?.trim() === '0' && mode !== 'portable') {
+          return sendJson(409, {
+            error: 'CLODEX_OPENAI_COMPACTION=0 forces portable compaction',
+          });
+        }
+        options.compactionMode = mode;
+        options.setCompactionMode?.(mode);
+        return sendJson(200, { mode });
+      }
       if (request.method === 'POST' && url.pathname === '/v1/secondwind/mode') {
         const body = await readJsonBody(request);
         const mode = body && isObject(body)
@@ -253,16 +282,22 @@ export async function dispatchDaemonControlRequest(
         if (fast !== undefined && !isBoolean(fast)) {
           return sendJson(400, { error: 'Launch fast mode must be a boolean' });
         }
-        const nativeCompaction = bodyRecord?.nativeCompaction;
-        if (nativeCompaction !== undefined && !isBoolean(nativeCompaction)) {
-          return sendJson(400, { error: 'Launch native compaction must be a boolean' });
+        if (bodyRecord?.nativeCompaction !== undefined) {
+          return sendJson(400, {
+            error: 'Launch nativeCompaction is no longer supported; use compactionMode',
+          });
+        }
+        const compactionMode = bodyRecord?.compactionMode;
+        if (compactionMode !== undefined
+          && (!isString(compactionMode) || !isCompactionMode(compactionMode))) {
+          return sendJson(400, {
+            error: 'Launch compactionMode must be hybrid, portable, or openai-locked',
+          });
         }
         return sendJson(201, options.accounts.createLaunchTicket(
           accountId,
           fast === true ? 'fast' : 'standard',
-          nativeCompaction === undefined
-            ? undefined
-            : nativeCompaction && options.nativeCompactionCapable === true,
+          compactionMode ?? options.compactionMode ?? DEFAULT_COMPACTION_MODE,
         ));
       }
       const accountSelect = url.pathname.match(/^\/v1\/accounts\/([^/]+)\/select$/);

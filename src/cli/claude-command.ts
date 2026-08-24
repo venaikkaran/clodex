@@ -44,11 +44,12 @@ import { catalogUsesNativeContextOwner, launchClaudeViaCatalog } from './catalog
 import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
+import { resolveCompactionMode, type CompactionMode } from '../compaction-mode.js';
 
 interface LaunchAttachRequest {
   accountId?: string;
   fast?: true;
-  nativeCompaction: boolean;
+  compactionMode: CompactionMode;
 }
 
 export function singleModelProxyConfig(
@@ -148,15 +149,19 @@ async function runClaudeDaemonEndpointCommand(
 
   let launchTicket: string | undefined;
   let nativeContextOwner = false;
+  const compactionMode = resolveCompactionMode(
+    parsed.compactionMode,
+    loadPreferences().compactionMode,
+  );
   try {
     const body: LaunchAttachRequest = {
-      nativeCompaction: process.env['CLODEX_OPENAI_COMPACTION']?.trim() !== '0',
+      compactionMode,
     };
     if (process.env['CLODEX_ACCOUNT']) body.accountId = process.env['CLODEX_ACCOUNT'];
     if (parsed.fast) body.fast = true;
     const attached = await daemonControlRequest<{
       ticket: string;
-      nativeCompaction: boolean;
+      compactionMode: CompactionMode;
     } | null>('/v1/launches/attach', {
       method: 'POST',
       body,
@@ -164,7 +169,7 @@ async function runClaudeDaemonEndpointCommand(
       timeoutMs: 5_000,
     });
     launchTicket = attached?.ticket;
-    nativeContextOwner = attached?.nativeCompaction === true;
+    nativeContextOwner = attached?.compactionMode === 'openai-locked';
   } catch (error) {
     p.log.error(`Could not attach the OpenAI account: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
@@ -197,6 +202,7 @@ async function runClaudeDaemonEndpointCommand(
     runtime.builtinModelOverrides,
   );
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
+  childEnv['CLODEX_COMPACTION_MODE'] = compactionMode;
   if (launchTicket) {
     childEnv['CLODEX_LAUNCH_TICKET'] = launchTicket;
     setAnthropicCustomHeader(childEnv, LAUNCH_TICKET_HEADER, launchTicket);

@@ -6,6 +6,7 @@ import type {
   SerializedControlRequest,
   SerializedControlResponse,
 } from './protocol.js';
+import { DEFAULT_COMPACTION_MODE } from '../../compaction-mode.js';
 
 export interface IsolatedDaemonControlApiOptions extends DaemonControlApiOptions {
   workerUrl?: URL;
@@ -98,6 +99,7 @@ export async function startIsolatedDaemonControlApi(
     socketPath: options.socketPath,
     runtime: options.runtime,
     nativeCompactionCapable: options.nativeCompactionCapable === true,
+    compactionMode: options.compactionMode ?? DEFAULT_COMPACTION_MODE,
   } satisfies ControlWorkerCommand, []);
 
   const startupTimeoutMs = options.startupTimeoutMs ?? 5_000;

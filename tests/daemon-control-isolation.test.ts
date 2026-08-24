@@ -96,20 +96,30 @@ describe('isolated daemon control plane', () => {
         durationMs: number;
         healthStatus: number;
         attachStatus: number;
-        attach: { ticket?: string; nativeCompaction?: boolean };
+        attach: { ticket?: string; compactionMode?: string };
       };
       expect(result.healthStatus).toBe(200);
       expect(result.attachStatus).toBe(201);
       expect(result.attach.ticket).toMatch(/^[^.]+\.[^.]+$/);
-      expect(result.attach.nativeCompaction).toBe(true);
+      expect(result.attach.compactionMode).toBe('openai-locked');
       expect(result.durationMs).toBeLessThan(750);
       handle.setNativeCompactionCapable(false);
       await Bun.sleep(10);
       await expect(daemonControlRequest('/v1/launches/attach', {
         socketPath,
         method: 'POST',
-        body: { nativeCompaction: true },
-      })).resolves.toMatchObject({ nativeCompaction: false });
+        body: { compactionMode: 'hybrid' },
+      })).resolves.toMatchObject({ compactionMode: 'hybrid' });
+      await expect(daemonControlRequest('/v1/compaction', {
+        socketPath,
+        method: 'POST',
+        body: { mode: 'portable' },
+      })).resolves.toEqual({ mode: 'portable' });
+      await expect(daemonControlRequest('/v1/launches/attach', {
+        socketPath,
+        method: 'POST',
+        body: {},
+      })).resolves.toMatchObject({ compactionMode: 'portable' });
       await expect(daemonControlRequest('/v1/status', { socketPath }))
         .resolves.toMatchObject({ ready: true, port: 17647 });
       await expect(daemonControlRequest('/v1/diagnostics/mode', {

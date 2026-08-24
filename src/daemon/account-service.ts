@@ -43,6 +43,11 @@ import {
 } from './xai-usage.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
 import { catalogSupportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
+import {
+  DEFAULT_COMPACTION_MODE,
+  isCompactionMode,
+  type CompactionMode,
+} from '../compaction-mode.js';
 
 const LAUNCH_TICKET_TTL_MS = 30 * 24 * 60 * 60_000;
 const USAGE_REFRESH_MS = 90_000;
@@ -77,23 +82,23 @@ export interface LaunchTicket {
   accountIds: Partial<Record<ManagedOAuthProviderId, string>>;
   accountLabel: string;
   processingMode: ApiProcessingMode;
-  nativeCompaction: boolean;
+  compactionMode: CompactionMode;
 }
 
 interface LaunchTicketPayload {
-  version: 3 | 4;
+  version: 3 | 4 | 5;
   pinnedAccountIds: LaunchTicket['accountIds'];
   processingMode: ApiProcessingMode;
-  nativeCompaction: boolean;
+  compactionMode?: CompactionMode;
 }
 
 interface LaunchTicketWirePayload {
-  v: 3 | 4;
+  v: 5;
   a: LaunchTicket['accountIds'];
   i: number;
   n: string;
   p?: 'fast';
-  c?: 0 | 1;
+  m: CompactionMode;
 }
 
 export function providerDisplayName(providerId: ManagedOAuthProviderId): string {
@@ -242,7 +247,7 @@ export class DaemonAccountService implements DaemonAccountController {
   createLaunchTicket(
     accountId?: string,
     processingMode: ApiProcessingMode = 'standard',
-    nativeCompaction?: boolean,
+    compactionMode: CompactionMode = DEFAULT_COMPACTION_MODE,
   ): LaunchTicket | null {
     const selected: LaunchTicket['accountIds'] = {};
     for (const providerId of MANAGED_PROVIDER_IDS) {
@@ -256,19 +261,14 @@ export class DaemonAccountService implements DaemonAccountController {
       selected[account.providerId] = account.id;
       pinned[account.providerId] = account.id;
     }
-    if (
-      Object.keys(selected).length === 0
-      && processingMode === 'standard'
-      && nativeCompaction === undefined
-    ) return null;
     const ticketPayload: LaunchTicketWirePayload = {
-      v: nativeCompaction === undefined ? 3 : 4,
+      v: 5,
       a: pinned,
       i: this.dependencies.now(),
       n: randomBytes(12).toString('base64url'),
+      m: compactionMode,
     };
     if (processingMode === 'fast') ticketPayload.p = 'fast';
-    if (nativeCompaction !== undefined) ticketPayload.c = nativeCompaction ? 1 : 0;
     const payload = Buffer.from(JSON.stringify(ticketPayload)).toString('base64url');
     const signature = createHmac('sha256', this.ticketKey).update(payload).digest('base64url');
     const labels = Object.values(selected).flatMap(id => {
@@ -280,7 +280,7 @@ export class DaemonAccountService implements DaemonAccountController {
       accountIds: selected,
       accountLabel: labels.join(', '),
       processingMode,
-      nativeCompaction: nativeCompaction === true,
+      compactionMode,
     };
   }
 
@@ -303,9 +303,13 @@ export class DaemonAccountService implements DaemonAccountController {
         i?: unknown;
         p?: unknown;
         c?: unknown;
+        m?: unknown;
       } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      const compactionMode = isString(parsed.m) && isCompactionMode(parsed.m)
+        ? parsed.m
+        : undefined;
       if (
-        (parsed.v !== 3 && parsed.v !== 4)
+        (parsed.v !== 3 && parsed.v !== 4 && parsed.v !== 5)
         || !parsed.a
         || !isObject(parsed.a)
         || !isNumber(parsed.i)
@@ -315,6 +319,9 @@ export class DaemonAccountService implements DaemonAccountController {
         || (parsed.p !== undefined && parsed.p !== 'fast')
         || (parsed.v === 3 && parsed.c !== undefined)
         || (parsed.v === 4 && parsed.c !== 0 && parsed.c !== 1)
+        || (parsed.v !== 5 && parsed.m !== undefined)
+        || (parsed.v === 5 && compactionMode === undefined)
+        || (parsed.v === 5 && parsed.c !== undefined)
       ) return null;
       const pinnedAccountIds: LaunchTicket['accountIds'] = {};
       const parsedAccountIds = diagnosticRecord(parsed.a);
@@ -326,7 +333,7 @@ export class DaemonAccountService implements DaemonAccountController {
         version: parsed.v,
         pinnedAccountIds,
         processingMode: parsed.p === 'fast' ? 'fast' : 'standard',
-        nativeCompaction: parsed.v === 4 && parsed.c === 1,
+        ...(parsed.v === 5 && { compactionMode }),
       };
     } catch {
       return null;
@@ -353,26 +360,33 @@ export class DaemonAccountService implements DaemonAccountController {
     ) return route;
     const providerId = route.providerId;
     const launch = this.launchForTicket(ticket);
-    if (providerId === 'openai-oauth' && launch?.version === 3) {
-      throw new Error('This launch predates native compaction ownership; relaunch Claude to continue');
-    }
     if (
       providerId === 'openai-oauth'
-      && launch?.nativeCompaction
+      && launch
+      && (launch.version === 3 || launch.version === 4)
+    ) {
+      throw new Error('This launch predates compaction-mode ownership; relaunch Claude to continue');
+    }
+    const compactionMode = launch?.compactionMode ?? 'portable';
+    const nativeCompaction = compactionMode !== 'portable';
+    if (
+      providerId === 'openai-oauth'
+      && nativeCompaction
       && !catalogSupportsOpenAiNativeCompaction([route], {
         ...process.env,
         CLODEX_OPENAI_COMPACTION: '1',
       })
     ) {
       throw new Error(
-        `Native compaction ownership cannot use ${route.realModelId}; relaunch Claude after changing models`,
+        `Compaction mode ${compactionMode} cannot use ${route.realModelId}; relaunch Claude after changing models`,
       );
     }
     const launchRoute = providerId === 'openai-oauth'
       ? {
           ...route,
           ...(launch?.processingMode === 'fast' && { processingMode: 'fast' as const }),
-          nativeCompaction: launch?.nativeCompaction === true,
+          nativeCompaction,
+          compactionMode,
         }
       : route;
     const managedAccounts = this.store.list(providerId);

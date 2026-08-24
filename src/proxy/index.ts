@@ -54,6 +54,7 @@ import type { JsonValue, ResponsesWebSocketDiagnosticEvent } from '../oauth/resp
 import type { ProviderDataValue } from '../types.js';
 import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
+import type { CompactionMode } from '../compaction-mode.js';
 import { randomUUID } from 'node:crypto';
 import {
   translateRequest as sdkTranslateRequest,
@@ -401,7 +402,9 @@ export interface ProxyRoute {
   metricsAccountId?: string;
   /** Per-launch OpenAI processing mode. It must never be stored on the shared catalog route. */
   processingMode?: ApiProcessingMode;
-  /** Signed per-launch native-compaction decision. Undefined uses this process's environment. */
+  /** Signed per-launch compaction policy. */
+  compactionMode?: CompactionMode;
+  /** Derived compatibility flag retained until request handling consumes compactionMode directly. */
   nativeCompaction?: boolean;
   providerData?: Record<string, ProviderDataValue>;
   /** Resolves the current OAuth token before dispatch and once more after an upstream HTTP 401. */

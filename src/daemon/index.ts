@@ -30,6 +30,7 @@ import { startIsolatedDaemonControlApi } from './control/isolated.js';
 import { daemonControlRequest } from './control-client.js';
 import {
   createDaemonRuntimeState,
+  DAEMON_PROTOCOL_VERSION,
   type DaemonRuntimeState,
   readDaemonRuntimeState,
   removeDaemonRuntimeState,
@@ -51,6 +52,7 @@ import {
   shouldWriteDiagnosticEvent,
 } from '../observability/diagnostic-log-mode.js';
 import type { ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
+import { resolveCompactionMode } from '../compaction-mode.js';
 
 function shouldWriteWebSocketDiagnostic(
   mode: ReturnType<typeof diagnosticLogMode>,
@@ -142,6 +144,7 @@ function runtimeMatchesInstall(
   cliPath: string,
 ): boolean {
   return runtime.ready
+    && runtime.protocolVersion === DAEMON_PROTOCOL_VERSION
     && runtime.version === VERSION
     && runtime.cliPath === cliPath
     && runtime.bunPath === process.execPath;
@@ -309,6 +312,10 @@ async function runDaemonProcess(): Promise<number> {
   const accounts = createDaemonAccountController();
   const secondwind = createDaemonSecondwindService(collector.metrics);
   const startupPreferences = loadPreferences();
+  const startupCompactionMode = resolveCompactionMode(
+    undefined,
+    startupPreferences.compactionMode,
+  );
   let activeDiagnosticLogMode = diagnosticLogMode(startupPreferences.diagnosticLogMode);
   const diagnosticLogs = {
     snapshot: () => ({ mode: activeDiagnosticLogMode }),
@@ -436,6 +443,8 @@ async function runDaemonProcess(): Promise<number> {
         ...process.env,
         CLODEX_OPENAI_COMPACTION: '1',
       }),
+      compactionMode: startupCompactionMode,
+      setCompactionMode: mode => savePreferences({ compactionMode: mode }),
       requestRestart,
       requestStop: requestShutdown,
     });

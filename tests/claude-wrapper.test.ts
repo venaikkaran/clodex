@@ -383,7 +383,7 @@ describe('clodex-claude process wrapper', () => {
   it('shares one daemon account ticket across direct and inherited workflow launches', async () => {
     const proxy = await openLoopbackServer();
     const controlSocketPath = join(testRoot, 'clodex.sock');
-    const requests: Array<{ accountId?: string; nativeCompaction?: boolean }> = [];
+    const requests: Array<{ accountId?: string; compactionMode?: string }> = [];
     const control = createHttpServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -391,14 +391,14 @@ describe('clodex-claude process wrapper', () => {
       requests.push(chunks.length
         ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
             accountId?: string;
-            nativeCompaction?: boolean;
+            compactionMode?: string;
           }
         : {});
       const body = JSON.stringify({
         ticket: 'ticket-for-two',
         accountId: 'account-two',
         accountLabel: 'Two',
-        nativeCompaction: false,
+        compactionMode: requests.at(-1)?.compactionMode ?? 'hybrid',
       });
       response.writeHead(201, {
         'content-type': 'application/json',
@@ -443,6 +443,7 @@ describe('clodex-claude process wrapper', () => {
         '  baseUrl: process.env.ANTHROPIC_BASE_URL ?? null,',
         '  ticket: process.env.CLODEX_LAUNCH_TICKET ?? null,',
         '  nativeContextOwner: process.env.CLODEX_NATIVE_CONTEXT_OWNER ?? null,',
+        '  compactionMode: process.env.CLODEX_COMPACTION_MODE ?? null,',
         '  args: process.argv.slice(4),',
         '}));',
         'process.exit(Number(process.argv[3]));',
@@ -467,13 +468,15 @@ describe('clodex-claude process wrapper', () => {
         baseUrl: string;
         ticket: string;
         nativeContextOwner: string | null;
+        compactionMode: string | null;
         args: string[];
       };
-      expect(requests).toEqual([{ accountId: 'Two', nativeCompaction: true }]);
+      expect(requests).toEqual([{ accountId: 'Two' }]);
       expect(firstLaunch.ticket).toBe('ticket-for-two');
       expect(firstLaunch.proxy).toBeNull();
       expect(firstLaunch.baseUrl).toBe(`http://127.0.0.1:${proxy.port}/anthropic`);
       expect(firstLaunch.nativeContextOwner).toBeNull();
+      expect(firstLaunch.compactionMode).toBe('hybrid');
       expect(firstLaunch.args).toEqual([]);
 
       const optedOut = await runWrapper(
@@ -504,9 +507,9 @@ describe('clodex-claude process wrapper', () => {
       );
       expect(reattached.code).toBe(0);
       expect(requests).toEqual([
-        { accountId: 'Two', nativeCompaction: true },
-        { accountId: 'Two', nativeCompaction: false },
-        { accountId: 'Two', nativeCompaction: true },
+        { accountId: 'Two' },
+        { accountId: 'Two', compactionMode: 'portable' },
+        { accountId: 'Two', compactionMode: 'portable' },
       ]);
       expect(JSON.parse(readFileSync(ticketMarker, 'utf8'))).toMatchObject({
         ticket: 'ticket-for-two',
@@ -518,6 +521,7 @@ describe('clodex-claude process wrapper', () => {
         {
           CLODEX_LAUNCH_TICKET: 'ticket-for-two',
           CLODEX_NATIVE_CONTEXT_OWNER: '1',
+          CLODEX_COMPACTION_MODE: 'openai-locked',
         },
       );
       expect(inherited.code).toBe(0);
@@ -525,6 +529,7 @@ describe('clodex-claude process wrapper', () => {
       expect(JSON.parse(readFileSync(ticketMarker, 'utf8'))).toMatchObject({
         ticket: 'ticket-for-two',
         nativeContextOwner: '1',
+        compactionMode: 'openai-locked',
       });
     } finally {
       await Promise.all([

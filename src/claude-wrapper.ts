@@ -38,6 +38,7 @@ import {
 import { computeWrapperEnv, wrapperRequiresServer } from './runtime/wrapper-env.js';
 import { daemonControlRequest } from './daemon/control-client.js';
 import { readDaemonRuntimeState } from './daemon/runtime.js';
+import { isCompactionMode, type CompactionMode } from './compaction-mode.js';
 
 const isWindows = process.platform === 'win32';
 const WRAPPER_SERVER_READY_TIMEOUT_MS = 500;
@@ -133,13 +134,15 @@ async function main(): Promise<void> {
 
   let launchTicket = process.env['CLODEX_LAUNCH_TICKET'];
   let attachedNativeContextOwner: boolean | undefined;
+  let attachedCompactionMode: CompactionMode | undefined;
   const daemon = readDaemonRuntimeState();
   const liveServers = readLiveServerRuntimeStates();
   const daemonCandidate: ServerRuntimeState | undefined = daemon?.ready && isPidAlive(daemon.pid)
     ? {
-        mode: 'endpoint',
+        mode: daemon.mode,
         pid: daemon.pid,
         port: daemon.port,
+        caPath: daemon.caPath,
         builtinModelOverrides: daemon.builtinModelOverrides,
         startedAt: daemon.startedAt,
         nativeContextOwner: process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1',
@@ -175,27 +178,30 @@ async function main(): Promise<void> {
     daemon?.ready
     && state
     && daemon.pid === state.pid
-    && state.mode === 'endpoint'
+    && daemon.mode === state.mode
     && daemon.port === state.port
     && (!launchTicket || requestedAccount)
   ) {
     try {
       const attached = await daemonControlRequest<{
         ticket: string;
-        nativeCompaction: boolean;
+        compactionMode: CompactionMode;
       } | null>('/v1/launches/attach', {
         method: 'POST',
         body: {
           ...(requestedAccount && { accountId: requestedAccount }),
-          nativeCompaction: launchTicket
-            ? process.env['CLODEX_NATIVE_CONTEXT_OWNER'] === '1'
-            : process.env['CLODEX_OPENAI_COMPACTION']?.trim() !== '0',
+          ...(process.env['CLODEX_OPENAI_COMPACTION']?.trim() === '0'
+            ? { compactionMode: 'portable' as const }
+            : isCompactionMode(process.env['CLODEX_COMPACTION_MODE'])
+              ? { compactionMode: process.env['CLODEX_COMPACTION_MODE'] }
+              : {}),
         },
         socketPath: daemon.controlSocketPath,
         timeoutMs: 5_000,
       });
       launchTicket = attached?.ticket;
-      attachedNativeContextOwner = attached?.nativeCompaction === true;
+      attachedCompactionMode = attached?.compactionMode;
+      attachedNativeContextOwner = attachedCompactionMode === 'openai-locked';
     } catch (error) {
       process.stderr.write(
         `clodex-claude: could not attach the OpenAI account${
@@ -210,6 +216,7 @@ async function main(): Promise<void> {
     delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
     if (attachedNativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
   }
+  if (attachedCompactionMode) env['CLODEX_COMPACTION_MODE'] = attachedCompactionMode;
 
   execIntoClaude(claudePath!, claudeArgs, env);
 

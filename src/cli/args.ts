@@ -10,6 +10,7 @@ import {
   UNSUPPORTED_EFFORT_POLICIES,
   isUnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
+import { COMPACTION_MODES, isCompactionMode } from '../compaction-mode.js';
 
 const STARTER_CLAUDE_FLAGS = new Set(['--dry-run', '--trace', '--fast', '--endpoint', '--proxy', '--save-mode', '--help', '-h', '--version', '-v']);
 const CLODEX_LAUNCH_FLAGS = new Set(['--provider', '--model']);
@@ -360,6 +361,18 @@ export function parseArgs(args: string[]): ParsedArgs {
     if (arg === '--') {
       parsed.claudeArgs.push(...rest.slice(i + 1));
       break;
+    }
+
+    if (arg === '--compaction' || arg.startsWith('--compaction=')) {
+      const consumed = consumeServerOptionValue(arg, rest, i, '--compaction', parsed);
+      if (!consumed) return parsed;
+      if (!isCompactionMode(consumed.value)) {
+        parsed.error = `--compaction must be one of: ${COMPACTION_MODES.join(', ')}`;
+        return parsed;
+      }
+      parsed.compactionMode = consumed.value;
+      i = consumed.next;
+      continue;
     }
 
     const consumed = tryConsumeClodexLaunchFlag(arg, rest, i, parsed);

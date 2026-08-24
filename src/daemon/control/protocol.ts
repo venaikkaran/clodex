@@ -1,4 +1,5 @@
 import type { DaemonRuntimeState } from '../runtime.js';
+import type { CompactionMode } from '../../compaction-mode.js';
 
 export interface SerializedControlRequest {
   id: number;
@@ -21,6 +22,7 @@ export type ControlWorkerCommand =
       socketPath: string;
       runtime: DaemonRuntimeState;
       nativeCompactionCapable: boolean;
+      compactionMode: CompactionMode;
     }
   | { type: 'response'; response: SerializedControlResponse }
   | { type: 'native-compaction-capability'; capable: boolean }

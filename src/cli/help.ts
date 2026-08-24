@@ -69,6 +69,8 @@ ${pc.bold('Options:')}
   --dry-run    Run the wizard but show a preview instead of launching Claude Code
   --trace      Write debug logs to ~/.clodex/logs/ and show errors on exit
   --fast       Request Fast processing for OpenAI OAuth models in this launch
+  --compaction <hybrid|portable|openai-locked>
+               Context policy for this launch (default: saved setting or hybrid)
   --provider   Boot provider id (skip wizard when paired with --model or in print mode)
   --model      Boot model id (skip wizard when paired with --provider or in print mode)
   --help       Show this command help

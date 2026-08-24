@@ -24,6 +24,7 @@ import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
   isUnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
+import { resolveCompactionMode } from '../compaction-mode.js';
 
 function readJsonFile(path: string): UserPreferences | null {
   try {
@@ -115,11 +116,12 @@ export function loadPreferences(): UserPreferences {
       && isUnsupportedEffortPolicy(config.effortPolicy)
       ? config.effortPolicy
       : DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+    compactionMode: resolveCompactionMode(undefined, config.compactionMode, {}),
     server: config.server,
   };
 }
 
-export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'modelContextModes' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode' | 'effortPolicy'>>): void {
+export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'modelContextModes' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode' | 'effortPolicy' | 'compactionMode'>>): void {
   updateConfig(config => {
     if (prefs.lastModel !== undefined) config.lastModel = prefs.lastModel;
     if (prefs.lastProvider !== undefined) config.lastProvider = prefs.lastProvider;
@@ -141,6 +143,7 @@ export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel'
     if (prefs.secondwindMode !== undefined) config.secondwindMode = prefs.secondwindMode;
     if (prefs.diagnosticLogMode !== undefined) config.diagnosticLogMode = prefs.diagnosticLogMode;
     if (prefs.effortPolicy !== undefined) config.effortPolicy = prefs.effortPolicy;
+    if (prefs.compactionMode !== undefined) config.compactionMode = prefs.compactionMode;
   });
 }
 

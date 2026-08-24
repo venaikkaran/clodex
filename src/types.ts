@@ -4,6 +4,7 @@ import type { FreeStatus } from './models/free-models.js';
 import type { ModelRuntimeCompatibility } from './model-runtime-compatibility.js';
 import type { UnsupportedEffortPolicy } from './models/effort-policy.js';
 import type { AnthropicAuthMode } from './anthropic-auth-mode.js';
+import type { CompactionMode } from './compaction-mode.js';
 
 type StarterCommand =
   | 'root'
@@ -132,6 +133,8 @@ export interface UserPreferences {
   diagnosticLogMode?: DiagnosticLogMode;
   /** Behavior when a target cannot run the requested reasoning effort. */
   effortPolicy?: UnsupportedEffortPolicy;
+  /** Context policy used by new Claude launches. */
+  compactionMode?: CompactionMode;
   server?: {
     savedPassword?: string;
     /** Provider ids exposed by `clodex server`. */
@@ -158,6 +161,8 @@ export interface ParsedArgs {
   launchModel?: string;
   /** Request Fast processing for OpenAI OAuth routes in this Claude launch. */
   fast?: boolean;
+  /** Context policy for this Claude launch. */
+  compactionMode?: CompactionMode;
   /** Explicit bridge mode from --endpoint / --proxy — applies to this run only. */
   bridgeMode?: BridgeMode;
   /** --save-mode: persist the explicit bridge mode as this command's default. */

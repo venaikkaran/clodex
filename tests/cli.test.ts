@@ -219,6 +219,22 @@ describe('parseArgs', () => {
     });
   });
 
+  it('parses and validates the Claude compaction mode', () => {
+    expect(parseArgs(['claude', '--compaction', 'portable'])).toMatchObject({
+      compactionMode: 'portable',
+      claudeArgs: [],
+    });
+    expect(parseArgs(['claude', '--compaction=openai-locked'])).toMatchObject({
+      compactionMode: 'openai-locked',
+    });
+    expect(parseArgs(['claude', '--compaction'])).toMatchObject({
+      error: 'Missing value for --compaction',
+    });
+    expect(parseArgs(['claude', '--compaction=opaque'])).toMatchObject({
+      error: '--compaction must be one of: hybrid, portable, openai-locked',
+    });
+  });
+
   it('parses server options', () => {
     expect(parseArgs(['server', '--quick'])).toMatchObject({ command: 'server', serverQuick: true });
     expect(parseArgs(['server', '--listen', 'network'])).toMatchObject({ serverListenMode: 'network' });
@@ -322,6 +338,7 @@ describe('help text', () => {
     expect(serverHelpText()).toContain('--proxy');
     expect(claudeHelpText()).toContain('--save-mode');
     expect(claudeHelpText()).toContain('--fast');
+    expect(claudeHelpText()).toContain('--compaction');
     expect(claudeHelpText()).not.toContain('clodex claude --proxy');
     expect(serverHelpText()).toContain('--save-mode');
     expect(claudeHelpText()).toContain('single endpoint');

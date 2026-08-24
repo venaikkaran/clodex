@@ -74,14 +74,14 @@ describe('daemon control API', () => {
     const createLaunchTicket = vi.fn((
       _accountId?: string,
       processingMode = 'standard',
-      nativeCompaction = false,
+      compactionMode = 'hybrid',
     ) => ({
       ticket: 'opaque',
       accountIds: { 'openai-oauth': 'one' },
       accountLabel: 'One',
       // SAFETY: The test fixture defines the asserted runtime shape.
       processingMode: processingMode as 'standard' | 'fast',
-      nativeCompaction,
+      compactionMode,
     }));
     let secondwindMode: 'off' | 'shadow' | 'on' = 'off';
     const secondwindSnapshot = () => ({
@@ -261,17 +261,25 @@ describe('daemon control API', () => {
       });
       expect(launch.ticket).toBe('opaque');
       expect(launch.accountIds).toEqual({ 'openai-oauth': 'one' });
-      expect(createLaunchTicket).toHaveBeenLastCalledWith(undefined, 'standard', undefined);
+      expect(createLaunchTicket).toHaveBeenLastCalledWith(undefined, 'standard', 'hybrid');
+      expect(await daemonControlRequest('/v1/compaction', { socketPath }))
+        .toEqual({ mode: 'hybrid' });
+      expect(await daemonControlRequest('/v1/compaction', {
+        socketPath,
+        method: 'POST',
+        body: { mode: 'portable' },
+      })).toEqual({ mode: 'portable' });
       const fastLaunch = await daemonControlRequest<{
         processingMode: string;
+        compactionMode: string;
       }>('/v1/launches/attach', {
         socketPath,
         method: 'POST',
-        body: { accountId: 'one', fast: true, nativeCompaction: true },
+        body: { accountId: 'one', fast: true, compactionMode: 'openai-locked' },
       });
       expect(fastLaunch.processingMode).toBe('fast');
-      expect(fastLaunch.nativeCompaction).toBe(true);
-      expect(createLaunchTicket).toHaveBeenLastCalledWith('one', 'fast', true);
+      expect(fastLaunch.compactionMode).toBe('openai-locked');
+      expect(createLaunchTicket).toHaveBeenLastCalledWith('one', 'fast', 'openai-locked');
       await expect(daemonControlRequest('/v1/launches/attach', {
         socketPath,
         method: 'POST',
@@ -280,8 +288,13 @@ describe('daemon control API', () => {
       await expect(daemonControlRequest('/v1/launches/attach', {
         socketPath,
         method: 'POST',
-        body: { nativeCompaction: 'yes' },
-      })).rejects.toThrow('Launch native compaction must be a boolean');
+        body: { compactionMode: 'invalid' },
+      })).rejects.toThrow('Launch compactionMode must be hybrid, portable, or openai-locked');
+      await expect(daemonControlRequest('/v1/launches/attach', {
+        socketPath,
+        method: 'POST',
+        body: { nativeCompaction: true },
+      })).rejects.toThrow('nativeCompaction is no longer supported');
       await daemonControlRequest('/v1/accounts/one/select', {
         socketPath,
         method: 'POST',

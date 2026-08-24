@@ -223,6 +223,15 @@ describe('dotfolder config', () => {
     writeFileSync(getConfigPath(), JSON.stringify({ effortPolicy: 'nearest' }));
     expect(loadPreferences().effortPolicy).toBe('provider-default');
   });
+
+  it('defaults, validates, and saves the compaction mode', () => {
+    expect(loadPreferences().compactionMode).toBe('hybrid');
+    savePreferences({ compactionMode: 'portable' });
+    expect(loadPreferences().compactionMode).toBe('portable');
+
+    writeFileSync(getConfigPath(), JSON.stringify({ compactionMode: 'opaque' }));
+    expect(loadPreferences().compactionMode).toBe('hybrid');
+  });
 });
 
 describe('bridge-mode memory', () => {

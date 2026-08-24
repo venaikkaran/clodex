@@ -10,9 +10,14 @@ import {
 import { dirname } from 'node:path';
 import { getDaemonRuntimePath } from '../config/paths.js';
 import type { BuiltinModelOverrides } from '../types.js';
-import { isObject, isString } from '../runtime/type-guards.js';
+import {
+  isBoolean,
+  isNumber,
+  isObject,
+  isString,
+} from '../runtime/type-guards.js';
 
-const DAEMON_PROTOCOL_VERSION = 4;
+export const DAEMON_PROTOCOL_VERSION = 5;
 
 export interface DaemonRuntimeState {
   protocolVersion: number;
@@ -22,7 +27,10 @@ export interface DaemonRuntimeState {
   cliPath: string;
   startedAt: string;
   ready: boolean;
+  mode: 'endpoint' | 'proxy';
   port: number;
+  /** Required by proxy-mode daemons so Claude Code can trust the local MITM certificate. */
+  caPath?: string;
   controlSocketPath: string;
   version: string;
   builtinModelOverrides?: BuiltinModelOverrides;
@@ -35,28 +43,58 @@ interface HomeEnv {
   USERPROFILE?: string;
 }
 
-function validState<Value>(value: Value): value is Value & DaemonRuntimeState {
-  if (!value || typeof value !== 'object') return false;
-  // SAFETY: Every required DaemonRuntimeState field is validated below.
-  const state = value as Partial<DaemonRuntimeState>;
-  return state.protocolVersion === DAEMON_PROTOCOL_VERSION
-    && typeof state.instanceId === 'string'
-    && state.instanceId.length > 0
-    && Number.isInteger(state.pid)
-    && (state.pid ?? 0) > 0
-    && typeof state.bunPath === 'string'
-    && state.bunPath.length > 0
-    && typeof state.cliPath === 'string'
-    && state.cliPath.length > 0
-    && typeof state.startedAt === 'string'
-    && typeof state.ready === 'boolean'
-    && Number.isInteger(state.port)
-    && (state.port ?? 0) > 0
-    && (state.port ?? 0) <= 65_535
-    && typeof state.controlSocketPath === 'string'
-    && state.controlSocketPath.length > 0
-    && typeof state.version === 'string'
-    && validBuiltinModelOverrides(state.builtinModelOverrides);
+function parseState(value: Partial<DaemonRuntimeState> | null): DaemonRuntimeState | null {
+  if (!isObject(value) || Array.isArray(value)) return null;
+  if (
+    (value.protocolVersion !== 4 && value.protocolVersion !== DAEMON_PROTOCOL_VERSION)
+    || !isString(value.instanceId)
+    || value.instanceId.length === 0
+    || !isNumber(value.pid)
+    || !Number.isInteger(value.pid)
+    || value.pid <= 0
+    || !isString(value.bunPath)
+    || value.bunPath.length === 0
+    || !isString(value.cliPath)
+    || value.cliPath.length === 0
+    || !isString(value.startedAt)
+    || !isBoolean(value.ready)
+    || !isNumber(value.port)
+    || !Number.isInteger(value.port)
+    || value.port <= 0
+    || value.port > 65_535
+    || !isString(value.controlSocketPath)
+    || value.controlSocketPath.length === 0
+    || !isString(value.version)
+    || !validBuiltinModelOverrides(value.builtinModelOverrides)
+  ) return null;
+  const common = {
+    protocolVersion: value.protocolVersion,
+    instanceId: value.instanceId,
+    pid: value.pid,
+    bunPath: value.bunPath,
+    cliPath: value.cliPath,
+    startedAt: value.startedAt,
+    ready: value.ready,
+    port: value.port,
+    controlSocketPath: value.controlSocketPath,
+    version: value.version,
+    ...(value.builtinModelOverrides && {
+      builtinModelOverrides: value.builtinModelOverrides,
+    }),
+  };
+  if (value.protocolVersion === 4) {
+    return { ...common, mode: 'endpoint' };
+  }
+  if (value.mode !== 'endpoint' && value.mode !== 'proxy') return null;
+  if (value.mode === 'proxy' && (!isString(value.caPath) || !value.caPath.trim())) {
+    return null;
+  }
+  if (value.mode === 'endpoint' && value.caPath !== undefined) return null;
+  return {
+    ...common,
+    mode: value.mode,
+    ...(value.mode === 'proxy' && { caPath: value.caPath }),
+  };
 }
 
 function validBuiltinModelOverrides<Value>(value: Value): boolean {
@@ -70,20 +108,32 @@ function validBuiltinModelOverrides<Value>(value: Value): boolean {
 }
 
 export function createDaemonRuntimeState(
-  values: Omit<DaemonRuntimeState, 'protocolVersion' | 'instanceId' | 'startedAt'>,
+  values: Omit<DaemonRuntimeState, 'protocolVersion' | 'instanceId' | 'startedAt' | 'mode'>
+    & { mode?: DaemonRuntimeState['mode'] },
 ): DaemonRuntimeState {
+  const mode = values.mode ?? 'endpoint';
+  if (mode === 'proxy' && !values.caPath?.trim()) {
+    throw new Error('Proxy daemon runtime requires caPath');
+  }
+  if (mode === 'endpoint' && values.caPath !== undefined) {
+    throw new Error('Endpoint daemon runtime cannot publish caPath');
+  }
   return {
     protocolVersion: DAEMON_PROTOCOL_VERSION,
     instanceId: randomUUID(),
     startedAt: new Date().toISOString(),
     ...values,
+    mode,
   };
 }
 
 export function readDaemonRuntimeState(env: HomeEnv = process.env): DaemonRuntimeState | null {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(getDaemonRuntimePath(env), 'utf8'));
-    return validState(parsed) ? parsed : null;
+    // SAFETY: parseState validates every field before use.
+    const parsed = JSON.parse(
+      readFileSync(getDaemonRuntimePath(env), 'utf8'),
+    ) as Partial<DaemonRuntimeState> | null;
+    return parseState(parsed);
   } catch {
     return null;
   }

@@ -35,7 +35,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async (_providerId, authRef) => `${authRef}-token`,
     });
-    const launch = service.createLaunchTicket(undefined, 'standard', false)!;
+    const launch = service.createLaunchTicket(undefined, 'standard', 'portable')!;
     const route = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',
@@ -51,7 +51,7 @@ describe('DaemonAccountService launch tickets', () => {
     const payload = JSON.parse(
       Buffer.from(launch.ticket.split('.')[0]!, 'base64url').toString('utf8'),
     ) as { a: Record<string, never>; v: number };
-    expect(payload).toMatchObject({ v: 4, a: {}, c: 0 });
+    expect(payload).toMatchObject({ v: 5, a: {}, m: 'portable' });
     expect(launch.accountIds).toEqual({ 'openai-oauth': one.id });
     expect(service.accountForTicket(launch.ticket)?.id).toBe(one.id);
     await expect(service.routeForTicket(route, launch.ticket))
@@ -72,7 +72,7 @@ describe('DaemonAccountService launch tickets', () => {
     expect(service.accountForTicket(undefined)).toBeNull();
   });
 
-  it('signs the per-launch native compaction decision into resolved OpenAI routes', async () => {
+  it('signs the per-launch compaction mode into resolved OpenAI routes', async () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
@@ -93,18 +93,18 @@ describe('DaemonAccountService launch tickets', () => {
       npm: '@ai-sdk/openai',
       contextWindow: 272_000,
     };
-    const enabled = service.createLaunchTicket(undefined, 'standard', true)!;
-    const disabled = service.createLaunchTicket(undefined, 'standard', false)!;
+    const enabled = service.createLaunchTicket(undefined, 'standard', 'hybrid')!;
+    const disabled = service.createLaunchTicket(undefined, 'standard', 'portable')!;
 
-    expect(enabled.nativeCompaction).toBe(true);
-    expect(disabled.nativeCompaction).toBe(false);
+    expect(enabled.compactionMode).toBe('hybrid');
+    expect(disabled.compactionMode).toBe('portable');
     await expect(service.routeForTicket(route, enabled.ticket))
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: true }));
     await expect(service.routeForTicket(route, disabled.ticket))
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
     await expect(service.routeForTicket(
       route,
-      service.createLaunchTicket(undefined, 'standard', false)!.ticket,
+      service.createLaunchTicket(undefined, 'standard', 'portable')!.ticket,
     ))
       .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
     await expect(service.routeForTicket({
@@ -113,7 +113,7 @@ describe('DaemonAccountService launch tickets', () => {
     }, enabled.ticket)).rejects.toThrow('relaunch Claude after changing models');
   });
 
-  it('rejects a pre-v4 OpenAI ticket after daemon restart', async () => {
+  it('rejects pre-v5 OpenAI tickets after daemon restart', async () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
@@ -147,6 +147,17 @@ describe('DaemonAccountService launch tickets', () => {
 
     await expect(restarted.routeForTicket(route, `${wire}.${signature}`))
       .rejects.toThrow('relaunch Claude');
+
+    const v4Wire = Buffer.from(JSON.stringify({
+      v: 4,
+      a: {},
+      i: Date.now(),
+      n: 'pre-mode-launch',
+      c: 1,
+    })).toString('base64url');
+    const v4Signature = createHmac('sha256', key).update(v4Wire).digest('base64url');
+    await expect(restarted.routeForTicket(route, `${v4Wire}.${v4Signature}`))
+      .rejects.toThrow('relaunch Claude');
   });
 
   it('validates durable tickets after a daemon restart and rejects tampering', () => {
@@ -175,7 +186,7 @@ describe('DaemonAccountService launch tickets', () => {
         authRef === two.authRef ? 'selected-account-token' : null
       ),
     });
-    const launch = service.createLaunchTicket(one.id, 'standard', false);
+    const launch = service.createLaunchTicket(one.id, 'standard', 'portable');
     store.select(two.id);
     const route = {
       aliasId: 'claude-sol',
@@ -206,7 +217,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async () => 'account-token',
     });
-    const launch = service.createLaunchTicket(account.id, 'standard', false);
+    const launch = service.createLaunchTicket(account.id, 'standard', 'portable');
     const route = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',
@@ -239,7 +250,7 @@ describe('DaemonAccountService launch tickets', () => {
     const service = new DaemonAccountService(store, {
       resolveCredential: async (_providerId, authRef) => `${authRef}-token`,
     });
-    const launch = service.createLaunchTicket(openAi.id, 'fast', false)!;
+    const launch = service.createLaunchTicket(openAi.id, 'fast', 'portable')!;
     const openAiRoute = {
       aliasId: 'claude-sol',
       realModelId: 'gpt-5.6-sol',
@@ -264,13 +275,16 @@ describe('DaemonAccountService launch tickets', () => {
       .resolves.not.toHaveProperty('processingMode');
   });
 
-  it('returns no ticket when no managed OAuth account exists', () => {
+  it('signs the launch policy when no managed OAuth account exists', () => {
     const store = new DaemonAccountStore(
       { CLODEX_HOME: root },
       join(root, 'accounts.json'),
     );
     const service = new DaemonAccountService(store);
-    expect(service.createLaunchTicket()).toBeNull();
+    expect(service.createLaunchTicket()).toMatchObject({
+      accountIds: {},
+      compactionMode: 'hybrid',
+    });
     expect(service.createLaunchTicket(undefined, 'fast')).toMatchObject({
       accountIds: {},
       processingMode: 'fast',

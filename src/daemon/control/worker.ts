@@ -11,6 +11,8 @@ import type {
   SerializedControlResponse,
 } from './protocol.js';
 import { diagnosticRecord } from '../../observability/trace-log.js';
+import { isCompactionMode, type CompactionMode } from '../../compaction-mode.js';
+import { savePreferences } from '../../config/config.js';
 
 interface ControlPayload {
   value: unknown;
@@ -26,7 +28,7 @@ const pending = new Map<number, {
 let nextRequestId = 1;
 let server: Bun.Server<undefined> | undefined;
 let activeSocketPath: string | undefined;
-let nativeCompactionCapable = false;
+let compactionMode: CompactionMode = 'hybrid';
 
 function sendJson(status: number, value: ControlPayload['value']): Response {
   return new Response(JSON.stringify(value), {
@@ -70,7 +72,7 @@ async function forwardToMain(request: Request): Promise<Response> {
 
 function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void {
   const { runtime, socketPath } = command;
-  nativeCompactionCapable = command.nativeCompactionCapable;
+  compactionMode = command.compactionMode;
   activeSocketPath = socketPath;
   const accounts = createDaemonAccountController();
   rmSync(socketPath, { force: true });
@@ -90,6 +92,26 @@ function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void 
             version: VERSION,
           });
         }
+        if (request.method === 'GET' && url.pathname === '/v1/compaction') {
+          return sendJson(200, { mode: compactionMode });
+        }
+        if (request.method === 'POST' && url.pathname === '/v1/compaction') {
+          const body = await readJsonBody(request);
+          const mode = body && isObject(body) ? diagnosticRecord(body).mode : undefined;
+          if (!isString(mode) || !isCompactionMode(mode)) {
+            return sendJson(400, {
+              error: 'Compaction mode must be hybrid, portable, or openai-locked',
+            });
+          }
+          if (process.env['CLODEX_OPENAI_COMPACTION']?.trim() === '0' && mode !== 'portable') {
+            return sendJson(409, {
+              error: 'CLODEX_OPENAI_COMPACTION=0 forces portable compaction',
+            });
+          }
+          savePreferences({ compactionMode: mode });
+          compactionMode = mode;
+          return sendJson(200, { mode });
+        }
         if (request.method === 'POST' && url.pathname === '/v1/launches/attach') {
           const body = await readJsonBody(request);
           const accountIdValue = body && isObject(body)
@@ -103,16 +125,22 @@ function start(command: Extract<ControlWorkerCommand, { type: 'start' }>): void 
           if (fast !== undefined && !isBoolean(fast)) {
             return sendJson(400, { error: 'Launch fast mode must be a boolean' });
           }
-          const nativeCompaction = bodyRecord?.nativeCompaction;
-          if (nativeCompaction !== undefined && !isBoolean(nativeCompaction)) {
-            return sendJson(400, { error: 'Launch native compaction must be a boolean' });
+          if (bodyRecord?.nativeCompaction !== undefined) {
+            return sendJson(400, {
+              error: 'Launch nativeCompaction is no longer supported; use compactionMode',
+            });
+          }
+          const requestedCompactionMode = bodyRecord?.compactionMode;
+          if (requestedCompactionMode !== undefined
+            && (!isString(requestedCompactionMode) || !isCompactionMode(requestedCompactionMode))) {
+            return sendJson(400, {
+              error: 'Launch compactionMode must be hybrid, portable, or openai-locked',
+            });
           }
           return sendJson(201, accounts.createLaunchTicket(
             accountId,
             fast === true ? 'fast' : 'standard',
-            nativeCompaction === undefined
-              ? undefined
-              : nativeCompaction && nativeCompactionCapable,
+            requestedCompactionMode ?? compactionMode,
           ));
         }
         return await forwardToMain(request);
@@ -137,7 +165,6 @@ self.addEventListener('message', (event: MessageEvent<ControlWorkerCommand>) => 
     return;
   }
   if (command.type === 'native-compaction-capability') {
-    nativeCompactionCapable = command.capable;
     return;
   }
   if (command.type === 'close') {
