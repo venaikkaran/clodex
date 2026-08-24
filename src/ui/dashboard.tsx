@@ -16,6 +16,7 @@ import type { DiagnosticLogMode, SecondwindMode } from '../types.js';
 import type { DaemonClaudeModelSnapshot, DaemonClaudeModelView } from '../daemon/model-service.js';
 import {
   accountDisplayName,
+  COMPACTION_MODE_OPTIONS,
   compactNumber,
   cyclePeriod,
   deviceCodeInstruction,
@@ -46,6 +47,7 @@ import {
   UNSUPPORTED_EFFORT_POLICIES,
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
+import { DEFAULT_COMPACTION_MODE, type CompactionMode } from '../compaction-mode.js';
 type DashboardView =
   | 'overview'
   | 'usage'
@@ -63,6 +65,43 @@ const VIEWS: DashboardView[] = [
   'models',
 ];
 const SECONDWIND_MODES: SecondwindMode[] = ['off', 'shadow', 'on'];
+
+function compactionModeForKey(input: string): CompactionMode | undefined {
+  if (input === 'h') return 'hybrid';
+  if (input === 'p') return 'portable';
+  if (input === 'l') return 'openai-locked';
+  return undefined;
+}
+
+function useCompactionControl(
+  setMessage: React.Dispatch<React.SetStateAction<string>>,
+) {
+  const [mode, setMode] = useState<CompactionMode>(DEFAULT_COMPACTION_MODE);
+  const [action, setAction] = useState(false);
+  const [pendingMode, setPendingMode] = useState<CompactionMode>();
+  const saveMode = useCallback((nextMode: CompactionMode) => {
+    if (action || nextMode === mode) return;
+    setAction(true);
+    setMessage(`Saving compaction mode ${nextMode}…`);
+    daemonControlRequest<{ mode: CompactionMode }>('/v1/compaction', {
+      method: 'POST',
+      body: { mode: nextMode },
+    }).then(
+      snapshot => {
+        setMode(snapshot.mode);
+        setMessage(`New launches will use ${snapshot.mode} compaction.`);
+      },
+      error => setMessage(error instanceof Error ? error.message : String(error)),
+    ).finally(() => setAction(false));
+  }, [action, mode, setMessage]);
+  const resolvePending = useCallback((confirmed: boolean) => {
+    if (!pendingMode) return;
+    setPendingMode(undefined);
+    if (confirmed) saveMode(pendingMode);
+    else setMessage('Compaction mode change cancelled.');
+  }, [pendingMode, saveMode, setMessage]);
+  return { mode, setMode, action, pendingMode, setPendingMode, resolvePending };
+}
 
 function formatLatency(value: number): string {
   if (value < 1) return `${value.toFixed(2)}ms`;
@@ -194,13 +233,18 @@ function ModelsPanel({
   effortPolicy,
   pendingEffortPolicy,
   pendingModelChange,
+  compactionMode,
+  pendingCompactionMode,
 }: {
   models: DaemonClaudeModelView[];
   selectedModelIndex: number;
   effortPolicy: UnsupportedEffortPolicy;
   pendingEffortPolicy?: UnsupportedEffortPolicy;
   pendingModelChange?: { modelId: string; name: string; enabled: boolean };
+  compactionMode: CompactionMode;
+  pendingCompactionMode?: CompactionMode;
 }): React.ReactNode {
+  const compaction = COMPACTION_MODE_OPTIONS.find(option => option.mode === compactionMode)!;
   return (
     <>
       <Box borderStyle="round" paddingX={1} flexDirection="column">
@@ -222,6 +266,27 @@ function ModelsPanel({
                 {model.contextWindow ? ` · ${compactNumber(model.contextWindow)} context` : ''}
               </Text>
             ))}
+      </Box>
+      <Box borderStyle="round" paddingX={1} flexDirection="column">
+        <Text bold>Compaction for new launches</Text>
+        <Text>
+          {COMPACTION_MODE_OPTIONS.map((option, index) => (
+            <React.Fragment key={option.mode}>
+              {index > 0 ? '  ' : ''}
+              <Text
+                bold={option.mode === compactionMode}
+                color={option.mode === compactionMode ? 'cyan' : undefined}
+                inverse={option.mode === compactionMode}
+              >
+                {option.label}
+              </Text>
+            </React.Fragment>
+          ))}
+        </Text>
+        <Text>{compaction.description}</Text>
+        <Text dimColor>
+          Press h, p, or l to choose. Existing ticketed sessions keep their current mode.
+        </Text>
       </Box>
       <Box borderStyle="round" paddingX={1} flexDirection="column">
         <Text bold>Unsupported effort policy</Text>
@@ -261,6 +326,17 @@ function ModelsPanel({
             This updates the live route catalog and repatches Claude. Press Enter to confirm;
             {' '}any other key cancels.
           </Text>
+        </Box>
+      )}
+      {pendingCompactionMode && (
+        <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column">
+          <Text bold color="yellow">Confirm compaction mode change</Text>
+          <Text>
+            Use <Text bold>{COMPACTION_MODE_OPTIONS.find(
+              option => option.mode === pendingCompactionMode,
+            )!.label}</Text> for new launches?
+          </Text>
+          <Text dimColor>Press Enter to confirm; any other key cancels.</Text>
         </Box>
       )}
     </>
@@ -310,6 +386,7 @@ function Dashboard(): React.ReactNode {
     enabled: boolean;
   }>();
   const [pendingEffortPolicy, setPendingEffortPolicy] = useState<UnsupportedEffortPolicy>();
+  const compaction = useCompactionControl(setMessage);
   const refresh = useCallback(async () => {
     if (refreshInFlight.current) return;
     refreshInFlight.current = true;
@@ -333,6 +410,7 @@ function Dashboard(): React.ReactNode {
         setSelectedModelIndex(index => Math.min(index, Math.max(0, snapshot.models!.length - 1)));
       }
       if (snapshot.effortPolicy) setEffortPolicy(snapshot.effortPolicy);
+      if (snapshot.compactionMode) compaction.setMode(snapshot.compactionMode);
       const warnings = [...snapshot.warnings];
       const activeAccount = snapshot.accounts?.find(account => account.selected);
       try {
@@ -551,6 +629,10 @@ function Dashboard(): React.ReactNode {
       }
       return;
     }
+    if (compaction.pendingMode) {
+      compaction.resolvePending(key.return);
+      return;
+    }
     if (input === 'q' || key.escape) {
       exit();
       return;
@@ -562,6 +644,7 @@ function Dashboard(): React.ReactNode {
       setPendingSecondwindMode(undefined);
       setPendingModelChange(undefined);
       setPendingEffortPolicy(undefined);
+      compaction.setPendingMode(undefined);
       return;
     }
     if (input === 'r') {
@@ -628,7 +711,7 @@ function Dashboard(): React.ReactNode {
       }
     }
     if (view === 'models') {
-      if (modelAction) return;
+      if (modelAction || compaction.action) return;
       if (input === 'j' || key.downArrow) {
         setSelectedModelIndex(index => Math.min(Math.max(0, models.length - 1), index + 1));
         return;
@@ -657,6 +740,12 @@ function Dashboard(): React.ReactNode {
         ]!;
         setPendingEffortPolicy(next);
         setMessage(`Press Enter to save effort policy ${next}; any other key cancels.`);
+        return;
+      }
+      const nextCompactionMode = compactionModeForKey(input);
+      if (nextCompactionMode && nextCompactionMode !== compaction.mode) {
+        compaction.setPendingMode(nextCompactionMode);
+        setMessage(`Press Enter to use ${nextCompactionMode} for new launches; any other key cancels.`);
         return;
       }
     }
@@ -1087,13 +1176,15 @@ function Dashboard(): React.ReactNode {
       </>
     );
   } else {
-    controls = `↑/↓ model · Space toggle · e effort policy · Enter confirm · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
+    controls = `↑/↓ model · Space toggle · e effort · h hybrid · p portable · l OpenAI locked · Enter confirm · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
     content = <ModelsPanel
       models={models}
       selectedModelIndex={selectedModelIndex}
       effortPolicy={effortPolicy}
       pendingEffortPolicy={pendingEffortPolicy}
       pendingModelChange={pendingModelChange}
+      compactionMode={compaction.mode}
+      pendingCompactionMode={compaction.pendingMode}
     />;
   }
 
@@ -1110,6 +1201,8 @@ function Dashboard(): React.ReactNode {
             ? ' · saving Secondwind mode…'
             : modelAction
               ? ' · updating Claude model list…'
+              : compaction.action
+                ? ' · saving compaction mode…'
               : loading
                 ? ' · refreshing…'
                 : ''}

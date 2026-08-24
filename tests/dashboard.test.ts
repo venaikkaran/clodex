@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   accountDisplayName,
+  COMPACTION_MODE_OPTIONS,
   cyclePeriod,
   deviceCodeInstruction,
   diagnosticLines,
@@ -128,6 +129,26 @@ describe('dashboard controls', () => {
     expect(VIEW_SWITCH_HINT).toBe('Press 1–6 to switch views');
   });
 
+  it('explains each compaction choice in plain language', () => {
+    expect(COMPACTION_MODE_OPTIONS).toEqual([
+      {
+        mode: 'hybrid',
+        label: 'Hybrid (default)',
+        description: 'Readable model switching with automatic OpenAI checkpoints.',
+      },
+      {
+        mode: 'portable',
+        label: 'Portable',
+        description: 'Readable summaries only; model switching stays available.',
+      },
+      {
+        mode: 'openai-locked',
+        label: 'OpenAI locked',
+        description: 'Manual native compaction may lock that agent branch to OpenAI after success.',
+      },
+    ]);
+  });
+
   it('renders both Secondwind metric blocks without duplicate React keys', async () => {
     const child = Bun.spawn({
       cmd: [process.execPath, 'tests/fixtures/dashboard-secondwind-render.tsx'],
@@ -253,11 +274,13 @@ describe('dashboard refresh resilience', () => {
       '/v1/diagnostics?limit=20': { diagnostics: [] },
       '/v1/secondwind': {},
       '/v1/claude/models': { models: [] },
+      '/v1/compaction': { mode: 'hybrid' },
     }));
 
     expect(snapshot.reachable).toBe(true);
     expect(snapshot.status).toEqual(status);
     expect(snapshot.accounts).toBeUndefined();
+    expect(snapshot.compactionMode).toBe('hybrid');
     expect(snapshot.warnings).toContain('accounts: accounts timed out');
   });
 
@@ -269,6 +292,7 @@ describe('dashboard refresh resilience', () => {
       '/v1/diagnostics?limit=20': new Error('diagnostics timed out'),
       '/v1/secondwind': new Error('Secondwind timed out'),
       '/v1/claude/models': new Error('models timed out'),
+      '/v1/compaction': new Error('compaction timed out'),
     }));
 
     expect(snapshot.reachable).toBe(true);
@@ -284,6 +308,7 @@ describe('dashboard refresh resilience', () => {
       '/v1/diagnostics?limit=20': new Error('diagnostics timed out'),
       '/v1/secondwind': new Error('Secondwind timed out'),
       '/v1/claude/models': new Error('models timed out'),
+      '/v1/compaction': new Error('compaction timed out'),
     }, calls));
 
     expect(snapshot.reachable).toBe(true);
@@ -298,6 +323,7 @@ describe('dashboard refresh resilience', () => {
       '/v1/diagnostics?limit=20': new Error('diagnostics timed out'),
       '/v1/secondwind': new Error('Secondwind timed out'),
       '/v1/claude/models': new Error('models timed out'),
+      '/v1/compaction': new Error('compaction timed out'),
     }));
 
     expect(snapshot.reachable).toBe(false);
@@ -312,9 +338,10 @@ describe('dashboard refresh resilience', () => {
       '/v1/diagnostics?limit=20': { diagnostics: [] },
       '/v1/secondwind': {},
       '/v1/claude/models': { models: [] },
+      '/v1/compaction': { mode: 'portable' },
     }, calls));
 
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
     expect(calls.every(call =>
       call.timeoutMs === DASHBOARD_CONTROL_REQUEST_TIMEOUT_MS)).toBe(true);
   });

@@ -16,6 +16,7 @@ import type {
 import { DASHBOARD_CONTROL_REQUEST_TIMEOUT_MS } from '../config/timeouts.js';
 import type { DiagnosticLogMode } from '../types.js';
 import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
+import type { CompactionMode } from '../compaction-mode.js';
 
 interface WebSocketStatus {
   total: number;
@@ -141,6 +142,7 @@ export interface DashboardPanelSnapshot {
   secondwind?: SecondwindSnapshot;
   models?: DaemonClaudeModelView[];
   effortPolicy?: UnsupportedEffortPolicy;
+  compactionMode?: CompactionMode;
   warnings: string[];
 }
 
@@ -148,6 +150,27 @@ const PERIODS: UsagePeriod[] = ['day', 'last7', 'last30'];
 const CHART_WIDTH = 56;
 const CHART_HEIGHT = 6;
 export const VIEW_SWITCH_HINT = 'Press 1–6 to switch views';
+export const COMPACTION_MODE_OPTIONS = [
+  {
+    mode: 'hybrid',
+    label: 'Hybrid (default)',
+    description: 'Readable model switching with automatic OpenAI checkpoints.',
+  },
+  {
+    mode: 'portable',
+    label: 'Portable',
+    description: 'Readable summaries only; model switching stays available.',
+  },
+  {
+    mode: 'openai-locked',
+    label: 'OpenAI locked',
+    description: 'Manual native compaction may lock that agent branch to OpenAI after success.',
+  },
+] as const satisfies ReadonlyArray<{
+  mode: CompactionMode;
+  label: string;
+  description: string;
+}>;
 
 export function requestFailure(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -157,7 +180,7 @@ export async function loadDashboardPanels(
   request: DashboardRequest = daemonControlRequest,
 ): Promise<DashboardPanelSnapshot> {
   const options = { timeoutMs: DASHBOARD_CONTROL_REQUEST_TIMEOUT_MS };
-  const [status, accounts, diagnostics, secondwind, models] = await Promise.allSettled([
+  const [status, accounts, diagnostics, secondwind, models, compaction] = await Promise.allSettled([
     request<DaemonStatus>('/v1/status', options),
     request<{ accounts: Account[] }>('/v1/accounts', options),
     request<{ diagnostics: Diagnostic[]; mode: DiagnosticLogMode }>(
@@ -166,6 +189,7 @@ export async function loadDashboardPanels(
     ),
     request<SecondwindSnapshot>('/v1/secondwind', options),
     request<DaemonClaudeModelSnapshot>('/v1/claude/models', options),
+    request<{ mode: CompactionMode }>('/v1/compaction', options),
   ]);
   const warnings: string[] = [];
   if (status.status === 'rejected') warnings.push(`status: ${requestFailure(status.reason)}`);
@@ -177,8 +201,11 @@ export async function loadDashboardPanels(
     warnings.push(`Secondwind: ${requestFailure(secondwind.reason)}`);
   }
   if (models.status === 'rejected') warnings.push(`models: ${requestFailure(models.reason)}`);
+  if (compaction.status === 'rejected') {
+    warnings.push(`compaction: ${requestFailure(compaction.reason)}`);
+  }
 
-  let reachable = [status, accounts, diagnostics, secondwind, models]
+  let reachable = [status, accounts, diagnostics, secondwind, models, compaction]
     .some(result => result.status === 'fulfilled');
   if (!reachable) {
     try {
@@ -202,6 +229,7 @@ export async function loadDashboardPanels(
     secondwind: secondwind.status === 'fulfilled' ? secondwind.value : undefined,
     models: models.status === 'fulfilled' ? models.value.models : undefined,
     effortPolicy: models.status === 'fulfilled' ? models.value.effortPolicy : undefined,
+    compactionMode: compaction.status === 'fulfilled' ? compaction.value.mode : undefined,
     warnings,
   };
 }
