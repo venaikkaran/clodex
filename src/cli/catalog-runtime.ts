@@ -57,10 +57,15 @@ export async function launchClaudeViaCatalog(
   effortPolicy?: UnsupportedEffortPolicy,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
+  const nativeContextOwner = catalogUsesNativeContextOwner(catalogRoutes);
+  const launchRoutes = catalogRoutes.map(route => ({
+    ...route,
+    nativeCompaction: nativeContextOwner,
+  }));
   let proxyHandle: ProxyHandle;
   try {
     proxyHandle = await startProxyCatalog(
-      catalogRoutes,
+      launchRoutes,
       startingRoute.aliasId,
       trace,
       undefined,
@@ -89,10 +94,7 @@ export async function launchClaudeViaCatalog(
     proxyHandle.port,
     contextWindow,
     true,
-    // The ownership flag is process-wide while /model can switch routes.
-    // Suppress Claude's compactor only when every selectable route is covered
-    // by Clodex native compaction; mixed catalogs must keep Claude's lifecycle.
-    catalogUsesNativeContextOwner(catalogRoutes),
+    nativeContextOwner,
     builtinModelOverrides,
   );
   if (fastByDefault) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';

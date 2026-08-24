@@ -144,9 +144,11 @@ allow matching parent, subagent, and workflow histories to recover after daemon
 restart.
 
 Compatible ChatGPT/Codex OAuth Responses sessions enable native compaction by
-default. Set `CLODEX_OPENAI_COMPACTION=0` to opt out. The default GPT trigger is
-350K input tokens, capped at 90% of the model window. Override it with
-`CLODEX_OPENAI_COMPACT_THRESHOLD` when needed, and read the
+default. Set `CLODEX_OPENAI_COMPACTION=0` to opt out. The trigger is 90% of the
+selected effective model window, capped at 350K input tokens. Compatible GPT-5.6
+Sol and Luna routes therefore trigger at 232,560 tokens in standard mode and 350K
+in max mode. Override it with
+`CLODEX_OPENAI_COMPACT_THRESHOLD` to choose a lower trigger when needed, and read the
 [native compaction guide](docs/native-codex-compaction.md) before doing so.
 
 ### Secondwind
@@ -372,6 +374,8 @@ Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-m
 | `--alias <name=target>` | Save a short name for a favorite, e.g. `--alias sol=clodex:openai-oauth:gpt-5.6-sol` (the `clodex:` prefix is optional in the target) |
 | `--unalias <name>` | Remove a saved short name |
 | `--effort-policy <provider-default\|up\|down\|exact>` | Choose how unsupported reasoning effort is omitted, rounded, or rejected |
+| `--context <model>=standard\|max\|default\|tokens>` | Select a model's effective context stop |
+| `--save` | Persist the accompanying `--context` selection and reload a running daemon |
 | `--help`, `--version` | Help / version |
 
 ### `clodex profiles`

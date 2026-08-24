@@ -13,6 +13,7 @@ import { startProxy } from '../proxy/index.js';
 import type { ProxyHandle } from '../proxy/index.js';
 import {
   buildCatalogRoutes,
+  localModelToRoute,
   makeRouteResolver,
   resolveCatalogModelAliases,
 } from '../models/catalog.js';
@@ -48,6 +49,45 @@ interface LaunchAttachRequest {
   accountId?: string;
   fast?: true;
   nativeCompaction: boolean;
+}
+
+export function singleModelProxyConfig(
+  provider: LocalProvider,
+  model: LocalProviderModel,
+  fast = false,
+): {
+  upstreamUrl: string;
+  sdk: NonNullable<Parameters<typeof startProxy>[4]>;
+} | null {
+  const route = localModelToRoute(provider, model);
+  if (!route) return null;
+  return {
+    upstreamUrl: route.upstreamUrl,
+    sdk: {
+      npm: route.npm,
+      baseURL: route.baseURL,
+      upstreamModelId: route.realModelId,
+      providerId: route.providerId,
+      authType: route.authType,
+      oauthAccountId: route.oauthAccountId,
+      providerData: route.providerData,
+      refreshToken: route.refreshToken,
+      modelFormat: route.modelFormat,
+      supportedParameters: route.supportedParameters,
+      reasoning: route.reasoning,
+      interleavedReasoningField: route.interleavedReasoningField,
+      useResponsesLite: route.useResponsesLite,
+      compatibility: route.compatibility,
+      anthropicAuthMode: route.anthropicAuthMode,
+      processingMode: fast
+        && route.providerId === 'openai-oauth'
+        && route.authType === 'oauth'
+        ? 'fast'
+        : undefined,
+      headers: route.headers,
+      pricingBoundary: route.pricingBoundary,
+    },
+  };
 }
 
 function requestedClaudeModel(args: string[]): string | undefined {
@@ -443,6 +483,12 @@ export async function runClaudeCommand(
   let proxyHandle: ProxyHandle | null = null;
   let childEnv: NodeJS.ProcessEnv;
 
+  const proxyConfig = singleModelProxyConfig(activeProvider, selectedModel, parsed.fast);
+  if (!proxyConfig) {
+    p.log.error('Could not resolve a proxy route for the selected model.');
+    return 1;
+  }
+
   const usesAnthropicProxy = selectedModel.modelFormat === 'anthropic';
 
   // Static provider headers remain part of the proxied endpoint contract,
@@ -453,20 +499,11 @@ export async function runClaudeCommand(
     // for explicitly anonymous Anthropic endpoints.
     try {
       proxyHandle = await startProxy(
-        selectedModel.baseUrl ?? 'https://api.anthropic.com',
+        proxyConfig.upstreamUrl,
         selectedModel.id,
         trace,
         selectedModel.contextWindow,
-        {
-          providerId: activeProvider.id,
-          authType: activeProvider.authType,
-          oauthAccountId: activeProvider.oauthAccountId,
-          providerData: activeProvider.providerData,
-          modelFormat: 'anthropic',
-          anthropicAuthMode: selectedModel.anthropicAuthMode,
-          headers: activeProvider.headers,
-          pricingBoundary: selectedModel.pricingBoundary,
-        },
+        proxyConfig.sdk,
         launchApiKey ?? '',
         { effortPolicy: prefs.effortPolicy },
       );
@@ -486,29 +523,11 @@ export async function runClaudeCommand(
   } else {
     try {
       proxyHandle = await startProxy(
-        selectedModel.completionsUrl ?? '',
+        proxyConfig.upstreamUrl,
         selectedModel.id,
         trace,
         selectedModel.contextWindow,
-        {
-          npm: selectedModel.npm,
-          baseURL: selectedModel.apiBaseUrl,
-          upstreamModelId: selectedModel.upstreamModelId,
-          providerId: activeProvider.id,
-          authType: activeProvider.authType,
-          oauthAccountId: activeProvider.oauthAccountId,
-          supportedParameters: selectedModel.supportedParameters,
-          reasoning: selectedModel.reasoning,
-          interleavedReasoningField: selectedModel.interleavedReasoningField,
-          useResponsesLite: selectedModel.useResponsesLite,
-          processingMode: parsed.fast
-            && activeProvider.id === 'openai-oauth'
-            && activeProvider.authType === 'oauth'
-            ? 'fast'
-            : undefined,
-          headers: activeProvider.headers,
-          pricingBoundary: selectedModel.pricingBoundary,
-        },
+        proxyConfig.sdk,
         launchApiKey ?? '',
         { effortPolicy: prefs.effortPolicy },
       );

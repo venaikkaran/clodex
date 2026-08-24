@@ -270,10 +270,7 @@ export function buildDesiredPatchConfig(): DesiredPatchConfig {
 
   const meta = new Map<string, PatchModelMeta>();
   for (const provider of registry.providers) {
-    const models = provider.authType === 'oauth'
-      && (provider.templateId === 'openai' || provider.templateId === 'openai-oauth')
-      ? projectProviderCachedModels(provider)
-      : provider.modelsCache?.models ?? [];
+    const models = projectProviderCachedModels(provider);
     for (const model of models) {
       const npm = model.npm ?? provider.api.npm ?? '';
       const upstreamModelId = model.upstreamModelId ?? model.id;

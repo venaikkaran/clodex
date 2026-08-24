@@ -57,7 +57,13 @@ import {
   type InferenceResponsePhase,
 } from '../observability/trace-log.js';
 import type { JsonValue } from '../oauth/responses-websocket/types.js';
-import { ANTHROPIC_BETA_HEADER, normalizeBetaTokens } from '../anthropic-beta-policy.js';
+import {
+  ANTHROPIC_BETA_HEADER,
+  isAnthropicBetaHeaderName,
+  normalizeBetaTokens,
+  resolveOutboundBeta,
+  type OutboundBetaResolution,
+} from '../anthropic-beta-policy.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
@@ -394,15 +400,20 @@ function copyResponse(
 function requestHeadersWithoutProxyHeaders(
   req: http.IncomingMessage,
   rewrittenBody?: Buffer,
+  outboundBeta?: OutboundBetaResolution,
 ): string[] {
   const headers: string[] = [];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
     if (/^proxy-(authorization|connection)$/i.test(name)) continue;
     if (rewrittenBody && /^(content-encoding|content-length|transfer-encoding)$/i.test(name)) continue;
+    if (outboundBeta && isAnthropicBetaHeaderName(name)) continue;
     headers.push(name, req.rawHeaders[i + 1] ?? '');
   }
   if (rewrittenBody) headers.push('Content-Length', String(rewrittenBody.length));
+  if (outboundBeta && outboundBeta.source !== 'none') {
+    headers.push(ANTHROPIC_BETA_HEADER, outboundBeta.value);
+  }
   return headers;
 }
 
@@ -425,6 +436,7 @@ function forwardRawAnthropicRequest(
   },
   isLocalShutdown: () => boolean = () => false,
   rewrittenBody = false,
+  outboundBeta?: OutboundBetaResolution,
 ): Promise<void> {
   return new Promise(resolve => {
     const startedAt = Date.now();
@@ -488,7 +500,11 @@ function forwardRawAnthropicRequest(
       port: origin.port || 443,
       method: req.method,
       path: req.url,
-      headers: requestHeadersWithoutProxyHeaders(req, rewrittenBody ? rawBody : undefined),
+      headers: requestHeadersWithoutProxyHeaders(
+        req,
+        rewrittenBody ? rawBody : undefined,
+        outboundBeta,
+      ),
       servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
       rejectUnauthorized,
       agent,
@@ -1242,6 +1258,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
 
       let anthropicBody = rawBody;
       let rewrittenAnthropicBody = false;
+      let forwardedAnthropicRequest = parsed;
       if (parsed && isString(parsed.model)) {
         const npm = '@ai-sdk/anthropic';
         const reasoningMetadata = {
@@ -1266,6 +1283,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
             reasoningMetadata,
           );
           if (transformed !== parsed) {
+            forwardedAnthropicRequest = transformed;
             anthropicBody = Buffer.from(JSON.stringify(transformed));
             rewrittenAnthropicBody = true;
           }
@@ -1279,6 +1297,15 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           return;
         }
       }
+      const outboundBeta = forwardedAnthropicRequest && isString(forwardedAnthropicRequest.model)
+        ? resolveOutboundBeta(undefined, {
+            clientBeta: normalizeBetaTokens(req.headers['anthropic-beta']),
+            requestedModelId: isString(parsed?.model) ? parsed.model : undefined,
+            advertisedModelId: forwardedAnthropicRequest.model,
+            url: new URL(req.url ?? '/', anthropicOrigin).href,
+            body: forwardedAnthropicRequest,
+          })
+        : { source: 'none' } as const;
 
       await forwardRawAnthropicRequest(
         req,
@@ -1320,6 +1347,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           : undefined,
         () => shuttingDown,
         rewrittenAnthropicBody,
+        outboundBeta,
       );
       return;
     }
@@ -1331,6 +1359,12 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       anthropicOrigin,
       options.anthropicRejectUnauthorized ?? true,
       anthropicAgent,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { source: 'none' },
     );
   };
   const mitmServer = https.createServer({

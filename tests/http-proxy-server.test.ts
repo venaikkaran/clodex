@@ -705,6 +705,109 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     }
   });
 
+  it('recomputes first-party beta headers from the final body and endpoint', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const received: Array<{
+      path: string;
+      beta: string | undefined;
+      body: JsonObject;
+    }> = [];
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      received.push({
+        path: req.url ?? '',
+        beta: Array.isArray(req.headers['anthropic-beta'])
+          ? req.headers['anthropic-beta'].join(',')
+          : req.headers['anthropic-beta'],
+        body: JSON.parse(Buffer.concat(chunks).toString()),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
+      res.end('{}');
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      effortPolicy: 'down',
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const messageResponse = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages?source=test',
+        JSON.stringify({
+          model: 'claude-sonnet-4-6',
+          stream: true,
+          thinking: { type: 'enabled', budget_tokens: 4096, display: 'omitted' },
+          output_config: { effort: 'xhigh' },
+          tools: [{ name: 'lookup' }],
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+        {
+          'Anthropic-Beta': [
+            'interleaved-thinking-2025-05-14',
+            'thinking-token-count-2026-05-13',
+            'untrusted-beta',
+          ].join(','),
+        },
+      );
+      const countResponse = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages/count_tokens',
+        JSON.stringify({
+          model: 'claude-sonnet-4-6',
+          stream: true,
+          thinking: { type: 'adaptive', display: 'omitted' },
+          tools: [{ type: 'tool_search_tool_bm25_20251119' }],
+          messages: [{ role: 'user', content: 'count this' }],
+        }),
+        {
+          'anthropic-beta': [
+            'advanced-tool-use-2025-11-20',
+            'thinking-token-count-2026-05-13',
+            'untrusted-beta',
+          ].join(','),
+        },
+      );
+      const unknownResponse = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/unknown',
+        JSON.stringify({ model: 'claude-sonnet-4-6' }),
+        { 'anthropic-beta': 'untrusted-beta' },
+      );
+
+      expect(messageResponse).toContain('200 OK');
+      expect(countResponse).toContain('200 OK');
+      expect(unknownResponse).toContain('200 OK');
+      expect(received).toHaveLength(3);
+      expect(received[0]).toMatchObject({
+        path: '/v1/messages?source=test',
+        beta: 'thinking-token-count-2026-05-13',
+        body: {
+          thinking: { type: 'adaptive', display: 'omitted' },
+          output_config: { effort: 'high' },
+        },
+      });
+      expect(received[1]).toMatchObject({
+        path: '/v1/messages/count_tokens',
+        beta: 'advanced-tool-use-2025-11-20',
+      });
+      expect(received[2]).toMatchObject({ path: '/v1/unknown', beta: undefined });
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
+
   it('rejects unsupported first-party token-count effort under exact policy', async () => {
     const certificates = ensureHttpProxyCertificates();
     let upstreamRequests = 0;

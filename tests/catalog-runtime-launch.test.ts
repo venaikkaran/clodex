@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, it, vi } from 'bun:test';
+import type { ProxyRoute } from '../src/proxy/index.js';
+import { launchClaudeViaCatalog } from '../src/cli/catalog-runtime.js';
+import { createHoisted } from './test-helpers.js';
+
+const originalCompactionFlag = process.env.CLODEX_OPENAI_COMPACTION;
+
+const state = createHoisted(() => ({
+  // SAFETY: The launch mock records only ProxyRoute fixtures.
+  routes: [] as ProxyRoute[],
+  // SAFETY: The launch mock records the exact environment passed by production code.
+  launchEnv: undefined as NodeJS.ProcessEnv | undefined,
+  close: vi.fn(async () => undefined),
+}));
+
+vi.mock('../src/proxy/index.js', () => ({
+  startProxyCatalog: vi.fn(async (routes: ProxyRoute[]) => {
+    state.routes = routes;
+    return {
+      port: 3210,
+      token: 'proxy-token',
+      replaceCatalog: vi.fn(),
+      close: state.close,
+    };
+  }),
+}));
+
+vi.mock('../src/runtime/launch.js', () => ({
+  launchClaude: vi.fn(async (env: NodeJS.ProcessEnv) => {
+    state.launchEnv = env;
+    return 0;
+  }),
+}));
+
+vi.mock('../src/observability/trace-log.js', () => ({
+  prepareClaudeTraceLog: () => '/tmp/clodex-test-trace.log',
+  printTraceLog: vi.fn(),
+}));
+
+const nativeRoute: ProxyRoute = {
+  aliasId: 'claude-gpt-5-6-sol',
+  realModelId: 'gpt-5.6-sol',
+  displayName: 'GPT-5.6 Sol',
+  upstreamUrl: '',
+  apiKey: 'oauth-token',
+  modelFormat: 'openai',
+  contextWindow: 272_000,
+  npm: '@ai-sdk/openai',
+  providerId: 'openai-oauth',
+  authType: 'oauth',
+};
+
+const anthropicRoute: ProxyRoute = {
+  aliasId: 'claude-opus-4-6',
+  realModelId: 'claude-opus-4-6',
+  displayName: 'Claude Opus 4.6',
+  upstreamUrl: 'https://api.anthropic.com',
+  apiKey: 'anthropic-token',
+  modelFormat: 'anthropic',
+  contextWindow: 200_000,
+  providerId: 'anthropic',
+  authType: 'api',
+};
+
+async function launch(routes: ProxyRoute[]): Promise<void> {
+  await launchClaudeViaCatalog(routes, routes[0]!, [], routes[0]!.contextWindow, false, []);
+}
+
+afterEach(() => {
+  state.routes = [];
+  state.launchEnv = undefined;
+  state.close.mockClear();
+  if (originalCompactionFlag === undefined) delete process.env.CLODEX_OPENAI_COMPACTION;
+  else process.env.CLODEX_OPENAI_COMPACTION = originalCompactionFlag;
+});
+
+describe('catalog launch native compaction ownership', () => {
+  it('enables native compaction for every route in a compatible catalog', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '1';
+
+    await launch([
+      nativeRoute,
+      {
+        ...nativeRoute,
+        aliasId: 'claude-gpt-5-6-luna',
+        realModelId: 'gpt-5.6-luna',
+        useResponsesLite: true,
+      },
+    ]);
+
+    expect(state.routes.map(route => route.nativeCompaction)).toEqual([true, true]);
+    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBe('1');
+  });
+
+  it('disables native compaction on every route in a mixed catalog', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '1';
+
+    await launch([nativeRoute, anthropicRoute]);
+
+    expect(state.routes.map(route => route.nativeCompaction)).toEqual([false, false]);
+    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
+  });
+
+  it('disables native compaction on every route when the launch opts out', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '0';
+
+    await launch([nativeRoute, { ...nativeRoute, aliasId: 'claude-gpt-5-6-sol-alt' }]);
+
+    expect(state.routes.map(route => route.nativeCompaction)).toEqual([false, false]);
+    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
+  });
+});

@@ -346,11 +346,17 @@ function routingRevision(config: UserPreferences): string {
     && isUnsupportedEffortPolicy(config.effortPolicy)
     ? config.effortPolicy
     : DEFAULT_UNSUPPORTED_EFFORT_POLICY;
+  const modelContextModes = Object.entries(config.modelContextModes ?? {})
+    .filter(([, value]) => value === 'standard'
+      || value === 'max'
+      || (Number.isSafeInteger(value) && value > 0))
+    .toSorted(([left], [right]) => left.localeCompare(right));
   return JSON.stringify([
     config.favoriteModels ?? [],
     config.modelAliases ?? [],
     config.builtinModelOverrides ?? {},
     effortPolicy,
+    modelContextModes,
   ]);
 }
 

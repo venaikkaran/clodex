@@ -254,6 +254,7 @@ describe('buildDesiredPatchConfig', () => {
       templateId?: string;
       name?: string;
       npm?: string;
+      authType?: string;
     } = {},
   ): void {
     const providerId = provider.id ?? 'openai';
@@ -272,6 +273,7 @@ describe('buildDesiredPatchConfig', () => {
           templateId: provider.templateId ?? 'openai',
           name: provider.name ?? 'OpenAI',
           enabled: true,
+          authType: provider.authType,
           authRef: 'env:OPENAI_API_KEY',
           api: { npm: provider.npm ?? '@ai-sdk/openai' },
           modelsCache: {
@@ -332,6 +334,23 @@ describe('buildDesiredPatchConfig', () => {
       levels: ['low', 'medium', 'high'],
       defaultLevel: 'high',
     });
+  });
+
+  it('projects context metadata for a legacy OpenAI OAuth provider', () => {
+    writeInputs({
+      id: 'gpt-5.6-sol',
+      name: 'GPT-5.6 Sol',
+      contextWindow: 1_000_000,
+      modelFormat: 'openai',
+    }, {
+      id: 'openai-oauth',
+      templateId: 'legacy-openai',
+      authType: 'oauth',
+    });
+
+    const desired = buildDesiredPatchConfig();
+
+    expect(desired.config['clodex:openai-oauth:gpt-5.6-sol']?.context).toBe(258_400);
   });
 
   it('omits effort when enriched catalog metadata explicitly disables reasoning', () => {

@@ -21,6 +21,8 @@ import {
   savePreferences,
   setModelProfile,
 } from '../src/config/config.js';
+import { emptyRegistry, saveRegistry } from '../src/registry/index.js';
+import { withRegistryWriteLockSync } from '../src/registry/lock.js';
 import type { ModelProfile } from '../src/types.js';
 
 const profile: ModelProfile = {
@@ -94,6 +96,48 @@ describe('profile daemon reload', () => {
       '/tmp/clodex-cli.js',
     )).toBe(0);
     expect(loadPreferences().effortPolicy).toBe('down');
+    expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
+  });
+
+  it('reloads a running daemon after a context stop changes', async () => {
+    daemon.restart.mockResolvedValue(true);
+    const registry = emptyRegistry();
+    registry.providers.push({
+      id: 'openai-oauth',
+      templateId: 'openai',
+      name: 'OpenAI (ChatGPT)',
+      enabled: true,
+      authRef: 'keyring:provider:openai-oauth',
+      authType: 'oauth',
+      api: { npm: '@ai-sdk/openai' },
+      addedAt: '2026-08-24T00:00:00.000Z',
+      modelsCache: {
+        fetchedAt: '2026-08-24T00:00:00.000Z',
+        models: [{
+          id: 'gpt-5.6-sol',
+          name: 'GPT-5.6 Sol',
+          contextWindow: 272_000,
+          maxContextWindow: 872_000,
+          effectiveContextPercent: 95,
+          modelFormat: 'openai',
+          npm: '@ai-sdk/openai',
+        }],
+      },
+    });
+    withRegistryWriteLockSync(() => saveRegistry(registry));
+
+    expect(await runCatalogCommand(async () => {
+      return runModelsCommand({ context: 'openai-oauth:gpt-5.6-sol=max' });
+    }, '/tmp/clodex-cli.js')).toBe(0);
+    expect(loadPreferences().modelContextModes).toBeUndefined();
+    expect(daemon.restart).not.toHaveBeenCalled();
+
+    expect(await runCatalogCommand(async () => {
+      return runModelsCommand({ context: 'openai-oauth:gpt-5.6-sol=max', saveContext: true });
+    }, '/tmp/clodex-cli.js')).toBe(0);
+    expect(loadPreferences().modelContextModes).toEqual({
+      'openai-oauth:gpt-5.6-sol': 'max',
+    });
     expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
   });
 

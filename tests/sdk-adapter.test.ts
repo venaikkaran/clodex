@@ -684,7 +684,9 @@ describe('translateRequest', () => {
     expect(systemMessages).toHaveLength(1);
     expect(systemMessages[0]?.content).toBe('You are Claude Code.\nFollow the user instructions.');
   });
+});
 
+describe('translateRequest effort and cache policy', () => {
   it('maps output_config.effort to Google thinking budget without dropping includeThoughts', () => {
     const params = translateRequest({
       model: 'gemini-2.5-pro',

@@ -35,6 +35,7 @@ function routingPreferencesSnapshot(): string {
       favoriteModels: preferences.favoriteModels,
       modelAliases: preferences.modelAliases,
       builtinModelOverrides: preferences.builtinModelOverrides,
+      modelContextModes: preferences.modelContextModes,
       effortPolicy,
     });
   } catch {

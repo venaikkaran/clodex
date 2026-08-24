@@ -15,9 +15,17 @@ import {
 import { normalizeModelAliases } from '../models/aliases.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
+import {
+  contextLimitsFrom,
+  readContextStop,
+  resolveContextStop,
+} from '../models/context-modes.js';
+import { resolveContextWindow } from '../models/context-window.js';
 import { runPatchCommand } from '../patcher/index.js';
 import type { ProxyHandle } from '../proxy/index.js';
 import { loadRegistry } from '../registry/io.js';
+import { projectProviderCachedModels } from '../registry/materialize.js';
+import type { CachedModel } from '../registry/types.js';
 import type { BuiltinModelOverrides, FavoriteModel, UserPreferences } from '../types.js';
 import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
@@ -50,12 +58,7 @@ export interface ModelServiceDependencies {
   restoreFavorites: (expectedRevision: string, replacement: FavoriteModel[]) => boolean;
   loadRoutingRevision: () => string;
   saveEffortPolicy: (effortPolicy: UnsupportedEffortPolicy) => void;
-  loadModels: () => Array<{
-    id: string;
-    name: string;
-    contextWindow?: number;
-    modelFormat: string;
-  }>;
+  loadModels: () => CachedModel[];
   loadRoutes: () => Promise<LoadedHttpProxyRoutes>;
   liveAliases: (loaded: LoadedHttpProxyRoutes) => Parameters<ProxyHandle['replaceCatalog']>[2];
   applyPatch: () => Promise<number>;
@@ -88,7 +91,7 @@ function defaultDependencies(
     saveEffortPolicy: effortPolicy => savePreferences({ effortPolicy }),
     loadModels: () => {
       const provider = loadRegistry().providers.find(item => item.id === OPENAI_PROVIDER_ID);
-      return provider?.modelsCache?.models ?? [];
+      return provider ? projectProviderCachedModels(provider) : [];
     },
     loadRoutes: loadHttpProxyRoutes,
     liveAliases: loaded => liveProxyModelAliases(loaded),
@@ -128,14 +131,24 @@ export class DaemonClaudeModelService {
       effortPolicy: preferences.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
       models: this.dependencies.loadModels()
         .filter(model => model.modelFormat === 'openai')
-        .map(model => ({
-          providerId: OPENAI_PROVIDER_ID,
-          modelId: model.id,
-          name: model.name || model.id,
-          alias: aliases.get(model.id),
-          contextWindow: model.contextWindow,
-          enabled: enabled.has(model.id),
-        })),
+        .map(model => {
+          const stop = readContextStop(
+            preferences.modelContextModes,
+            OPENAI_PROVIDER_ID,
+            model.id,
+          );
+          return {
+            providerId: OPENAI_PROVIDER_ID,
+            modelId: model.id,
+            name: model.name || model.id,
+            alias: aliases.get(model.id),
+            contextWindow: resolveContextStop(
+              contextLimitsFrom(model, resolveContextWindow(model.id)),
+              stop,
+            ).effective,
+            enabled: enabled.has(model.id),
+          };
+        }),
     };
   }
 

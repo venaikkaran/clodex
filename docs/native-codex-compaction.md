@@ -16,12 +16,13 @@ Set the kill switch in the environment that launches Clodex:
 CLODEX_OPENAI_COMPACTION=0 clodex claude
 ```
 
-The default trigger is 350,000 input tokens, capped at 90% of a smaller model's
-advertised context window. A positive integer override can be used in
-production or tests:
+The trigger is 90% of the selected effective context window, capped at 350,000
+input tokens. A compatible GPT-5.6 Sol or Luna route uses 232,560 in standard
+mode and 350,000 in max mode. A positive integer override can be used in
+production or tests to lower that trigger; the 350,000 cap still applies:
 
 ```sh
-CLODEX_OPENAI_COMPACT_THRESHOLD=350000 \
+CLODEX_OPENAI_COMPACT_THRESHOLD=200000 \
 clodex claude
 ```
 

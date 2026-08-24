@@ -14,6 +14,8 @@ const modelSeeds = [
     id: 'gpt-5.6-sol',
     name: 'GPT-5.6 Sol',
     contextWindow: 272_000,
+    maxContextWindow: 872_000,
+    effectiveContextPercent: 95,
     modelFormat: 'openai',
   },
   {
@@ -72,6 +74,9 @@ function harness(
     preferences.modelAliases ?? [],
     preferences.builtinModelOverrides ?? {},
     preferences.effortPolicy ?? 'provider-default',
+    Object.entries(preferences.modelContextModes ?? {}).toSorted(([left], [right]) => (
+      left.localeCompare(right)
+    )),
   ]);
   const loadRoutes = vi.fn(async (): Promise<LoadedHttpProxyRoutes> => {
     const favorites = preferences.favoriteModels ?? [];
@@ -146,7 +151,7 @@ function harness(
 }
 
 describe('daemon Claude model service', () => {
-  it('reports OpenAI models, aliases, context windows, and enabled state', () => {
+  it('reports the standard effective context stop', () => {
     const { service } = harness([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     ]);
@@ -155,7 +160,7 @@ describe('daemon Claude model service', () => {
       expect.objectContaining({
         modelId: 'gpt-5.6-sol',
         alias: 'sol',
-        contextWindow: 272_000,
+        contextWindow: 258_400,
         enabled: true,
       }),
       expect.objectContaining({
@@ -163,6 +168,21 @@ describe('daemon Claude model service', () => {
         enabled: false,
       }),
     ]));
+  });
+
+  it('reports the saved max effective context stop', () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.replacePreferences({
+      ...state.preferences(),
+      modelContextModes: { 'openai-oauth:gpt-5.6-sol': 'max' },
+    });
+
+    expect(state.service.snapshot().models).toContainEqual(expect.objectContaining({
+      modelId: 'gpt-5.6-sol',
+      contextWindow: 828_400,
+    }));
   });
 
   it('changes only the daemon effort policy snapshot', () => {
@@ -335,6 +355,25 @@ describe('daemon Claude model service', () => {
     expect(state.preferences().modelAliases).toEqual([
       { name: 'newer', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
     ]);
+  });
+
+  it('does not publish routes after a concurrent context-stop update', async () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.applyPatch.mockImplementationOnce(async () => {
+      state.replacePreferences({
+        ...state.preferences(),
+        modelContextModes: { 'openai-oauth:gpt-5.6-sol': 'max' },
+      });
+      return 0;
+    });
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true))
+      .rejects.toThrow('Routing changed while the model catalog was updating');
+
+    expect(state.replaceCatalog).not.toHaveBeenCalled();
+    expect(state.publishBuiltinModelOverrides).not.toHaveBeenCalled();
   });
 
   it('recalculates native ownership when an incompatible model joins the live catalog', async () => {

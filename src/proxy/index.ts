@@ -1377,6 +1377,7 @@ export function startProxy(
     authType?: 'api' | 'oauth' | 'none';
     oauthAccountId?: string;
     providerData?: Record<string, ProviderDataValue>;
+    refreshToken?: ProxyRoute['refreshToken'];
     modelFormat?: 'anthropic' | 'openai';
     supportedParameters?: string[];
     reasoning?: boolean;
@@ -1408,6 +1409,7 @@ export function startProxy(
     authType: sdk?.authType,
     oauthAccountId: sdk?.oauthAccountId,
     providerData: sdk?.providerData,
+    refreshToken: sdk?.refreshToken,
     supportedParameters: sdk?.supportedParameters,
     reasoning: sdk?.reasoning,
     interleavedReasoningField: sdk?.interleavedReasoningField,
