@@ -8,10 +8,12 @@ import { URL } from 'node:url';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type {
   ProxyHandle,
+  ProxyModelAlias,
   ProxyRoute,
+  ProxyRequestOptimizer,
   ProxyRouteRequestResolver,
 } from '../proxy/index.js';
-import { startProxyCatalog } from '../proxy/index.js';
+import { proxyModelAliasLookupNames, startProxyCatalog } from '../proxy/index.js';
 import { getPatchReasoningCapabilities } from '../provider-factory.js';
 import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
@@ -201,7 +203,7 @@ export interface HttpProxyOptions {
   port?: number;
   routes: ProxyRoute[];
   /** Short incoming model names mapped to canonical adapter route ids. */
-  modelAliases?: ResolvedHttpProxyAlias[];
+  modelAliases?: Array<ProxyModelAlias & Partial<Pick<ResolvedHttpProxyAlias, 'displayName'>>>;
   /** Configured local model ids that must never fall through to Anthropic. */
   reservedModelIds?: string[];
   debug?: boolean;
@@ -236,6 +238,8 @@ export interface HttpProxyOptions {
     claudeAgentId?: string;
     endpoint: AnthropicMessagesEndpoint;
   }) => Promise<Buffer>;
+  /** Optionally rewrite translated requests inside the adapter. */
+  optimizeAdapterRequest?: ProxyRequestOptimizer;
 }
 
 function nodeErrorCode(error: Error): string | undefined {
@@ -265,6 +269,8 @@ function adapterNodeHeaders(
   };
   const sessionId = req.headers['x-claude-code-session-id'];
   if (isString(sessionId)) headers['x-claude-code-session-id'] = sessionId;
+  const agentId = req.headers['x-claude-code-agent-id'];
+  if (isString(agentId)) headers['x-claude-code-agent-id'] = agentId;
   const clientBeta = normalizeBetaTokens(req.headers['anthropic-beta']);
   if (clientBeta.length > 0) headers[ANTHROPIC_BETA_HEADER] = clientBeta.join(',');
   if (requestId) headers['x-relay-request-id'] = requestId;
@@ -284,6 +290,8 @@ function adapterFetchHeaders(
   });
   const sessionId = req.headers['x-claude-code-session-id'];
   if (isString(sessionId)) headers.set('x-claude-code-session-id', sessionId);
+  const agentId = req.headers['x-claude-code-agent-id'];
+  if (isString(agentId)) headers.set('x-claude-code-agent-id', agentId);
   const clientBeta = normalizeBetaTokens(req.headers['anthropic-beta']);
   if (clientBeta.length > 0) headers.set(ANTHROPIC_BETA_HEADER, clientBeta.join(','));
   if (requestId) headers.set('x-relay-request-id', requestId);
@@ -298,6 +306,13 @@ export interface HttpProxyHandle {
   modelIds: string[];
   inferenceLogPath?: string;
   webSocketDiagnosticsLogPath?: string;
+  /** Atomically replace both translated-adapter and outer selective routes. */
+  replaceCatalog: (
+    routes: ProxyRoute[],
+    defaultAliasId: string,
+    modelAliases?: ProxyModelAlias[],
+    reservedModelIds?: string[],
+  ) => void;
   close: () => Promise<void>;
 }
 
@@ -1048,28 +1063,59 @@ function forwardPlainHttp(req: http.IncomingMessage, res: http.ServerResponse): 
   req.pipe(upstream);
 }
 
+interface HttpProxyCatalogState {
+  routesById: ReadonlyMap<string, ProxyRoute>;
+  reservedModelIds: ReadonlySet<string>;
+  unavailableAliasReasons: ReadonlyMap<string, string>;
+  modelIds: string[];
+}
+
+function createHttpProxyCatalogState(
+  routes: ProxyRoute[],
+  modelAliases: ProxyModelAlias[] = [],
+  additionalReservedModelIds: string[] = [],
+): HttpProxyCatalogState {
+  const routesById = new Map(
+    routes.map(route => [normalizeRouteLookupId(route.aliasId), route] as const),
+  );
+  const reservedModelIds = new Set(
+    additionalReservedModelIds.map(normalizeRouteLookupId),
+  );
+  const unavailableAliasReasons = new Map<string, string>();
+  const activeAliasNames: string[] = [];
+
+  for (const alias of modelAliases) {
+    const lookupNames = proxyModelAliasLookupNames(alias);
+    for (const lookupName of lookupNames) reservedModelIds.add(lookupName);
+    if (alias.unavailableReason !== undefined) {
+      for (const lookupName of lookupNames) {
+        unavailableAliasReasons.set(lookupName, alias.unavailableReason);
+      }
+      continue;
+    }
+    if (alias.routeId === undefined) continue;
+    const route = routesById.get(normalizeRouteLookupId(alias.routeId));
+    if (!route) continue;
+    routesById.set(normalizeRouteLookupId(alias.name), route);
+    activeAliasNames.push(alias.name);
+  }
+
+  return {
+    routesById,
+    reservedModelIds,
+    unavailableAliasReasons,
+    modelIds: [...activeAliasNames, ...routes.map(route => route.aliasId)],
+  };
+}
+
 export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpProxyHandle> {
   const reportEffortDiagnostic = createEffortDiagnosticReporter();
   const certificates = ensureHttpProxyCertificates();
-  const routesById = new Map<string, ProxyRoute>();
-  const reservedModelIds = new Set<string>();
-  for (const route of options.routes) {
-    routesById.set(normalizeRouteLookupId(route.aliasId), route);
-  }
-  for (const alias of options.modelAliases ?? []) {
-    const aliasId = normalizeRouteLookupId(alias.name);
-    reservedModelIds.add(aliasId);
-    for (const sourceName of alias.sourceNames ?? []) {
-      reservedModelIds.add(normalizeRouteLookupId(sourceName));
-      reservedModelIds.add(normalizeRouteLookupId(sourceName.trim()));
-    }
-    const route = routesById.get(normalizeRouteLookupId(alias.routeId));
-    if (!route) continue;
-    routesById.set(aliasId, route);
-  }
-  for (const modelId of options.reservedModelIds ?? []) {
-    reservedModelIds.add(normalizeRouteLookupId(modelId));
-  }
+  let catalog = createHttpProxyCatalogState(
+    options.routes,
+    options.modelAliases,
+    options.reservedModelIds,
+  );
   const anthropicOrigin = new URL(options.anthropicOrigin ?? 'https://api.anthropic.com');
   const anthropicProxyUrl = outboundProxyUrlForTarget(anthropicOrigin.href);
   let anthropicAgent: ReturnType<typeof outboundHttpProxyAgent>;
@@ -1086,9 +1132,12 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       options.modelAliases,
       options.resolveRouteForRequest,
       0,
+      options.optimizeAdapterRequest,
       undefined,
-      undefined,
-      { effortPolicy: options.effortPolicy },
+      {
+        effortPolicy: options.effortPolicy,
+        allowDefaultRouteFallback: false,
+      },
     );
   }
   const adapterAgent = adapter ? new http.Agent({ keepAlive: true }) : undefined;
@@ -1101,6 +1150,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
     res: http.ServerResponse,
   ): Promise<void> => {
     options.onMitmResponse?.(res);
+    const requestCatalog = catalog;
     // Bun's node:https compatibility layer does not always turn an inbound
     // `Connection: close` into a full TLS close after ServerResponse finishes.
     // Honor the HTTP/1.1 contract explicitly so completed Claude requests do
@@ -1137,7 +1187,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         parsed = request;
         if (encodedRequestBody) adapterBody = Buffer.from(decodedBody);
         if (isString(request.model)) {
-          route = routesById.get(normalizeRouteLookupId(request.model));
+          route = requestCatalog.routesById.get(normalizeRouteLookupId(request.model));
         }
       } catch {
         if (encodedRequestBody) {
@@ -1164,11 +1214,14 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       const requestedModel = isString(parsed?.model) ? parsed.model : undefined;
       const unresolvedRoutedModel = !route && requestedModel !== undefined && (
         normalizeRouteLookupId(requestedModel).startsWith(HTTP_PROXY_MODEL_PREFIX)
-        || reservedModelIds.has(normalizeRouteLookupId(requestedModel))
+        || requestCatalog.reservedModelIds.has(normalizeRouteLookupId(requestedModel))
       );
 
       if (unresolvedRoutedModel) {
-        const message = routeUnavailableMessage(requestedModel);
+        const message = routeUnavailableMessage(
+          requestedModel,
+          requestCatalog.unavailableAliasReasons.get(normalizeRouteLookupId(requestedModel)),
+        );
         if (messagesEndpoint === 'messages' && options.inferenceLogPath) {
           writeInferenceRouteUnavailableLog(options.inferenceLogPath, {
             requestId,
@@ -1511,12 +1564,24 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
     host: options.host ?? '127.0.0.1',
     port: address.port,
     caCertPath: certificates.caCertPath,
-    modelIds: [
-      ...(options.modelAliases ?? []).map(alias => alias.name),
-      ...options.routes.map(route => route.aliasId),
-    ],
+    get modelIds() {
+      return catalog.modelIds;
+    },
     inferenceLogPath: options.inferenceLogPath,
     webSocketDiagnosticsLogPath: options.webSocketDiagnosticsLogPath,
+    replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases, nextReservedModelIds) => {
+      const nextCatalog = createHttpProxyCatalogState(
+        nextRoutes,
+        nextModelAliases,
+        nextReservedModelIds,
+      );
+      if ((adapter === null) !== (nextRoutes.length === 0)) {
+        throw new Error('Changing between passthrough-only and translated proxy mode requires a restart');
+      }
+      // Update the adapter before publishing the matching outer routing snapshot.
+      adapter?.replaceCatalog(nextRoutes, nextDefaultAliasId, nextModelAliases);
+      catalog = nextCatalog;
+    },
     close: async () => {
       shuttingDown = true;
       shutdownController.abort(new Error('Local proxy shutdown'));

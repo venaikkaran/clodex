@@ -44,7 +44,7 @@ describe('HTTP proxy startup model list', () => {
     expect(lines[1]).toContain('GPT-5.6 Sol (OpenAI (ChatGPT)) (272K context)');
   });
 
-  it('disables adapter compaction because proxy mode also permits Anthropic passthrough', () => {
+  it('preserves each translated route compaction policy', () => {
     const route: ProxyRoute = {
       aliasId: 'clodex:openai-oauth:gpt-5.6-sol',
       realModelId: 'gpt-5.6-sol',
@@ -56,6 +56,7 @@ describe('HTTP proxy startup model list', () => {
       providerId: 'openai-oauth',
       authType: 'oauth',
       contextWindow: 400_000,
+      nativeCompaction: true,
     };
     const loaded: LoadedHttpProxyRoutes = {
       routes: [route],
@@ -74,8 +75,9 @@ describe('HTTP proxy startup model list', () => {
       '/tmp/inference.jsonl',
     );
 
-    expect(options.routes).toEqual([{ ...route, nativeCompaction: false }]);
-    expect(route.nativeCompaction).toBeUndefined();
+    expect(options.routes).toEqual([route]);
+    expect(options.routes[0]).not.toBe(route);
+    expect(options.routes[0]?.nativeCompaction).toBe(true);
   });
 
   it('keeps Claude compaction for direct wrappers and records the proxy lifecycle', async () => {
@@ -181,7 +183,18 @@ describe('HTTP proxy startup model list', () => {
       host: '127.0.0.1',
       port: 17645,
       routes: [],
-      modelAliases: [],
+      modelAliases: [
+        expect.objectContaining({
+          name: 'orbit',
+          savedName: ' Orbit ',
+          unavailableReason: 'conflicting targets',
+        }),
+        expect.objectContaining({
+          name: 'orbit',
+          savedName: 'ORBIT',
+          unavailableReason: 'conflicting targets',
+        }),
+      ],
       inferenceLogPath: '/tmp/inference.jsonl',
     });
     expect(options.reservedModelIds).toHaveLength(4);

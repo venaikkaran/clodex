@@ -57,4 +57,39 @@ describe('live proxy catalog replacement', () => {
       await handle.close();
     }
   });
+
+  it('can disable legacy fallback for an internal selective-proxy adapter', async () => {
+    const sol = route('sol');
+    const handle = await startProxyCatalog(
+      [sol],
+      sol.aliasId,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      { allowDefaultRouteFallback: false },
+    );
+    try {
+      const response = await fetch(`http://127.0.0.1:${handle.port}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': handle.token,
+        },
+        body: JSON.stringify({
+          model: 'claude-native-unknown',
+          messages: [{ role: 'user', content: 'hello' }],
+        }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("'claude-native-unknown' is unavailable");
+    } finally {
+      await handle.close();
+    }
+  });
 });

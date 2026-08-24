@@ -370,12 +370,15 @@ it('preserves an existing custom CA in the child trust bundle', () => {
   it('sends Grok requests through Secondwind before provider translation', async () => {
     const certificates = ensureHttpProxyCertificates();
     let adapterBody = '';
+    let adapterAgentId: string | undefined;
     const observed: JsonObject[] = [];
     const adapterServer = http.createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', chunk => chunks.push(Buffer.from(chunk)));
       await once(req, 'end');
       adapterBody = Buffer.concat(chunks).toString();
+      // SAFETY: The test sends this header as one string value.
+      adapterAgentId = req.headers['x-claude-code-agent-id'] as string | undefined;
       res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
       res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
     });
@@ -431,6 +434,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         model: route.aliasId,
         messages: [{ role: 'user', content: 'optimized' }],
       });
+      expect(adapterAgentId).toBe('agent-7');
       expect(observed).toHaveLength(1);
       expect(observed[0]).toMatchObject({
         route,
@@ -440,6 +444,72 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       });
     } finally {
       await proxy.close();
+    }
+  });
+
+  it('replaces the adapter before publishing a new outer routing snapshot', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const sol = {
+      aliasId: 'clodex:test:sol',
+      realModelId: 'sol',
+      displayName: 'Sol',
+      upstreamUrl: '',
+      apiKey: 'unused',
+      modelFormat: 'openai' as const,
+      npm: '@ai-sdk/openai-compatible',
+      providerId: 'test',
+    };
+    const luna = { ...sol, aliasId: 'clodex:test:luna', realModelId: 'luna', displayName: 'Luna' };
+    const adapterServer = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end('{"type":"message","content":[]}');
+    });
+    const adapterPort = await listen(adapterServer);
+    let modelIdsDuringAdapterUpdate: string[] = [];
+    let proxy!: Awaited<ReturnType<typeof startHttpProxy>>;
+    proxy = await startHttpProxy({
+      routes: [sol],
+      modelAliases: [{ name: 'sol', routeId: sol.aliasId }],
+      adapterHandle: {
+        port: adapterPort,
+        token: 'adapter-token',
+        replaceCatalog: () => {
+          modelIdsDuringAdapterUpdate = [...proxy.modelIds];
+        },
+        close: async () => {},
+      },
+    });
+
+    try {
+      proxy.replaceCatalog([luna], luna.aliasId, [
+        { name: 'luna', routeId: luna.aliasId },
+        { name: 'sol', savedName: 'Sol', unavailableReason: 'target disabled' },
+      ]);
+
+      expect(modelIdsDuringAdapterUpdate).toEqual(['sol', sol.aliasId]);
+      expect(proxy.modelIds).toEqual(['luna', luna.aliasId]);
+
+      const disabled = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'Sol', messages: [] }),
+      );
+      expect(disabled).toContain('400 Bad Request');
+      expect(disabled).toContain('target disabled');
+
+      const active = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'luna', messages: [] }),
+      );
+      expect(active).toContain('200 OK');
+    } finally {
+      await proxy.close();
+      adapterServer.closeAllConnections();
+      adapterServer.close();
     }
   });
 

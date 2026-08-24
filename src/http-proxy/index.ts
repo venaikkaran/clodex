@@ -164,12 +164,13 @@ export function buildConfiguredHttpProxyOptions(
   resolveRouteForRequest?: ProxyRouteRequestResolver,
   adapterHandle?: ProxyHandle,
   optimizeTranslatedRequest?: HttpProxyOptions['optimizeTranslatedRequest'],
+  optimizeAdapterRequest?: HttpProxyOptions['optimizeAdapterRequest'],
 ): HttpProxyOptions {
   return {
     host: '127.0.0.1',
     port,
-    routes: loaded.routes.map(route => ({ ...route, nativeCompaction: false })),
-    modelAliases: loaded.aliases,
+    routes: loaded.routes.map(route => ({ ...route })),
+    modelAliases: liveProxyModelAliases(loaded),
     reservedModelIds: [...new Set([
       ...loaded.aliases.flatMap(alias => alias.sourceNames ?? []),
       ...loaded.unavailableAliases.map(alias => alias.name),
@@ -185,6 +186,7 @@ export function buildConfiguredHttpProxyOptions(
     resolveRouteForRequest,
     adapterHandle,
     optimizeTranslatedRequest,
+    optimizeAdapterRequest,
     effortPolicy: loaded.effortPolicy,
   };
 }
@@ -215,6 +217,7 @@ async function startConfiguredHttpProxy(
   resolveRouteForRequest?: ProxyRouteRequestResolver,
   adapterHandle?: ProxyHandle,
   optimizeTranslatedRequest?: HttpProxyOptions['optimizeTranslatedRequest'],
+  optimizeAdapterRequest?: HttpProxyOptions['optimizeAdapterRequest'],
 ): Promise<{ handle: HttpProxyHandle; loaded: LoadedHttpProxyRoutes }> {
   const loaded = await loadHttpProxyRoutes();
   const handle = await startHttpProxy(buildConfiguredHttpProxyOptions(
@@ -227,6 +230,7 @@ async function startConfiguredHttpProxy(
     resolveRouteForRequest,
     adapterHandle,
     optimizeTranslatedRequest,
+    optimizeAdapterRequest,
   ));
   handle.caCertPath = ensureHttpProxyCaBundle(
     handle.caCertPath,

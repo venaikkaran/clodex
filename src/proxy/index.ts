@@ -553,7 +553,7 @@ export type ProxyRequestOptimizer = (
   context: ProxyRequestOptimizationContext,
 ) => Promise<Buffer>;
 
-function configuredAliasLookupNames(alias: ProxyModelAlias): string[] {
+export function proxyModelAliasLookupNames(alias: ProxyModelAlias): string[] {
   const sourceNames = [
     alias.name,
     ...(alias.savedName === undefined ? [] : [alias.savedName]),
@@ -582,11 +582,11 @@ function createProxyCatalogState(
     throw new Error('Proxy catalog requires at least one route');
   }
   const byAlias = new Map(routes.map(route => [normalizeRouteLookupId(route.aliasId), route]));
-  const configuredAliasNames = new Set(modelAliases.flatMap(configuredAliasLookupNames));
+  const configuredAliasNames = new Set(modelAliases.flatMap(proxyModelAliasLookupNames));
   const unavailableAliasReasons = new Map(
     modelAliases
       .filter(alias => alias.unavailableReason !== undefined)
-      .flatMap(alias => configuredAliasLookupNames(alias).map(name => (
+      .flatMap(alias => proxyModelAliasLookupNames(alias).map(name => (
         [name, alias.unavailableReason!] as const
       ))),
   );
@@ -743,7 +743,11 @@ export async function startProxyCatalog(
   port = 0,
   optimizeRequest?: ProxyRequestOptimizer,
   shouldLogWebSocketDiagnostic?: (event: ResponsesWebSocketDiagnosticEvent) => boolean,
-  options: { effortPolicy?: UnsupportedEffortPolicy } = {},
+  options: {
+    effortPolicy?: UnsupportedEffortPolicy;
+    /** Legacy callers may send an unresolved model id and use the catalog default. */
+    allowDefaultRouteFallback?: boolean;
+  } = {},
 ): Promise<ProxyHandle> {
   const effortPolicy = options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY;
   const proxyToken = getOrCreateProxyToken();
@@ -856,7 +860,11 @@ export async function startProxyCatalog(
           normalizeRouteLookupId(originalModel).startsWith('clodex:')
           || requestCatalog.configuredAliasNames.has(normalizeRouteLookupId(originalModel))
         );
-      if (!resolvedRoute && configuredModelUnavailable) {
+      if (
+        !resolvedRoute
+        && isString(originalModel)
+        && (configuredModelUnavailable || options.allowDefaultRouteFallback === false)
+      ) {
         anthropicError(
           res,
           400,
