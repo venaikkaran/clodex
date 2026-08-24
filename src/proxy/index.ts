@@ -26,11 +26,11 @@ import {
   UpstreamUnreachableError,
 } from '../transport/upstream-forward.js';
 import {
-  CLAUDE_CODE_CLI_VERSION,
-  injectClaudeCodeBillingSystemLine,
-  injectClaudeIdentity,
-  selectBetaFlags,
-} from '../oauth/claude-identity.js';
+  normalizeBetaTokens,
+  resolveCapabilityBetaTokens,
+  resolveNativeIdentitySuppression,
+  type AnthropicCapabilityRouteFacts,
+} from '../anthropic-beta-policy.js';
 import {
   createLanguageModel,
   getPatchReasoningCapabilities,
@@ -47,11 +47,9 @@ import {
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
 import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
-import type {
-  JsonValue,
-  ResponsesWebSocketDiagnosticEvent,
-} from '../oauth/responses-websocket/types.js';
+import type { JsonValue, ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
 import type { ProviderDataValue } from '../types.js';
+import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -90,6 +88,7 @@ import { resolveContextWindow } from '../models/context-window.js';
 import { getOrCreateProxyToken } from './token.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
 import { waitForHttpListener } from '../transport/listener-ready.js';
+import { canonicalAnthropicBaseUrl } from '../registry/url-security.js';
 import type { ApiProcessingMode } from '../daemon/api-pricing.js';
 import {
   RESPONSE_STREAM_MAX_RETRIES,
@@ -409,6 +408,8 @@ export interface ProxyRoute {
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
   compatibility?: ModelRuntimeCompatibility;
+  /** Proven template authority for a non-default Anthropic auth envelope. */
+  anthropicAuthMode?: AnthropicAuthMode;
   /** Static headers sent on every upstream request (e.g. a plan/auth-tracking header a custom endpoint requires). */
   headers?: Record<string, string>;
 }
@@ -479,6 +480,19 @@ export function aliasModelId(realId: string, providerId: string): string {
 /** Resolve catalog alias when Claude Code or legacy registry ids differ by prefix/suffix. */
 function lookupRoute(byAlias: Map<string, ProxyRoute>, id: string): ProxyRoute | undefined {
   return byAlias.get(normalizeRouteLookupId(id));
+}
+
+function anthropicRouteCapability(
+  req: Request,
+  requestedModelId: string | undefined,
+  route: ProxyRoute,
+): AnthropicCapabilityRouteFacts {
+  return {
+    clientBeta: normalizeBetaTokens(req.headers.get('anthropic-beta') ?? undefined),
+    requestedModelId,
+    advertisedModelId: route.aliasId,
+    advertisedContextWindow: route.contextWindow,
+  };
 }
 
 /** Short alias name → route id, resolvable in request bodies alongside route aliasIds. */
@@ -818,6 +832,15 @@ export async function startProxyCatalog(
         return;
       }
 
+      let upstreamUrl = route.upstreamUrl;
+      if (route.modelFormat === 'anthropic') {
+        upstreamUrl = canonicalAnthropicBaseUrl(upstreamUrl) ?? '';
+        if (!upstreamUrl) {
+          anthropicError(res, 400, 'Invalid provider baseUrl: expected a safe credential URL');
+          return;
+        }
+      }
+
       let apiKey = route.apiKey;
       if (route.authType === 'oauth' && route.refreshToken) {
         try {
@@ -833,7 +856,6 @@ export async function startProxyCatalog(
           return;
         }
       }
-      const upstreamUrl = route.upstreamUrl;
       const routeAuthType = route.authType ?? 'api';
 
       plog(() =>
@@ -848,16 +870,23 @@ export async function startProxyCatalog(
           return;
         }
 
-        const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
         const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
         if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages/count_tokens`;
+        const capability = anthropicRouteCapability(req, isString(originalModel) ? originalModel : undefined, route);
+        const suppression = resolveNativeIdentitySuppression(upstreamUrl);
+        plog(() =>
+          `anthropic token-count: model=${route.realModelId}, auth=${routeAuthType}, `
+          + `native-identity=suppressed(${suppression.reason}), `
+          + `capability-beta=${resolveCapabilityBetaTokens({ ...capability, url: targetUrl, body: forwardBody }).join('|') || 'none'}`,
+        );
         try {
           await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, false, {
-            inboundBeta,
             authType: routeAuthType,
+            anthropicAuthMode: route.anthropicAuthMode,
             log: message => plog(message),
             extraHeaders: route.headers,
+            capability,
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
@@ -877,34 +906,24 @@ export async function startProxyCatalog(
       }
 
       if (route.modelFormat === 'anthropic') {
-        const inboundBeta = req.headers.get('anthropic-beta') ?? undefined;
         const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
         if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages`;
-        const isOAuth = routeAuthType === 'oauth';
-
-        let effectiveBeta = inboundBeta;
-        let claudeCodeSessionId: string | undefined;
-        if (isOAuth) {
-          // Identity injection and beta selection for Claude Code OAuth.
-          const seed = route.providerId ?? route.realModelId;
-          const identity = injectClaudeIdentity(forwardBody, route.providerData, seed);
-          if (route.providerId === 'claude-code') injectClaudeCodeBillingSystemLine(forwardBody);
-          claudeCodeSessionId = identity.sessionId;
-          effectiveBeta = selectBetaFlags(forwardBody, route.realModelId, inboundBeta);
-          plog(() => `anthropic-oauth: model=${route.realModelId}, beta=${effectiveBeta}`);
-          plog(() => `anthropic-oauth headers: user-agent=claude-cli/${CLAUDE_CODE_CLI_VERSION} x-app=cli session-header=${claudeCodeSessionId ? 'set' : 'missing'}`);
-        } else {
-          plog(() => `anthropic-passthrough: model=${route.realModelId}, stream=${clientWantsStream}`);
-        }
+        const capability = anthropicRouteCapability(req, isString(originalModel) ? originalModel : undefined, route);
+        const suppression = resolveNativeIdentitySuppression(upstreamUrl);
+        plog(() =>
+          `anthropic-passthrough: model=${route.realModelId}, stream=${clientWantsStream}, `
+          + `auth=${routeAuthType}, native-identity=suppressed(${suppression.reason}), `
+          + `capability-beta=${resolveCapabilityBetaTokens({ ...capability, url: targetUrl, body: forwardBody }).join('|') || 'none'}`,
+        );
 
         try {
           await relayAnthropicMessages(res, targetUrl, forwardBody, apiKey, clientWantsStream, {
-            inboundBeta: effectiveBeta,
             authType: routeAuthType,
+            anthropicAuthMode: route.anthropicAuthMode,
             log: message => plog(message),
-            claudeCodeSessionId,
             extraHeaders: route.headers,
+            capability,
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
@@ -1299,6 +1318,7 @@ export function startProxy(
     interleavedReasoningField?: string;
     useResponsesLite?: boolean;
     compatibility?: ModelRuntimeCompatibility;
+    anthropicAuthMode?: AnthropicAuthMode;
     processingMode?: ApiProcessingMode;
     headers?: Record<string, string>;
   },
@@ -1326,6 +1346,7 @@ export function startProxy(
     interleavedReasoningField: sdk?.interleavedReasoningField,
     useResponsesLite: sdk?.useResponsesLite,
     compatibility: sdk?.compatibility,
+    anthropicAuthMode: sdk?.anthropicAuthMode,
     processingMode: sdk?.processingMode,
     headers: sdk?.headers,
   }], clientModelId, debug, undefined, undefined, undefined, undefined, undefined, 0, undefined, undefined, options);

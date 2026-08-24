@@ -7,6 +7,7 @@ import { maskGatewayModelId } from './vendor-mask.js';
 import type { FreeStatus } from '../models/free-models.js';
 import type { ModelAlias, ProviderDataValue } from '../types.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
+import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 
 export interface GatewayModelOptions {
   maskGatewayIds?: boolean;
@@ -46,6 +47,8 @@ export interface ServerModelInfo {
   /** Backend capability: model requires the Responses-Lite request shape (x-openai-internal-codex-responses-lite). */
   useResponsesLite?: boolean;
   compatibility?: ModelRuntimeCompatibility;
+  /** Proven template authority for a non-default Anthropic auth envelope. */
+  anthropicAuthMode?: AnthropicAuthMode;
   /** Fallback reasoning effort when the client omits output_config.effort. */
   defaultEffort?: string;
   contextWindow?: number;

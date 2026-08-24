@@ -6,6 +6,7 @@ import { VERSION } from '../constants.js';
 import { isString } from '../runtime/type-guards.js';
 import { postOAuthRefresh } from './refresh-http.js';
 import { startCallbackServer } from './callback-server.js';
+import { fetchWithoutRedirects } from '../redirect-policy.js';
 
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const ISSUER = 'https://auth.openai.com';
@@ -60,7 +61,7 @@ export function extractOpenAiEmail(tokens: OAuthTokenResponse): string | undefin
 }
 
 async function requestOpenAiDeviceCode(): Promise<OpenAiDeviceCodeData> {
-  const response = await fetch(`${ISSUER}/api/accounts/deviceauth/usercode`, {
+  const response = await fetchWithoutRedirects(`${ISSUER}/api/accounts/deviceauth/usercode`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -89,7 +90,7 @@ async function pollOpenAiDeviceCodeToken(
   const deadline = now() + positiveSecondsToMs(deviceData.expires_in, DEVICE_CODE_DEFAULT_EXPIRES_MS);
 
   while (now() < deadline) {
-    const response = await fetch(`${ISSUER}/api/accounts/deviceauth/token`, {
+    const response = await fetchWithoutRedirects(`${ISSUER}/api/accounts/deviceauth/token`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -104,7 +105,7 @@ async function pollOpenAiDeviceCodeToken(
     if (response.ok) {
       // SAFETY: A successful polling response contains the authorization exchange fields.
       const data = await response.json() as { authorization_code: string; code_verifier: string };
-      const tokenResponse = await fetch(`${ISSUER}/oauth/token`, {
+      const tokenResponse = await fetchWithoutRedirects(`${ISSUER}/oauth/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({

@@ -712,6 +712,7 @@ describe('createLanguageModel', () => {
     expect(createOpenAI).toHaveBeenCalledWith({
       apiKey: 'provider-key',
       headers: { 'X-Plan': 'paid' },
+      fetch: expect.any(Function),
     });
     expect(responses).toHaveBeenCalledWith('authenticated-model');
   });
@@ -727,7 +728,10 @@ describe('createLanguageModel', () => {
       baseURL: 'https://api.anthropic.com',
     }, { createAnthropic: /* SAFETY: The mock implements the required provider factory. */ createAnthropic as never });
 
-    expect(createAnthropic).toHaveBeenCalledWith({ apiKey: 'test-key' });
+    expect(createAnthropic).toHaveBeenCalledWith({
+      apiKey: 'test-key',
+      fetch: expect.any(Function),
+    });
     expect(createAnthropic).not.toHaveBeenCalledWith(
       expect.objectContaining({ baseURL: 'https://api.anthropic.com' }),
     );
@@ -747,10 +751,11 @@ describe('createLanguageModel', () => {
     expect(createAnthropic).toHaveBeenCalledWith({
       apiKey: 'test-key',
       baseURL: 'https://proxy.example.com/v1',
+      fetch: expect.any(Function),
     });
   });
 
-  it('routes Claude Code Anthropic OAuth through Bearer auth with compatibility headers', async () => {
+  it('routes generic Anthropic OAuth through Bearer auth without native identity headers', async () => {
     const anthropicFactory = vi.fn((modelId: string) => ({ modelId, provider: 'anthropic-oauth' }));
     const createAnthropic = vi.fn(() => anthropicFactory);
 
@@ -765,11 +770,7 @@ describe('createLanguageModel', () => {
 
     expect(createAnthropic).toHaveBeenCalledWith({
       authToken: 'oauth-token',
-      headers: expect.objectContaining({
-        'User-Agent': 'claude-cli/2.1.195 (external, cli)',
-        'x-app': 'cli',
-        'X-Claude-Code-Session-Id': expect.any(String),
-      }),
+      fetch: expect.any(Function),
     });
     expect(createAnthropic).not.toHaveBeenCalledWith(
       expect.objectContaining({ apiKey: 'oauth-token' }),
@@ -794,6 +795,7 @@ describe('createLanguageModel', () => {
       name: 'custom-zai',
       apiKey: 'sk-test',
       baseURL: 'https://api.z.ai/api/coding/paas/v4',
+      fetch: expect.any(Function),
       headers: { 'X-Plan': 'coding' },
     });
   });
@@ -885,7 +887,46 @@ describe('createLanguageModel', () => {
     expect(createAnthropic).toHaveBeenCalledWith({
       apiKey: 'sk-test',
       baseURL: 'https://api.z.ai/api/anthropic/v1',
+      fetch: expect.any(Function),
       headers: { 'X-Plan': 'coding' },
     });
+  });
+
+  it('reasserts only configured Anthropic betas at the final SDK wire boundary', async () => {
+    const anthropicFactory = vi.fn((modelId: string) => ({ modelId }));
+    const createAnthropic = vi.fn(() => anthropicFactory);
+    const transport = vi.fn(async () => new Response(null, { status: 204 }));
+    stubTestGlobal('fetch', Object.assign(transport, { preconnect: fetch.preconnect }));
+    try {
+      await createLanguageModel({
+        npm: '@ai-sdk/anthropic',
+        modelId: 'claude-sonnet-4-6',
+        apiKey: 'sk-test',
+        baseURL: 'https://proxy.example',
+        headers: {
+          'Anthropic-Beta': 'Cfg-C',
+          Authorization: 'Bearer configured-secret',
+        },
+      }, { createAnthropic: /* SAFETY: The mock implements the required provider factory. */ createAnthropic as never });
+
+      // SAFETY: The mock captures the provider options supplied by createLanguageModel.
+      const options = createAnthropic.mock.calls[0]?.[0] as {
+        fetch: typeof fetch;
+        headers: Record<string, string>;
+      };
+      expect(options.headers).toEqual({ 'anthropic-beta': 'Cfg-C' });
+      await options.fetch('https://proxy.example/v1/messages', {
+        headers: {
+          'anthropic-beta': 'sdk-generated,Client-Beta',
+          Authorization: 'Bearer sdk-owned',
+        },
+      });
+      const sentHeaders = new Headers(transport.mock.calls[0]?.[1]?.headers);
+      expect(sentHeaders.get('anthropic-beta')).toBe('Cfg-C');
+      expect(sentHeaders.get('authorization')).toBe('Bearer sdk-owned');
+      expect(transport.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' });
+    } finally {
+      restoreTestGlobals();
+    }
   });
 });

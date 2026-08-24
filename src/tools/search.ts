@@ -9,7 +9,7 @@ import { isObject, isString } from '../runtime/type-guards.js';
 import type { AnthropicRequestMessage, AnthropicToolDefinition } from '../proxy/types.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
 
-const TOOL_SEARCH_TYPE_PREFIX = 'tool_search_tool';
+export const TOOL_SEARCH_TYPE_PREFIX = 'tool_search_tool';
 
 interface ToolSearchPayload {
   value: unknown;

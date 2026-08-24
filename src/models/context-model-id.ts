@@ -2,7 +2,11 @@
 import { resolveContextWindow } from './context-window.js';
 
 const ONE_M_CONTEXT_SUFFIX = '[1m]';
-const ONE_M_CONTEXT_WINDOW = 1_000_000;
+export const ONE_M_CONTEXT_WINDOW = 1_000_000;
+
+export function hasOneMContextSuffix(modelId: string): boolean {
+  return /\[1m\]$/i.test(modelId);
+}
 
 export function stripOneMContextSuffix(modelId: string): string {
   return modelId.replace(/\[1m\]$/i, '');

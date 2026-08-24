@@ -13,6 +13,7 @@ import { resolveProviderCredential } from '../src/config/environment.js';
 import { withResponsesWebSocketDiagnosticContext } from '../src/oauth/responses-websocket.js';
 import { flushTraceLogs } from '../src/observability/trace-log.js';
 import { asMocked, requireTcpAddress, waitForCondition } from './test-helpers.js';
+import { ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE } from '../src/anthropic-auth-mode.js';
 
 async function readFlushedLog(path: string): Promise<string> {
   await flushTraceLogs(path);
@@ -86,6 +87,7 @@ interface UpstreamRequest {
   url: string;
   authorization: string | undefined;
   xApiKey: string | undefined;
+  anthropicBeta?: string;
   xPlan?: string;
   body: any;
 }
@@ -109,6 +111,9 @@ async function startUpstream(responseBody: any): Promise<{ baseUrl: string; requ
       xApiKey: Array.isArray(req.headers['x-api-key'])
         ? req.headers['x-api-key'][0]
         : req.headers['x-api-key'],
+      anthropicBeta: Array.isArray(req.headers['anthropic-beta'])
+        ? req.headers['anthropic-beta'][0]
+        : req.headers['anthropic-beta'],
       xPlan: Array.isArray(req.headers['x-plan'])
         ? req.headers['x-plan'][0]
         : req.headers['x-plan'],
@@ -140,6 +145,12 @@ async function startSequencedUpstream(
       authorization: Array.isArray(req.headers.authorization)
         ? req.headers.authorization[0]
         : req.headers.authorization,
+      xApiKey: Array.isArray(req.headers['x-api-key'])
+        ? req.headers['x-api-key'][0]
+        : req.headers['x-api-key'],
+      anthropicBeta: Array.isArray(req.headers['anthropic-beta'])
+        ? req.headers['anthropic-beta'][0]
+        : req.headers['anthropic-beta'],
       body: await readRequestBody(req),
     });
     const response = responses[Math.min(requests.length - 1, responses.length - 1)]!;
@@ -546,6 +557,46 @@ it('logs inference routing metadata without request content', async () => {
       url: '/v1/messages',
       authorization: undefined,
       xApiKey: undefined,
+    });
+  });
+
+  it('rechecks count_tokens capability betas and x-api-key auth at the wire', async () => {
+    const upstream = await startUpstream({ input_tokens: 7 });
+    handles.push(upstream);
+    const native = {
+      ...model('claude-native[1m]', 'anthropic', 'anthropic', { baseUrl: upstream.baseUrl }),
+      contextWindow: 1_000_000,
+      anthropicAuthMode: ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE,
+      headers: { 'Anthropic-Beta': 'configured-beta' },
+    };
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([native]),
+    });
+    const response = await fetch(`${server.url}/anthropic/v1/messages/count_tokens`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Anthropic-Beta': [
+          'context-1m-2025-08-07',
+          'advanced-tool-use-2025-11-20',
+          'untrusted-beta',
+        ].join(','),
+      },
+      body: JSON.stringify({
+        model: 'claude-native[1m]',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [{ name: 'later', defer_loading: true, input_schema: {} }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ input_tokens: 7 });
+    expect(upstream.requests[0]).toMatchObject({
+      url: '/v1/messages/count_tokens',
+      authorization: undefined,
+      xApiKey: 'real-opencode-key',
+      anthropicBeta: 'configured-beta,context-1m-2025-08-07,advanced-tool-use-2025-11-20',
+      body: { model: 'claude-native' },
     });
   });
 

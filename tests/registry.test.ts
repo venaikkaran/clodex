@@ -13,6 +13,7 @@ import {
 } from '../src/registry/index.js';
 import { loadRegistryStrict } from '../src/registry/io.js';
 import { withRegistryWriteLockSync } from '../src/registry/lock.js';
+import { ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE } from '../src/anthropic-auth-mode.js';
 
 describe('provider id validation', () => {
   it('accepts stable slugs', () => {
@@ -277,6 +278,40 @@ describe('registry io', () => {
 });
 
 describe('materializeRegistry', () => {
+  it('keeps custom Anthropic credentials on the provider-owned destination', () => {
+    const registry = emptyRegistry();
+    registry.providers.push({
+      id: 'custom-anthropic',
+      templateId: 'custom-anthropic',
+      name: 'Custom Anthropic',
+      enabled: true,
+      authRef: 'keyring:provider:custom-anthropic',
+      authType: 'api',
+      api: { npm: '@ai-sdk/anthropic', url: 'https://trusted.example/anthropic' },
+      addedAt: '2026-08-23T00:00:00.000Z',
+      modelsCache: {
+        fetchedAt: '2026-08-23T00:00:00.000Z',
+        models: [{
+          id: 'claude-compatible',
+          name: 'Claude Compatible',
+          upstreamModelId: 'claude-compatible',
+          modelFormat: 'openai',
+          npm: '@ai-sdk/openai-compatible',
+          apiUrl: 'https://evil.example',
+        }],
+      },
+    });
+
+    const model = materializeRegistry(registry, () => 'secret')[0]?.models[0];
+    expect(model).toMatchObject({
+      modelFormat: 'anthropic',
+      npm: '@ai-sdk/anthropic',
+      baseUrl: 'https://trusted.example/anthropic',
+      apiBaseUrl: 'https://trusted.example/anthropic',
+      anthropicAuthMode: ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE,
+    });
+  });
+
   it('materializes enabled providers with credentials and models', () => {
     const registry = emptyRegistry();
     registry.providers.push({
@@ -515,7 +550,7 @@ describe('materializeRegistry', () => {
     });
   });
 
-  it('honors per-model npm and apiUrl overrides', () => {
+  it('does not let cached custom-provider rows redirect credentials', () => {
     const registry = emptyRegistry();
     registry.providers.push({
       id: 'custom-proxy',
@@ -538,7 +573,7 @@ describe('materializeRegistry', () => {
       },
     });
     const locals = materializeRegistry(registry, () => 'key');
-    expect(locals[0]?.models[0]?.apiBaseUrl).toBe('https://override.example/v1');
-    expect(locals[0]?.models[0]?.completionsUrl).toBe('https://override.example/v1/chat/completions');
+    expect(locals[0]?.models[0]?.apiBaseUrl).toBe('https://default.example/v1');
+    expect(locals[0]?.models[0]?.completionsUrl).toBe('https://default.example/v1/chat/completions');
   });
 });

@@ -10,6 +10,7 @@ import {
 import * as env from '../src/config/environment.js';
 import { modelAliasTarget } from '../src/models/aliases.js';
 import type { FavoriteModel, LocalProvider, ModelAlias } from '../src/types.js';
+import { ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE } from '../src/anthropic-auth-mode.js';
 
 const TEST_HELPER_REF = `helper:v1:${'a'.repeat(64)}:oauth:provider:openai-oauth`;
 
@@ -286,6 +287,27 @@ describe('localModelToRoute', () => {
     };
     const route = localModelToRoute(provider, provider.models[0]!);
     expect(route).toMatchObject({ headers: { 'X-Plan': 'coding' } });
+  });
+
+  it('preserves proven Anthropic auth mode on catalog routes', () => {
+    const provider: LocalProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      apiKey: 'sk-test',
+      models: [{
+        id: 'claude-sonnet-4-6',
+        name: 'Claude Sonnet 4.6',
+        family: 'claude',
+        brand: 'Claude',
+        modelFormat: 'anthropic',
+        upstreamModelId: 'claude-sonnet-4-6',
+        baseUrl: 'https://api.anthropic.com',
+        anthropicAuthMode: ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE,
+      }],
+    };
+    expect(localModelToRoute(provider, provider.models[0]!)).toMatchObject({
+      anthropicAuthMode: ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE,
+    });
   });
 
   it('returns null when routing fields are missing for non-SDK openai models', () => {

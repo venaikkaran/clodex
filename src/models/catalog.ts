@@ -54,6 +54,7 @@ export function localModelToRoute(lp: LocalProvider, model: LocalProviderModel):
     interleavedReasoningField: model.interleavedReasoningField,
     useResponsesLite: model.useResponsesLite,
     compatibility: model.compatibility,
+    anthropicAuthMode: model.anthropicAuthMode,
   };
 }
 

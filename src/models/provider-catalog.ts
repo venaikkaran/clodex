@@ -122,6 +122,7 @@ export function localProvidersToServerModels(localProviders: LocalProvider[]): S
       interleavedReasoningField: model.interleavedReasoningField,
       useResponsesLite: model.useResponsesLite,
       compatibility: model.compatibility,
+      anthropicAuthMode: model.anthropicAuthMode,
       headers: provider.headers,
       providerData: provider.providerData,
     }))

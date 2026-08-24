@@ -1,7 +1,20 @@
 import type { HttpResponseWriter } from './http-utils.js';
 import { sanitizeCredential } from '../server/auth.js';
-import { CLAUDE_CODE_USER_AGENT } from '../oauth/claude-identity.js';
 import { isCredentialBearingHeader } from '../credentials/headers.js';
+import {
+  ANTHROPIC_BETA_HEADER,
+  isAnthropicBetaHeaderName,
+  resolveOutboundBeta,
+  type AnthropicCapabilityRequest,
+  type AnthropicCapabilityRouteFacts,
+} from '../anthropic-beta-policy.js';
+import {
+  ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE,
+  type AnthropicAuthMode,
+} from '../anthropic-auth-mode.js';
+import { fetchWithoutRedirects } from '../redirect-policy.js';
+import { canonicalAnthropicBaseUrl } from '../registry/url-security.js';
+import type { AnthropicRequest } from '../sdk-adapter.js';
 
 export interface AnthropicUpstreamHeaders {
   [name: string]: string;
@@ -12,40 +25,35 @@ export interface AnthropicUpstreamHeaders {
 export function anthropicUpstreamHeaders(
   apiKey: string,
   stream = false,
-  inboundBeta?: string,
   authType?: 'api' | 'oauth' | 'none',
-  claudeCodeSessionId?: string,
   extraHeaders?: Record<string, string>,
+  capability?: AnthropicCapabilityRequest,
+  anthropicAuthMode?: AnthropicAuthMode,
 ): AnthropicUpstreamHeaders {
   const key = sanitizeCredential(apiKey) ?? apiKey.trim();
   const resolvedAuthType = authType ?? 'api';
   const isOAuth = resolvedAuthType === 'oauth';
-  const forwardedExtraHeaders = resolvedAuthType === 'none'
-    ? Object.fromEntries(
-        Object.entries(extraHeaders ?? {}).filter(
-          ([name]) => !isCredentialBearingHeader(name),
-        ),
-      )
-    : extraHeaders;
+  const outboundBeta = resolveOutboundBeta(extraHeaders, capability);
+  const forwardedExtraHeaders = Object.fromEntries(
+    Object.entries(extraHeaders ?? {}).filter(([name]) =>
+      !isAnthropicBetaHeaderName(name) && !isCredentialBearingHeader(name),
+    ),
+  );
   const headers: AnthropicUpstreamHeaders = {
     ...forwardedExtraHeaders,
     'Content-Type': 'application/json',
     'anthropic-version': '2023-06-01',
   };
-  if (resolvedAuthType !== 'none') {
-    headers.Authorization = `Bearer ${key}`;
-    if (!isOAuth) headers['x-api-key'] = key;
-  }
-  if (isOAuth) {
-    headers['User-Agent'] = CLAUDE_CODE_USER_AGENT;
-    headers['x-app'] = 'cli';
-  }
-  if (isOAuth && claudeCodeSessionId) {
-    headers['X-Claude-Code-Session-Id'] = claudeCodeSessionId;
+  if (isOAuth) headers.Authorization = `Bearer ${key}`;
+  else if (resolvedAuthType !== 'none') {
+    if (anthropicAuthMode !== ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE) {
+      headers.Authorization = `Bearer ${key}`;
+    }
+    headers['x-api-key'] = key;
   }
   if (stream) headers.Accept = 'text/event-stream';
-  if (inboundBeta) {
-    headers['anthropic-beta'] = inboundBeta;
+  if (outboundBeta.source !== 'none') {
+    headers[ANTHROPIC_BETA_HEADER] = outboundBeta.value;
   }
   return headers;
 }
@@ -104,11 +112,11 @@ export async function fetchWithOAuthRetry<TResponse extends {
 
 /** Relay an Anthropic /v1/messages response (JSON or SSE) to the client. */
 export interface RelayAnthropicOptions {
-  inboundBeta?: string;
   authType?: 'api' | 'oauth' | 'none';
+  anthropicAuthMode?: AnthropicAuthMode;
   log?: (message: string) => void;
-  claudeCodeSessionId?: string;
   extraHeaders?: Record<string, string>;
+  capability?: AnthropicCapabilityRouteFacts;
   refreshToken?: (rejectedAccessToken: string) => Promise<string | null>;
   onTokenRefreshed?: (token: string) => void;
   onUpstreamError?: (statusCode: number, body: string) => void;
@@ -118,20 +126,26 @@ export interface RelayAnthropicOptions {
 export async function relayAnthropicMessages(
   res: HttpResponseWriter,
   messagesUrl: string,
-  body: Parameters<typeof JSON.stringify>[0],
+  body: AnthropicRequest,
   apiKey: string,
   clientWantsStream: boolean,
   options: RelayAnthropicOptions = {},
 ): Promise<void> {
-  const doFetch = (key: string) => fetch(messagesUrl, {
+  const safeMessagesUrl = canonicalAnthropicBaseUrl(messagesUrl);
+  if (safeMessagesUrl === null) {
+    throw new UpstreamUnreachableError('Unsafe Anthropic credential destination');
+  }
+  const doFetch = (key: string) => fetchWithoutRedirects(safeMessagesUrl, {
     method: 'POST',
     headers: anthropicUpstreamHeaders(
       key,
       clientWantsStream,
-      options.inboundBeta,
       options.authType,
-      options.claudeCodeSessionId,
       options.extraHeaders,
+      options.capability
+        ? { ...options.capability, url: safeMessagesUrl, body }
+        : undefined,
+      options.anthropicAuthMode,
     ),
     body: JSON.stringify(body),
     signal: options.signal,

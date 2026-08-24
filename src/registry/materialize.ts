@@ -12,6 +12,8 @@ import { classifyFreeStatus, isFreeStatus } from '../models/free-models.js';
 import { OPENCODE_GO_PROVIDER_ID, openCodeGoApiUrl } from '../data/opencode-go-models.js';
 import { getTemplateById } from '../providers/templates.js';
 import { applyTemplateModelMetadata } from './fetch-template-models.js';
+import { resolveAnthropicAuthMode } from '../anthropic-auth-mode.js';
+import { canonicalAnthropicBaseUrl, canonicalOpenAiBaseUrl } from './url-security.js';
 
 export type CredentialResolver = (provider: RegistryProvider) => string | null;
 
@@ -22,17 +24,15 @@ function resolveEndpoint(
 ): { format: 'anthropic' | 'openai'; baseUrl?: string; completionsUrl?: string } | null {
   if (!npm) return null;
   if (npm === '@ai-sdk/anthropic') {
-    return {
-      format: 'anthropic',
-      baseUrl: (apiUrl || 'https://api.anthropic.com').replace(/\/v1\/?$/, ''),
-    };
+    const baseUrl = canonicalAnthropicBaseUrl(apiUrl || 'https://api.anthropic.com');
+    return baseUrl === null ? null : { format: 'anthropic', baseUrl };
   }
   if (npm === '@ai-sdk/openai-compatible') {
     if (!apiUrl) return null;
-    return {
-      format: 'openai',
-      completionsUrl: apiUrl.replace(/\/$/, '') + '/chat/completions',
-    };
+    const baseUrl = canonicalOpenAiBaseUrl(apiUrl);
+    return baseUrl === null
+      ? null
+      : { format: 'openai', baseUrl, completionsUrl: `${baseUrl}/chat/completions` };
   }
   // Any other npm — SDK adapter owns endpoints.
   return { format: 'openai' };
@@ -52,10 +52,18 @@ export function cachedModelToLocal(
     templateId: provider.templateId,
   });
 
-  const npm = cached.npm ?? provider.api.npm ?? '';
+  const customAnthropic = provider.templateId === 'custom-anthropic';
+  const customOpenAi = provider.templateId === 'custom-openai';
+  const npm = customAnthropic
+    ? '@ai-sdk/anthropic'
+    : customOpenAi
+      ? '@ai-sdk/openai-compatible'
+      : (cached.npm ?? provider.api.npm ?? '');
+  let apiUrl = customAnthropic || customOpenAi
+    ? (provider.api.url ?? '')
+    : (cached.apiUrl ?? provider.api.url ?? '');
   const retainedOpenCodeGo = provider.id === OPENCODE_GO_PROVIDER_ID
     || provider.templateId === OPENCODE_GO_PROVIDER_ID;
-  let apiUrl = cached.apiUrl ?? provider.api.url ?? '';
   if (retainedOpenCodeGo) {
     const pinnedUrl = openCodeGoApiUrl(npm);
     if (!pinnedUrl) return null;
@@ -74,12 +82,18 @@ export function cachedModelToLocal(
     name: npm === '@ai-sdk/google' ? normalizeGoogleDisplayName(cached.name, id) : cached.name,
     family,
     brand: npm === '@ai-sdk/google' ? deriveBrand(family) : (cached.brand ?? deriveBrand(cached.family ?? '')),
-    modelFormat: (cached.modelFormat === 'anthropic' || cached.modelFormat === 'openai' ? cached.modelFormat : undefined) ?? endpoint.format,
+    modelFormat: customAnthropic
+      ? 'anthropic'
+      : customOpenAi
+        ? 'openai'
+        : (cached.modelFormat === 'anthropic' || cached.modelFormat === 'openai'
+            ? cached.modelFormat
+            : endpoint.format),
     upstreamModelId: normalizedUpstream,
-    baseUrl: endpoint.baseUrl,
+    baseUrl: endpoint.format === 'anthropic' ? endpoint.baseUrl : undefined,
     completionsUrl: endpoint.completionsUrl,
     npm: npm || undefined,
-    apiBaseUrl: apiUrl || undefined,
+    apiBaseUrl: endpoint.baseUrl ?? (apiUrl || undefined),
     cost: cached.cost,
     isFree: isFreeStatus(freeStatus),
     freeStatus,
@@ -90,6 +104,7 @@ export function cachedModelToLocal(
     useResponsesLite: cached.useResponsesLite,
     modalities: cached.modalities,
     compatibility: cached.compatibility,
+    anthropicAuthMode: resolveAnthropicAuthMode(provider),
   };
 }
 

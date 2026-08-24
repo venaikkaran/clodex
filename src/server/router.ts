@@ -17,10 +17,10 @@ import {
 } from '../providers/anthropic-endpoints.js';
 import { resolveProviderCredential } from '../config/environment.js';
 import {
-  injectClaudeCodeBillingSystemLine,
-  injectClaudeIdentity,
-  selectBetaFlags,
-} from '../oauth/claude-identity.js';
+  normalizeBetaTokens,
+  resolveCapabilityBetaTokens,
+  resolveNativeIdentitySuppression,
+} from '../anthropic-beta-policy.js';
 import {
   getLatestMessagePreview,
   diagnosticRecord,
@@ -68,6 +68,7 @@ import {
   extractClaudeSessionId,
   isAnthropicRequest,
   isClaudeCodeCompactRequest,
+  type AnthropicRequest,
 } from '../sdk-adapter.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
 import {
@@ -76,6 +77,7 @@ import {
 } from '../oauth/responses-compaction.js';
 import { tcpListenerUrlHost } from '../transport/listener-ready.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
+import { canonicalAnthropicBaseUrl } from '../registry/url-security.js';
 
 export interface ServerOptions {
   host: string;
@@ -356,15 +358,16 @@ async function handleAnthropicMessages(
   plog(() => `anthropic-${endpoint} model=${body.model} format=${model.modelFormat} npm=${model.npm ?? 'none'} stream=${body.stream}`);
 
   if (model.modelFormat === 'anthropic') {
-    if (model.baseUrl && !/^https?:\/\//i.test(model.baseUrl)) {
-      sendJson(res, 400, { error: { message: `Invalid provider baseUrl: must be http:// or https://` } });
-      return;
-    }
     if (!model.baseUrl) {
       sendJson(res, 400, { error: { message: `Model ${model.id} has no Anthropic baseUrl configured` } });
       return;
     }
-    const messagesUrl = `${model.baseUrl}/v1/messages${endpoint === 'count_tokens' ? '/count_tokens' : ''}`;
+    const baseUrl = canonicalAnthropicBaseUrl(model.baseUrl);
+    if (baseUrl === null) {
+      sendJson(res, 400, { error: { message: 'Invalid provider baseUrl: expected a safe credential URL' } });
+      return;
+    }
+    const messagesUrl = `${baseUrl}/v1/messages${endpoint === 'count_tokens' ? '/count_tokens' : ''}`;
     let apiKey: string;
     try {
       apiKey = await resolveModelApiKey(model, options.apiKey);
@@ -388,7 +391,7 @@ async function handleAnthropicMessages(
       compatibility: model.compatibility,
     };
     const capabilities = getPatchReasoningCapabilities(npm, modelId, reasoningMetadata);
-    let forwardBody: JsonObject;
+    let forwardBody: AnthropicRequest;
     try {
       const resolution = resolveRequestEffort(
         validatedAnthropicEffortFromRequest(body),
@@ -399,10 +402,10 @@ async function handleAnthropicMessages(
       const diagnostic = effortResolutionDiagnostic(resolution, capabilities);
       const reported = reportEffortDiagnostic(diagnostic);
       if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
-      forwardBody = diagnosticRecord({
+      forwardBody = {
         ...applyAnthropicRequestEffort(body, resolution, npm, modelId, reasoningMetadata),
         model: modelId,
-      });
+      };
     } catch (error) {
       if (!(error instanceof EffortResolutionError)) throw error;
       sendJson(res, error.statusCode, { error: { message: error.message } });
@@ -423,15 +426,14 @@ async function handleAnthropicMessages(
       });
     }
 
-    let effectiveBeta = inboundBeta;
-    let claudeCodeSessionId: string | undefined;
-    if (isOAuth && endpoint === 'messages') {
-      const seed = model.providerId ?? upstreamModelId(model);
-      const identity = injectClaudeIdentity(forwardBody, model.providerData, seed);
-      if (model.providerId === 'claude-code') injectClaudeCodeBillingSystemLine(forwardBody);
-      claudeCodeSessionId = identity.sessionId;
-      effectiveBeta = selectBetaFlags(forwardBody, upstreamModelId(model), inboundBeta);
-    }
+    const clientBeta = normalizeBetaTokens(inboundBeta);
+    const capability = {
+      clientBeta,
+      requestedModelId: body.model,
+      advertisedModelId: model.id,
+      advertisedContextWindow: model.contextWindow,
+    };
+    const suppression = resolveNativeIdentitySuppression(baseUrl);
 
     const refreshToken = isOAuth && model.providerId && model.authRef
       ? (rejectedAccessToken: string) => resolveModelApiKey(
@@ -441,13 +443,17 @@ async function handleAnthropicMessages(
         )
       : undefined;
 
-    plog(() => `anthropic-passthrough → ${messagesUrl} oauth=${isOAuth} stream=${clientWantsStream}`);
+    plog(() =>
+      `anthropic-passthrough → ${messagesUrl} oauth=${isOAuth} stream=${clientWantsStream} `
+      + `native-identity=suppressed(${suppression.reason}) `
+      + `capability-beta=${resolveCapabilityBetaTokens({ ...capability, url: messagesUrl, body: forwardBody }).join('|') || 'none'}`,
+    );
     await relayAnthropicMessages(res, messagesUrl, forwardBody, apiKey, clientWantsStream, {
-      inboundBeta: effectiveBeta,
       authType,
+      anthropicAuthMode: model.anthropicAuthMode,
       log: message => plog(message),
-      claudeCodeSessionId,
       extraHeaders: model.headers,
+      capability,
       refreshToken,
       onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
       onUpstreamError: endpoint === 'messages' && options.inferenceLogPath

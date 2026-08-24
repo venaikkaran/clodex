@@ -463,6 +463,7 @@ export async function runClaudeCommand(
           oauthAccountId: activeProvider.oauthAccountId,
           providerData: activeProvider.providerData,
           modelFormat: 'anthropic',
+          anthropicAuthMode: selectedModel.anthropicAuthMode,
           headers: activeProvider.headers,
         },
         launchApiKey ?? '',

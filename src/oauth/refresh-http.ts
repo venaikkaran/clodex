@@ -1,5 +1,6 @@
 import type { OAuthTokenResponse } from './types.js';
 import { PROVIDER_METADATA_TIMEOUT_MS } from '../config/timeouts.js';
+import { fetchWithoutRedirects } from '../redirect-policy.js';
 
 const OAUTH_REFRESH_TIMEOUT_MS = PROVIDER_METADATA_TIMEOUT_MS;
 
@@ -26,7 +27,7 @@ export async function postOAuthRefresh(
   }, OAUTH_REFRESH_TIMEOUT_MS);
   timeout.unref();
   try {
-    const response = await fetch(url, {
+    const response = await fetchWithoutRedirects(url, {
       method: 'POST',
       signal: abortController.signal,
       headers: {
@@ -38,6 +39,7 @@ export async function postOAuthRefresh(
         ? JSON.stringify(body)
         : body instanceof URLSearchParams ? body.toString() : new URLSearchParams(body).toString(),
     });
+    if (abortController.signal.aborted) throw abortController.signal.reason;
 
     if (!response.ok) {
       let detail = '';

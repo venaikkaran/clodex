@@ -52,6 +52,7 @@ import {
   type InferenceResponsePhase,
 } from '../observability/trace-log.js';
 import type { JsonValue } from '../oauth/responses-websocket/types.js';
+import { ANTHROPIC_BETA_HEADER, normalizeBetaTokens } from '../anthropic-beta-policy.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
@@ -253,6 +254,8 @@ function adapterNodeHeaders(
   };
   const sessionId = req.headers['x-claude-code-session-id'];
   if (isString(sessionId)) headers['x-claude-code-session-id'] = sessionId;
+  const clientBeta = normalizeBetaTokens(req.headers['anthropic-beta']);
+  if (clientBeta.length > 0) headers[ANTHROPIC_BETA_HEADER] = clientBeta.join(',');
   if (requestId) headers['x-relay-request-id'] = requestId;
   if (launchTicket) headers['x-clodex-launch-ticket'] = launchTicket;
   return headers;
@@ -270,6 +273,8 @@ function adapterFetchHeaders(
   });
   const sessionId = req.headers['x-claude-code-session-id'];
   if (isString(sessionId)) headers.set('x-claude-code-session-id', sessionId);
+  const clientBeta = normalizeBetaTokens(req.headers['anthropic-beta']);
+  if (clientBeta.length > 0) headers.set(ANTHROPIC_BETA_HEADER, clientBeta.join(','));
   if (requestId) headers.set('x-relay-request-id', requestId);
   if (launchTicket) headers.set('x-clodex-launch-ticket', launchTicket);
   return headers;

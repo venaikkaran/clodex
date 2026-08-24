@@ -437,6 +437,9 @@ clodex --version    # version
   secure store; see [credential helpers](docs/credential-helpers.md).
 - Anonymous routes strip credential-bearing headers; authenticated routes
   forward configured provider headers.
+- Configured Anthropic routes use a negative-only identity and beta policy, and
+  block unsafe credential destinations and redirects. See
+  [Anthropic routing policy](docs/anthropic-routing-policy.md).
 - `CLODEX_CLAUDE_PATH` overrides Claude Code binary discovery.
 - `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` apply to Clodex OAuth, discovery,
   OpenAI HTTP, and Responses WebSocket traffic.

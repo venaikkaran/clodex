@@ -12,15 +12,21 @@ import {
   type ResponsesWebSocketDiagnosticEvent,
 } from './oauth/responses-websocket.js';
 import {
-  CLAUDE_CODE_USER_AGENT,
-  injectClaudeIdentity,
-} from './oauth/claude-identity.js';
+  ANTHROPIC_BETA_HEADER,
+  isAnthropicBetaHeaderName,
+  resolveOutboundBeta,
+} from './anthropic-beta-policy.js';
 import { isCredentialBearingHeader } from './credentials/headers.js';
 import {
   transformOpenAiCompatibleRequestBody,
   type ModelRuntimeCompatibility,
   type OpenAiCompatibleRequestBody,
 } from './model-runtime-compatibility.js';
+import {
+  canonicalAnthropicBaseUrl,
+  canonicalOpenAiBaseUrl,
+} from './registry/url-security.js';
+import { fetchWithoutRedirects } from './redirect-policy.js';
 import { getResponsesCheckpointsPath } from './config/paths.js';
 import {
   createXaiSubscriptionFetch,
@@ -51,6 +57,31 @@ type SdkProviderFactory = (options: {
 
 const factoryCache = new Map<string, Promise<SdkProviderFactory>>();
 
+function routeSuppliesCredential(spec: ProviderModelSpec): boolean {
+  return spec.authType !== 'none' && spec.apiKey.trim() !== '';
+}
+
+function configuredSdkHeaders(spec: ProviderModelSpec): Record<string, string> | undefined {
+  if (!spec.headers || !routeSuppliesCredential(spec)) return spec.headers;
+  return Object.fromEntries(
+    Object.entries(spec.headers).filter(([name]) => !isCredentialBearingHeader(name)),
+  );
+}
+
+function configuredAnthropicSdkHeaders(
+  spec: ProviderModelSpec,
+): Record<string, string> | undefined {
+  const configured = configuredSdkHeaders(spec);
+  if (!configured) return undefined;
+  const withoutBeta = Object.fromEntries(
+    Object.entries(configured).filter(([name]) => !isAnthropicBetaHeaderName(name)),
+  );
+  const outboundBeta = resolveOutboundBeta(spec.headers);
+  return outboundBeta.source === 'configured'
+    ? { ...withoutBeta, [ANTHROPIC_BETA_HEADER]: outboundBeta.value }
+    : withoutBeta;
+}
+
 const fetchWithoutCredentialHeaders: FetchFunction = Object.assign(
   (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(
@@ -60,10 +91,30 @@ const fetchWithoutCredentialHeaders: FetchFunction = Object.assign(
     for (const name of Array.from(headers.keys())) {
       if (isCredentialBearingHeader(name)) headers.delete(name);
     }
-    return fetch(input, { ...init, headers });
+    return fetchWithoutRedirects(input, { ...init, headers });
   },
   { preconnect: fetch.preconnect },
 );
+
+function anthropicWireFetch(
+  spec: ProviderModelSpec,
+  inner: FetchFunction = Object.assign(fetchWithoutRedirects, { preconnect: fetch.preconnect }),
+): FetchFunction {
+  const outboundBeta = resolveOutboundBeta(spec.headers);
+  return Object.assign(
+    (input: URL | RequestInfo, init?: RequestInit) => {
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+      headers.delete(ANTHROPIC_BETA_HEADER);
+      if (outboundBeta.source !== 'none') {
+        headers.set(ANTHROPIC_BETA_HEADER, outboundBeta.value);
+      }
+      return inner(input, { ...init, headers });
+    },
+    { preconnect: inner.preconnect },
+  );
+}
 
 /**
  * True when an OpenAI model id must use the Responses API instead of
@@ -197,6 +248,7 @@ export async function createLanguageModel(
   dependencies: ProviderFactoryDependencies = {},
 ): Promise<LanguageModel> {
   const { npm, modelId, apiKey, baseURL } = spec;
+  const sdkHeaders = configuredSdkHeaders(spec);
 
   if (npm === '@ai-sdk/openai') {
     const createOpenAI = dependencies.createOpenAI
@@ -246,10 +298,14 @@ export async function createLanguageModel(
       : spec.authType === 'none'
         ? {
             apiKey: '',
-            ...(spec.headers && { headers: spec.headers }),
+            ...(sdkHeaders && { headers: sdkHeaders }),
             fetch: fetchWithoutCredentialHeaders,
           }
-        : { apiKey, ...(spec.headers && { headers: spec.headers }) };
+        : {
+            apiKey,
+            ...(sdkHeaders && { headers: sdkHeaders }),
+            fetch: Object.assign(fetchWithoutRedirects, { preconnect: fetch.preconnect }),
+          };
     const openai = createOpenAI(oauthOptions);
     return useResponsesEndpoint ? openai.responses(modelId) : openai.chat(modelId);
   }
@@ -275,34 +331,28 @@ export async function createLanguageModel(
   // Registry stores root URL (no /v1) for GET /v1/models discovery — passing it here
   // makes the SDK call https://api.anthropic.com/messages → 404.
   if (npm === '@ai-sdk/anthropic') {
+    const root = baseURL ? canonicalAnthropicBaseUrl(baseURL) : '';
+    if (root === null) {
+      throw new Error(
+        `Provider ${spec.providerId ?? 'anthropic'} has an unusable base URL. `
+        + 'It must be a safe credential URL with no query string, fragment, or embedded credentials.',
+      );
+    }
     const createAnthropic = dependencies.createAnthropic
       ?? (await import('@ai-sdk/anthropic')).createAnthropic;
-    const root = baseURL?.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     const anthropicOptions: Parameters<typeof createAnthropic>[0] = spec.authType === 'oauth'
-      ? {
-          authToken: apiKey,
-          ...(spec.providerId === 'claude-code' && {
-                headers: {
-                  'User-Agent': CLAUDE_CODE_USER_AGENT,
-                  'x-app': 'cli',
-                  'X-Claude-Code-Session-Id': injectClaudeIdentity(
-                    {},
-                    spec.providerData,
-                    spec.oauthAccountId ?? apiKey,
-                  ).sessionId,
-                },
-              }),
-        }
+      ? { authToken: apiKey, fetch: anthropicWireFetch(spec) }
       : spec.authType === 'none'
-        ? { apiKey: '', fetch: fetchWithoutCredentialHeaders }
-        : { apiKey };
-    if (spec.headers) {
-      anthropicOptions.headers = { ...anthropicOptions.headers, ...spec.headers };
+        ? { apiKey: '', fetch: anthropicWireFetch(spec, fetchWithoutCredentialHeaders) }
+        : { apiKey, fetch: anthropicWireFetch(spec) };
+    const anthropicHeaders = configuredAnthropicSdkHeaders(spec);
+    if (anthropicHeaders) {
+      anthropicOptions.headers = anthropicHeaders;
     }
     if (!root || root === 'https://api.anthropic.com') {
       return createAnthropic(anthropicOptions)(modelId);
     }
-    const sdkBase = baseURL!.endsWith('/v1') ? baseURL : `${root}/v1`;
+    const sdkBase = `${root}/v1`;
     return createAnthropic({ ...anthropicOptions, baseURL: sdkBase })(modelId);
   }
   let model: LanguageModel;
@@ -310,12 +360,21 @@ export async function createLanguageModel(
   if (npm === '@ai-sdk/openai-compatible') {
     const createOpenAICompatible = dependencies.createOpenAICompatible
       ?? (await import('@ai-sdk/openai-compatible')).createOpenAICompatible;
+    const canonicalBase = baseURL ? canonicalOpenAiBaseUrl(baseURL) : '';
+    if (canonicalBase === null) {
+      throw new Error(
+        `Provider ${spec.providerId ?? 'openai-compatible'} has an unusable base URL. `
+        + 'It must be an HTTP(S) URL with no query string, fragment, or embedded credentials.',
+      );
+    }
     const options = {
       name: spec.providerId ?? 'openai-compatible',
-      baseURL: baseURL ?? '',
+      baseURL: canonicalBase,
       ...(spec.authType !== 'none' && apiKey.trim() && { apiKey }),
-      ...(spec.authType === 'none' && { fetch: fetchWithoutCredentialHeaders }),
-      ...(spec.headers && { headers: spec.headers }),
+      fetch: spec.authType === 'none'
+        ? fetchWithoutCredentialHeaders
+        : Object.assign(fetchWithoutRedirects, { preconnect: fetch.preconnect }),
+      ...(sdkHeaders && { headers: sdkHeaders }),
       ...(spec.compatibility && {
         transformRequestBody: (body: OpenAiCompatibleRequestBody) =>
           transformOpenAiCompatibleRequestBody(body, spec.compatibility!),
@@ -325,12 +384,21 @@ export async function createLanguageModel(
       ...options,
     })(modelId);
   } else {
+    const canonicalBase = baseURL ? canonicalOpenAiBaseUrl(baseURL) : undefined;
+    if (baseURL && canonicalBase === null) {
+      throw new Error(
+        `Provider ${spec.providerId ?? npm} has an unusable base URL. `
+        + 'It must be an HTTP(S) URL with no query string, fragment, or embedded credentials.',
+      );
+    }
     const create = await (dependencies.loadSdkProviderFactory ?? loadSdkProviderFactory)(npm);
     const provider = create({
       apiKey: spec.authType === 'none' ? '' : apiKey,
-      ...(spec.authType === 'none' && { fetch: fetchWithoutCredentialHeaders }),
-      ...(baseURL && { baseURL }),
-      ...(spec.headers && { headers: spec.headers }),
+      fetch: spec.authType === 'none'
+        ? fetchWithoutCredentialHeaders
+        : Object.assign(fetchWithoutRedirects, { preconnect: fetch.preconnect }),
+      ...(canonicalBase && { baseURL: canonicalBase }),
+      ...(sdkHeaders && { headers: sdkHeaders }),
     });
     model = provider(modelId);
   }

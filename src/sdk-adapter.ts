@@ -47,7 +47,6 @@ import {
 import { resolveUpstreamTools } from './tools/search.js';
 import type { AnthropicRequestMessage } from './proxy/types.js';
 import { anthropicErrorType, upstreamHttpStatus } from './transport/upstream-error.js';
-import { CLAUDE_CODE_BILLING_HEADER_PREFIX } from './oauth/claude-identity.js';
 import {
   MODEL_STREAM_IDLE_TIMEOUT_MS,
   MODEL_TOTAL_TIMEOUT_MS,
@@ -58,6 +57,9 @@ import type { ProviderDataValue } from './types.js';
 import type { JsonValue } from './oauth/responses-websocket/types.js';
 
 export { silenceSdkWarnings };
+
+// Recognizer only. Clodex strips client billing attribution but never builds it.
+const CLAUDE_CODE_BILLING_HEADER_PREFIX = 'x-anthropic-billing-header:';
 
 function asAnthropicRequestMessages<Value>(value: Value): AnthropicRequestMessage[] {
   // SAFETY: The local request message contract mirrors the shared proxy contract.
@@ -150,6 +152,7 @@ interface AnthropicTool {
   input_schema?: ToolInput;
   cache_control?: { type?: string; ttl?: string };
   type?: string;
+  defer_loading?: boolean;
   allowed_domains?: string[];
   blocked_domains?: string[];
   user_location?: {

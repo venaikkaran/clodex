@@ -2304,7 +2304,7 @@ describe('anthropic passthrough debug logging', () => {
     expect(log).toContain('rate limit exceeded');
   });
 
-  it('forwards matching Claude Code OAuth session id in body metadata and header', async () => {
+  it('does not synthesize native Claude identity for generic OAuth', async () => {
     const route: ProxyRoute = {
       aliasId: 'claude-sonnet-4-6',
       realModelId: 'claude-sonnet-4-6',
@@ -2341,12 +2341,12 @@ describe('anthropic passthrough debug logging', () => {
     const headers = init?.headers as Record<string, string>;
     // SAFETY: The test fixture defines the asserted runtime shape.
     const body = JSON.parse(String(init?.body)) as { metadata?: { user_id?: string } };
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const userId = JSON.parse(body.metadata!.user_id!) as { session_id: string };
-    expect(headers['X-Claude-Code-Session-Id']).toBe(userId.session_id);
+    expect(body.metadata?.user_id).toBeUndefined();
+    expect(headers['X-Claude-Code-Session-Id']).toBeUndefined();
+    expect(headers['User-Agent']).toBeUndefined();
   });
 
-  it('prepends Claude Code OAuth billing line to upstream system prompt', async () => {
+  it('does not prepend native Claude billing attribution for generic OAuth', async () => {
     const route: ProxyRoute = {
       aliasId: 'claude-sonnet-4-6',
       realModelId: 'claude-sonnet-4-6',
@@ -2383,8 +2383,7 @@ describe('anthropic passthrough debug logging', () => {
     const [, init] = asMocked(fetch).mock.calls[0]!;
     // SAFETY: The test fixture defines the asserted runtime shape.
     const body = JSON.parse(String(init?.body)) as { system?: Array<{ type: string; text: string }> };
-    expect(body.system?.[0]?.text).toBe('x-anthropic-billing-header: cc_version=2.1.195.0; cc_entrypoint=cli;');
-    expect(body.system?.[1]?.text).toBe('You are helpful.');
+    expect(body.system).toEqual([{ type: 'text', text: 'You are helpful.' }]);
   });
 });
 

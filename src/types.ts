@@ -3,6 +3,7 @@
 import type { FreeStatus } from './models/free-models.js';
 import type { ModelRuntimeCompatibility } from './model-runtime-compatibility.js';
 import type { UnsupportedEffortPolicy } from './models/effort-policy.js';
+import type { AnthropicAuthMode } from './anthropic-auth-mode.js';
 
 type StarterCommand =
   | 'root'
@@ -56,6 +57,8 @@ export interface LocalProviderModel {
   freeStatus?: FreeStatus;
   modalities?: ('text' | 'image')[];
   compatibility?: ModelRuntimeCompatibility;
+  /** Proven template authority for a non-default Anthropic auth envelope. */
+  anthropicAuthMode?: AnthropicAuthMode;
 }
 
 export interface LocalProvider {

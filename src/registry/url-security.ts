@@ -146,3 +146,49 @@ export async function validateCustomEndpointUrl(
   const normalizedUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/$/, '');
   return { ok: true, normalizedUrl };
 }
+
+function canonicalCredentialBaseUrl(
+  rawUrl: string,
+  allowedProtocols: ReadonlySet<string>,
+): string | null {
+  const trimmed = rawUrl.trim();
+  if (trimmed.includes('?') || trimmed.includes('#') || /[\\\s]/.test(trimmed)) return null;
+
+  const authorityMatch = /^([a-z][a-z\d+.-]*):\/\/([^/]+)(\/.*)?$/i.exec(trimmed);
+  if (!authorityMatch || authorityMatch[2]!.includes('@')) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!allowedProtocols.has(parsed.protocol)) return null;
+  if (!parsed.hostname || parsed.username || parsed.password) return null;
+
+  let pathname = parsed.pathname;
+  if (pathname.endsWith('/')) pathname = pathname.slice(0, -1);
+  if (pathname.endsWith('/')) return null;
+  return `${parsed.protocol}//${parsed.host}${pathname}`;
+}
+
+const OPENAI_DESTINATION_PROTOCOLS = new Set(['http:', 'https:']);
+const ANTHROPIC_DESTINATION_PROTOCOLS = new Set(['https:']);
+
+export function canonicalOpenAiBaseUrl(rawUrl: string): string | null {
+  return canonicalCredentialBaseUrl(rawUrl, OPENAI_DESTINATION_PROTOCOLS);
+}
+
+export function canonicalAnthropicBaseUrl(rawUrl: string): string | null {
+  let canonical = canonicalCredentialBaseUrl(rawUrl, ANTHROPIC_DESTINATION_PROTOCOLS);
+  if (canonical === null) {
+    const local = canonicalCredentialBaseUrl(rawUrl, OPENAI_DESTINATION_PROTOCOLS);
+    if (local !== null) {
+      const hostname = new URL(local).hostname.replace(/^\[(.*)\]$/, '$1');
+      if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
+        canonical = local;
+      }
+    }
+  }
+  return canonical?.replace(/\/v1$/, '') ?? null;
+}
