@@ -1,11 +1,15 @@
-# Run Codex and Grok models in Claude Code with clodex
+# Use Claude and Codex models in one Claude Code session
 
 [![npm version](https://img.shields.io/npm/v/%40bman654%2Fclodex.svg)](https://www.npmjs.com/package/@bman654/clodex)
 
-**clodex** lets you use OpenAI Codex and Grok 4.6 inside Claude Code. Sign in
-with a ChatGPT/Codex or SuperGrok subscription, or use an OpenAI or OpenCode Go API key. Pick
-an enabled model from Claude's `/model` menu and keep the Claude Code
-experience around them:
+**clodex** is a local bridge for Claude Code. It sends explicit Clodex model
+aliases to OpenAI or Grok, while normal Claude model names continue to
+Anthropic with Claude Code's own login. You keep Claude Code's interface and
+tools while choosing the model that handles each completed turn.
+
+Sign in with a ChatGPT/Codex or SuperGrok subscription, or use an OpenAI or
+OpenCode Go API key. Pick an enabled model from Claude's `/model` menu and keep
+the Claude Code experience around it:
 
 - main sessions, resumable sessions, subagents, workflows, and agent teams;
 - Claude Code's terminal UI, system prompt, tools, skills, hooks, and MCPs;
@@ -14,9 +18,10 @@ experience around them:
 - long-running context with prompt caching and optional native Codex
   compaction.
 
-One local daemon handles translation, OpenAI WebSocket continuation, caching,
-compaction, accounts, metrics, and diagnostics for every Claude session and its
-children. Anthropic models can still use Claude Code's normal Anthropic login.
+One local daemon handles selective routing, translation, OpenAI WebSocket
+continuation, caching, compaction, accounts, metrics, and diagnostics for every
+Claude session and its children. The terminal dashboard is only a view and
+control panel for that daemon. It is not required for Clodex to work.
 
 ![Model picker](./docs/model-picker.png)
 
@@ -37,32 +42,52 @@ Clodex targets **Bun 1.4.0**. Install or update Bun with `bun upgrade`; `bun
 --revision` shows the exact build in use. Compatibility PRs record the
 validated revision and run the full repository gate before installation.
 
-Install clodex, sign in to a provider, choose the models you want Claude to
-show, and patch Claude Code's model metadata:
+For this checkout on macOS, install the exact code you reviewed:
 
 ```bash
-bun add --global @bman654/clodex
+cd /Users/kv/Documents/clodex
+bun upgrade
+bun install --frozen-lockfile
+bun run check:ci
+bun run install:global
+```
+
+`bun --version` must report 1.4.0 or newer. The local installer builds the
+checkout, installs a content-addressed package under `~/.clodex/packages`, and
+checks that the installed runtime matches the build.
+
+Then sign in to OpenAI, choose the models Claude should show, and patch Claude
+Code's model metadata:
+
+```bash
 clodex providers auth openai
-# Or use a SuperGrok subscription (no xAI API key):
-# clodex providers auth xai
 clodex models
 clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
 clodex models --alias luna=clodex:openai-oauth:gpt-5.6-luna
 clodex models --alias terra=clodex:openai-oauth:gpt-5.6-terra
+clodex profiles save daily
 clodex patch
+clodex daemon install
+clodex daemon status
 clodex claude
 ```
 
-After setup, use `clodex claude` wherever you would normally use `claude`.
-Inside Claude Code, `/model` switches between your enabled Codex models. Bare
-`clodex` opens the daemon dashboard; `clodex start` starts it without opening
-the dashboard.
+Claude models need no Clodex provider entry. Install and sign in to Claude Code
+normally; Clodex preserves that Anthropic login. After setup, use `clodex
+claude` wherever you would normally use `claude`. Inside Claude Code, `/model`
+can switch between native Claude models and enabled Clodex aliases after the
+current response and tool work have finished.
+
+Bare `clodex` opens the optional daemon dashboard. `clodex start` starts the
+daemon without opening it. Closing the dashboard does not stop the daemon.
 
 OAuth credentials are stored in the OS credential store. Browser-based ChatGPT
-sign-in is available when device-code authorization is disabled. API-key users
-can use `clodex providers add`. Favorites and aliases feed `/model`, routing,
-subagent model selection, and patching. Re-run `clodex patch` after Claude Code
-updates, or restore the pristine Claude binary with `clodex patch --restore`.
+sign-in is available with `clodex providers auth openai --browser`. API-key
+users can use `clodex providers add`. Favorites and aliases feed `/model`,
+routing, subagent model selection, and patching. Routing profiles save a group
+of favorites, aliases, and built-in remaps. Re-run `clodex patch` after a
+supported Claude Code update, or restore the pristine binary with `clodex patch
+--restore`.
 
 ## What you get inside Claude Code
 
@@ -74,7 +99,7 @@ updates, or restore the pristine Claude binary with `clodex patch --restore`.
 | Correct per-model context windows in patched Claude Code | Yes |
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
-| Native OpenAI/Codex compaction with durable recovery | Default on compatible OAuth Responses routes |
+| Selectable readable or native OpenAI compaction | Hybrid is the default; policy is per launch and per agent branch |
 | In-process Secondwind tool-output optimization | Built in; defaults off |
 | Grok exact output-loop detection and same-turn recovery | Built in |
 | Multiple manually selected ChatGPT/Codex accounts | Up to five |
@@ -92,17 +117,20 @@ credentials unchanged; only configured OpenAI and Grok models are rerouted.
 ## How it works
 
 `clodex claude` routes every main session and Claude-spawned child through one
-restart-stable daemon endpoint. Signed launch tickets keep workflows and
-subagents on their parent's account-selection policy.
+restart-stable selective proxy. Signed launch tickets keep Clodex routes on
+their parent's account-selection and compaction policy. Native Claude requests
+do not use a Clodex provider account: the proxy passes them to Anthropic with
+Claude Code's original authentication.
 
 ```mermaid
 flowchart LR
   CC["Claude Code"] --> D["Clodex daemon"]
   CHILD["Workflows and subagents"] --> D
-  D --> SW{"Secondwind mode"}
+  D --> R{"Explicit Clodex alias?"}
+  R -->|"yes"| SW{"Secondwind mode"}
   SW --> CACHE["Translation, cache routing, and compaction"]
   CACHE --> OAI["OpenAI Responses WebSocket"]
-  D -.->|"selective proxy passthrough"| ANT["Anthropic API"]
+  R -->|"no: native Claude model"| ANT["Anthropic API"]
 ```
 
 Standalone `clodex server` supports:
@@ -133,28 +161,55 @@ The dashboard reports uncached input, cache reads, cache writes, output, cache
 share, API-equivalent cost, and subscription limits. The Accounts view shows
 OpenAI rate windows and the configured SuperGrok included-credit limit and reset.
 
-### Native OpenAI/Codex compaction
+### Context and compaction modes
 
-Native compaction keeps long model-facing chains inside OpenAI instead
-of asking a model to summarize the full Claude transcript. Clodex first uses a
-cache-warm in-band `compaction_trigger`; when no live response head is
-available, it falls back to `POST /responses/compact`. Manual `/compact` stores
-the opaque result behind a synthetic Claude checkpoint, and durable checkpoints
-allow matching parent, subagent, and workflow histories to recover after daemon
-restart.
+OpenAI native compaction sends Responses input items to OpenAI's compaction
+transport. OpenAI returns opaque state that Clodex must replay unchanged. It is
+not the same as asking a model to summarize the conversation, and Claude cannot
+read that private state.
 
-Compatible ChatGPT/Codex OAuth Responses sessions enable native compaction by
-default. Set `CLODEX_OPENAI_COMPACTION=0` to opt out. The trigger is 90% of the
-selected effective model window, capped at 350K input tokens. Compatible GPT-5.6
-Sol and Luna routes therefore trigger at 232,560 tokens in standard mode and 350K
-in max mode. Override it with
-`CLODEX_OPENAI_COMPACT_THRESHOLD` to choose a lower trigger when needed, and read the
-[native compaction guide](docs/native-codex-compaction.md) before doing so.
+Clodex therefore offers three modes for each new launch:
+
+| Mode | Automatic long-context handling | Claude `/compact` | Model switching |
+| --- | --- | --- | --- |
+| `hybrid` (default) | Native OpenAI checkpoints on compatible GPT routes | Readable Claude summary | Allowed at completed turn boundaries |
+| `portable` | Readable Claude context only; native OpenAI compaction is disabled | Readable Claude summary | Allowed |
+| `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native OpenAI compaction | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
+
+Choose a mode for one launch with:
+
+```bash
+clodex claude --compaction hybrid
+clodex claude --compaction portable
+clodex claude --compaction openai-locked
+```
+
+The dashboard's Models view saves the default for new launches: press `h`, `p`,
+or `l`, then confirm with `Enter`. A successful manual native compaction must be
+stored durably before `openai-locked` locks the branch. A provider or storage
+failure returns an error and leaves it unlocked. The lock belongs only to that
+main or child agent branch, not the whole Claude session and not the daemon.
+
+Hybrid mode keeps Claude's readable transcript as the shared record. When a
+compatible GPT route is selected again, Clodex can restore its matching private
+checkpoint and add the readable turns made since GPT last ran. The account must
+match. Models may share state only when OpenAI supplies the same compatibility
+hash; without that hash, model and resolved effort must also match exactly.
+
+Clodex first uses a cache-warm in-band `compaction_trigger`; when no matching
+live response head is available, it falls back to `POST /responses/compact`.
+The automatic trigger is 90% of the effective model window, capped at 350,000
+input tokens. Set `CLODEX_OPENAI_COMPACTION=0` as an emergency switch that
+forces portable mode, or lower the trigger with
+`CLODEX_OPENAI_COMPACT_THRESHOLD`. See the
+[native compaction guide](docs/native-codex-compaction.md) for the exact safety
+and recovery rules.
 
 ### Secondwind
 
-[Secondwind](https://github.com/orchetron/secondwind) v3 provides optional
-tool-output optimization:
+[Secondwind](https://github.com/orchetron/secondwind) v3 is bundled with Clodex.
+There is no separate service or fee. It optionally optimizes tool output before
+Clodex translates a request:
 
 - `off` bypasses it;
 - `shadow` measures a lossless rewrite while sending the original request; and
@@ -166,7 +221,9 @@ remain parallel across a machine-sized Bun child-process pool. Workers recycle
 after bounded request or resident-memory budgets, returning native allocator
 high-water memory to the OS.
 
-The selected daemon-wide mode persists and applies to the next request.
+Secondwind runs only on translated Clodex routes. Native Claude requests pass
+through unchanged. The selected daemon-wide mode persists and applies to the
+next translated request.
 New installations and upgrades without a saved Secondwind mode start in `off`.
 Saved modes remain unchanged. Use the dashboard's Secondwind view to confirm a
 live change to `shadow` or `on`.
@@ -191,8 +248,16 @@ for the method, latency, and raw results.
 
 ## Persistent daemon and dashboard
 
-The daemon owns the shared endpoint, WebSocket pools, compaction checkpoints,
-accounts, metrics, and diagnostics:
+The **daemon** is the background engine. It keeps the selective proxy,
+OpenAI WebSocket pools, compaction checkpoints, accounts, Secondwind workers,
+metrics, and diagnostics alive across Claude sessions. Its benefit is faster
+continuation and reliable recovery for long sessions and child agents. Its cost
+is one small background process and local state under `~/.clodex`.
+
+The **dashboard** is an optional terminal control panel for that daemon. It
+shows status and usage and lets you change accounts, models, effort fallback,
+Secondwind, diagnostics, and the default compaction mode. Closing it does not
+stop or weaken the daemon.
 
 ```bash
 clodex daemon install       # macOS LaunchAgent; starts at login
@@ -209,6 +274,8 @@ navigation with `Tab`, `Shift+Tab`, `←`, `→`, and `0`.
 Secondwind mode changes require confirmation. Secondwind processes every translated
 OpenAI and Grok request before provider translation. The Models view enables or disables
 models in the live route catalog and the patched picker used by new Claude launches.
+It also changes the effort fallback and saved compaction mode. Press `h` for
+hybrid, `p` for portable, or `l` for OpenAI locked, then `Enter` to confirm.
 The Diagnostics view switches between compact error-only logs and full lifecycle logs;
 full mode records native compaction start, completion, duration, and recovery details.
 
@@ -261,11 +328,12 @@ Launch Claude Code bridged to OpenAI models. Unrecognized flags (and everything 
 
 | Flag | Effect |
 | --- | --- |
-| `--endpoint` | Accepted for compatibility; Claude always uses the daemon endpoint |
+| `--endpoint` | Accepted for compatibility; `clodex claude` always uses the daemon's selected transport |
 | `--save-mode` | Accepted with `--endpoint` for compatibility |
 | `--dry-run` | Run the wizard but print a launch preview instead of launching (never persists anything) |
 | `--trace` | Write debug logs to `~/.clodex/logs/` and show errors on exit |
 | `--fast` | Request OpenAI Fast processing for ChatGPT/Codex OAuth models in this launch |
+| `--compaction <hybrid\|portable\|openai-locked>` | Select context policy for this launch; otherwise use the saved mode or hybrid |
 | `--provider <id>` | Boot provider id (`openai` or `openai-oauth`); with `--model`, skips the wizard |
 | `--model <id>` | Boot model id; with `--provider`, skips the wizard |
 | `--help`, `--version` | Help / version |
@@ -277,6 +345,13 @@ Notes:
 - `--fast` sets the initial Fast state for this Claude session and is signed into
   the launch ticket for inherited processes. Claude `/fast on` and `/fast off`
   override it per request for OpenAI OAuth routes.
+- Change models only after the current answer and its tool work have finished.
+  Claude Code carries the readable transcript across providers. Clodex never
+  sends Anthropic private thinking to OpenAI or OpenAI opaque compaction state
+  to Anthropic.
+- In `openai-locked` mode, a successful native `/compact` locks only that agent
+  branch. A native Claude child remains portable and may return its visible
+  result to the locked parent.
 - In a Clodex-launched Claude, `/fast` is session-only. It does not write the
   Fast preference to `~/.claude/settings.json` or change another Claude session.
   Grok and OpenAI API-key routes remain Standard.
@@ -447,6 +522,25 @@ clodex --version    # version
 - `CLODEX_CLAUDE_PATH` overrides Claude Code binary discovery.
 - `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` apply to Clodex OAuth, discovery,
   OpenAI HTTP, and Responses WebSocket traffic.
+
+### Local state and backups
+
+- `~/.clodex/config.json` stores routing preferences. `accounts.json` stores
+  account labels and ids, while OAuth secrets remain in the macOS Keychain or
+  configured credential helper.
+- `~/.clodex/responses-checkpoints` can contain readable messages, tool state,
+  and opaque OpenAI state. Cache checkpoints expire after seven days. A
+  successful manual native checkpoint is pinned because deleting it would make
+  its Claude marker unusable; Clodex refuses a new locked checkpoint instead of
+  silently evicting an old one when its quota is full.
+- `~/.clodex/http-proxy` contains the private local certificate authority used
+  only by Clodex-launched processes. Keep all of `~/.clodex` private. Clodex
+  creates sensitive directories as `0700` and sensitive files as `0600`.
+- For a backup, stop the daemon first and copy `~/.clodex` to encrypted storage.
+  Back up the credential store separately. Opaque OpenAI checkpoints are not a
+  portable export and still require their matching OpenAI account and route.
+- Do not delete a locked checkpoint while its agent branch matters. Make a
+  readable handoff in a new portable turn before retiring native state.
 
 ## Known limitations
 

@@ -1,254 +1,180 @@
 # Native OpenAI/Codex compaction
 
-Native compaction is enabled by default for compatible ChatGPT/Codex OAuth
-Responses models. It replaces part of a long OpenAI-side response chain with
-OpenAI's opaque `compaction` item.
+OpenAI native compaction is a Responses API feature. It is not a prompt that
+asks a model to summarize a chat.
 
-Claude Code and OpenAI maintain different views of the conversation. OpenAI can
-compact its chain without shrinking Claude Code's local transcript, so Clodex
-keeps branch-local durable recovery checkpoints.
+Clodex gives OpenAI a complete, ordered Responses input sequence. It can
+contain user and assistant messages, reasoning items, tool calls, tool results,
+and other Responses items. OpenAI returns a canonical output array containing
+opaque compaction state. Clodex stores and replays that array unchanged.
 
-## Disable it
+The operation needs:
 
-Set the kill switch in the environment that launches Clodex:
+- credentials for a compatible OpenAI Responses route;
+- the model and resolved reasoning effort;
+- a complete, dependency-safe input prefix; and
+- enough time and provider quota for the compaction request.
 
-```sh
-CLODEX_OPENAI_COMPACTION=0 clodex claude
+Clodex first tries an in-band `compaction_trigger` on a matching live response
+head. This preserves the warm OpenAI cache. If there is no usable live head, it
+uses `POST /responses/compact`.
+
+## Choose a mode
+
+The setting is signed into each new launch ticket. It does not change an
+already running launch.
+
+```bash
+clodex claude --compaction hybrid
+clodex claude --compaction portable
+clodex claude --compaction openai-locked
 ```
 
-The trigger is 90% of the selected effective context window, capped at 350,000
-input tokens. A compatible GPT-5.6 Sol or Luna route uses 232,560 in standard
-mode and 350,000 in max mode. A positive integer override can be used in
-production or tests to lower that trigger; the 350,000 cap still applies:
+The dashboard Models view saves the default for later launches. Press `h` for
+hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
-```sh
-CLODEX_OPENAI_COMPACT_THRESHOLD=200000 \
-clodex claude
+### Hybrid (default)
+
+- Compatible GPT routes create native checkpoints automatically near their
+  context limit.
+- Claude `/compact` still creates a readable Claude summary.
+- You may switch between Claude and GPT after a response and its tool work have
+  finished.
+- Automatic native checkpoints do not lock the branch.
+
+This is the normal daily-use mode. Claude Code's readable transcript remains
+the shared record. Each compatible GPT route can also keep private OpenAI state
+behind that record.
+
+### Portable
+
+- Native OpenAI compaction and native checkpoint recovery are disabled.
+- Claude `/compact` creates a readable summary.
+- The branch may switch providers and models.
+
+Use this when easy handoff matters more than OpenAI's native context quality.
+`CLODEX_OPENAI_COMPACTION=0` is an emergency override that forces portable mode.
+
+### OpenAI locked
+
+- Compatible GPT routes may create automatic native checkpoints.
+- Claude `/compact` requests native OpenAI compaction instead of a readable
+  summary.
+- The branch locks only after native compaction succeeds and Clodex durably
+  stores the marker and opaque state.
+- A provider, validation, or storage failure returns a clear error. It does not
+  fake success, silently make a readable summary, or lock the branch.
+
+After that successful manual compact, only a compatible OpenAI route may
+continue that agent branch. The lock does not cover the whole Claude session,
+the daemon, or sibling agents.
+
+## Model switching
+
+Switch only at a completed turn boundary. Do not change models while a response
+or its tool calls are still running.
+
+For example, one readable thread can use Fable for one turn, Sol for the next,
+then Fable again. When Sol returns later in hybrid mode, Clodex can recover its
+matching checkpoint and add readable turns produced since Sol last ran.
+
+Checkpoint reuse always requires the same OpenAI account and the same Claude
+session and agent branch. If OpenAI model metadata supplies `comp_hash`, Clodex
+accepts another route only when that hash matches. Without it, model id and
+resolved effort must match exactly. An exact transcript prefix or native marker
+must also match; Clodex does not guess between possible histories.
+
+OpenAI opaque state is private to OpenAI. Claude cannot read it. Clodex also
+removes Anthropic private thinking signatures before sending readable history
+to OpenAI, and removes OpenAI private reasoning or compaction state before an
+Anthropic request. Visible messages, tool calls, and tool results remain
+portable.
+
+## Main agents and child agents
+
+Clodex uses Claude Code's normal Agent tool, workflows, and agent teams. It does
+not add a second workflow engine.
+
+Each main or child agent has its own transcript identity and checkpoint state.
+A GPT parent can dispatch a Claude alias such as Fable, Opus, Sonnet, or Haiku.
+A Claude parent can dispatch a Clodex alias such as Sol. Only the child's
+visible result returns to the parent.
+
+A locked GPT parent does not lock a native Claude child. The child remains
+portable because it is a separate branch. Claude Code's own limits on child
+depth and concurrency still apply.
+
+## Automatic trigger and overflow recovery
+
+The default trigger is 90 percent of the selected effective model window,
+capped at 350,000 input tokens. For example, a 258,400-token standard window
+triggers at 232,560 tokens. A positive integer lowers the trigger:
+
+```bash
+CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex claude
 ```
 
-Invalid, fractional, zero, and negative thresholds are ignored.
+Invalid, fractional, zero, and negative values are ignored. The 90 percent
+model limit still caps a configured value. After compaction, Clodex rearms only
+after the context grows enough to avoid a compaction loop.
 
-After compaction, Clodex records the first real model-input count as the opaque
-compaction floor. It rearms automatic compaction only after the context grows by
-at least 5% of the model window or 16,000 tokens. This rearm state is stored in
-the durable checkpoint. Manual compaction and hard context-overflow recovery do
-not wait for the rearm threshold.
+A large tool result can cross the hard model limit in one turn. Clodex then
+compacts only a complete prefix whose tool-call dependencies are closed, keeps
+the untouched tail, and verifies the rebuilt request fits. It never truncates a
+Responses item, drops a tool result, or borrows state from another agent.
 
-Compaction-call usage is recorded in structured diagnostics. It is not added to
-the visible response usage because Claude uses that value as its context meter.
+If no dependency-safe recovery exists, Clodex returns a context error. In
+hybrid mode, failure of an optional automatic checkpoint does not replace a
+valid normal request. In OpenAI locked mode, failure of manual native `/compact`
+is explicit because a readable fallback would violate the selected policy.
 
-## AI SDK server-side compaction support
+## Durable checkpoints
 
-The installed `@ai-sdk/openai` package can serialize `contextManagement` to
-OpenAI's `context_management` request field and can parse and replay encrypted
-compaction output items. The guarded `scripts/probe-openai-compaction.ts`
-context-management mode uses this package path end to end.
+Native checkpoints live under `~/.clodex/responses-checkpoints`. A file can
+contain retained messages, tool state, and opaque OpenAI state.
 
-Clodex does not enable that field in production until the ChatGPT/Codex OAuth
-backend accepts it in the live capability probe. The explicit in-band trigger
-and standalone endpoint remain the production paths because they also give
-Clodex the canonical state needed for durable checkpoint recovery.
+- The directory is mode `0700`; checkpoint files are mode `0600`.
+- Symlinked stores and malformed files are rejected.
+- Each file is limited to 64 MiB.
+- Normal cache checkpoints expire after seven days and may be evicted oldest
+  first.
+- A successful manual native checkpoint is marked `locked`. It has no time
+  expiry and is never silently evicted.
+- The store allows at most 16 checkpoints per partition and 256 total. If
+  locked entries fill a quota, a new locked compact fails instead of deleting
+  an old one.
+- Store version 4 separates cache and locked files. Valid version 3 files are
+  migrated conservatively; invalid or unscoped old state is not reused.
 
-## Clodex-owned context lifecycle
+The native marker in Claude's transcript contains no conversation content. It
+is useful only while its exact opaque checkpoint remains available. Deleting
+the checkpoint makes that branch unrecoverable. Before retiring a locked
+branch, create a readable handoff in a new portable branch.
 
-Clodex-launched children set `CLODEX_NATIVE_CONTEXT_OWNER=1` only when native
-compaction is enabled and every selectable route is a compatible OpenAI OAuth
-Responses route.
-For shared-daemon launches, this decision is signed into the local launch
-ticket. Each launch therefore honors its own `CLODEX_OPENAI_COMPACTION=0`
-without restarting the daemon, and ordinary upstream requests cannot choose
-the owner mode.
-The daemon recalculates this capability after dashboard model changes. New
-launches use the updated result, and an existing native-owner launch receives
-a relaunch-required error instead of silently switching to an incompatible
-route. Pre-v4 launch tickets are likewise rejected for OpenAI routes.
-The patched Claude binary then leaves automatic/precomputed compaction, the
-local blocking guard, and Claude's local context-window override disabled for
-that child. Manual `/compact` remains available. Native OpenAI compaction at
-the configured threshold owns the model-facing chain, with the advertised
-model window retained as the hard provider ceiling and recovery boundary.
+For backup, stop the daemon and copy all of `~/.clodex` to encrypted storage.
+Back up the macOS Keychain or credential helper separately. A file backup does
+not make opaque state portable to another provider or account.
 
-Automatic native compaction does not rewrite Claude's local transcript. Manual
-`/compact` does: after OpenAI returns canonical compacted state, Clodex gives
-Claude a synthetic checkpoint marker and stores the exact marker hash beside
-the opaque state. Claude keeps its normal compacted-transcript UI/resume shape,
-while the next request reattaches to the native checkpoint.
+## Diagnostics and testing
 
-Native compaction uses durable recovery checkpoints under
-`~/.clodex/responses-checkpoints`. These files can contain retained user
-messages, assistant/tool state, and OpenAI's opaque compaction item. Clodex
-creates the directory with mode `0700` and files with mode `0600`, rejects
-symlinked stores, limits each file to 64 MiB, and removes checkpoints after seven
-days on the next checkpoint scan. Keep the Clodex home directory private.
-Checkpoint store version 3 adds session/agent identity to the partition key.
-Older unscoped files are not adopted; Clodex removes them on the next store
-scan so they cannot cross an identity boundary.
-If Claude still holds a synthetic marker after its opaque checkpoint is gone,
-Clodex returns an explicit checkpoint-unavailable error instead of sending the
-marker to OpenAI as ordinary history.
+Full daemon diagnostics record bounded compaction decisions, timing, usage, and
+failure categories. They do not record prompt text or opaque state. Enable full
+diagnostics in the dashboard or use `--trace`/`--ws-diagnostics` for a
+foreground run.
 
-With native ownership enabled, Claude-initiated `/compact` uses native OpenAI
-compaction. Clodex does not send the full transcript to a model with summary
-instructions. A successful native result is acknowledged with a synthetic
-`<summary>` marker; if both native transports fail, Clodex preserves Claude's
-ordinary summary request instead of faking success.
+The guarded live probe spends provider usage and is disabled by default:
 
-## Operations that can lose native state
-
-After native compaction has occurred, these operations can abandon the live
-response chain or select a different partition:
-
-- restarting Clodex or using `--resume`;
-- leaving the session idle beyond the WebSocket/checkpoint lifetime;
-- switching the model or reasoning effort;
-- `/rewind`, `/fork`, or `/btw`;
-- checkpoint eviction;
-- a failed standalone recovery request.
-
-Process-local compact checkpoints expire after 30 minutes. Durable checkpoints
-expire after seven days. Both are capped at 16 per model/account/session/agent
-partition and 256 globally. Durable storage is bounded and indexed as lightweight
-lineage metadata; only the matching compacted payload is hydrated. Periodic scans
-discover checkpoints written by another Clodex process without retaining every
-transcript in memory.
-
-Native `/compact` survives daemon restart through the durable checkpoint, but
-its marker is deliberately not a portable summary. It cannot recover context
-after checkpoint expiry or across incompatible model/account/session/agent
-partitions. For a cross-model/account handoff, create an explicit portable handoff before
-switching. If native state is already gone and the saved transcript is over the
-model window, start a new session from that handoff rather than retrying the
-oversized transcript.
-
-## Request and cache behavior
-
-For a matching live response head:
-
-1. Clodex sends only the current delta plus
-   `{ "type": "compaction_trigger" }` with `previous_response_id`.
-2. OpenAI returns exactly one opaque compaction item.
-3. For an ordinary turn, Clodex starts a fresh response chain from recent
-   retained user input plus that opaque item.
-4. For Claude `/compact`, Clodex stores that state directly as a durable
-   checkpoint and returns the synthetic marker without a second inference.
-5. Later turns restore the checkpoint and return to normal continuation.
-
-Claude can replay a resumed `/compact` transcript with non-semantic differences
-that prevent exact prefix matching. Clodex may still use the warm trigger only
-when exactly one idle head matches the same session, agent, account, model, and
-effort; it sends only the final compact instruction. Multiple possible heads
-never use this relaxed rule.
-
-The trigger request is cache-warm because it continues the live response chain.
-The first post-compaction answer starts from canonical compacted state and can
-incur a one-time cache write. Native compaction consumes plan/API usage, but
-manual `/compact` no longer adds a separate transcript-summary inference.
-
-Retained user messages use a 64K approximate-token budget. Text is counted by
-UTF-8 bytes and media is charged the same flat vision estimate used elsewhere
-in Clodex, so base64 payload size is not mistaken for text tokens.
-
-## Recovery path and time budget
-
-`POST /responses/compact` is used only when no live head is available or the
-in-band trigger fails. Its returned array is canonical and is forwarded as-is;
-Clodex does not prune or reinterpret it.
-
-If that optional endpoint returns HTTP 404 for an anchored Claude compaction
-request, Clodex uses the restored canonical checkpoint with normal model
-summarization when the combined request still fits the hard context window.
-The missing endpoint must not block Claude's portable-summary fallback.
-
-If the restored opaque checkpoint plus Claude's retained tail exceeds the hard
-context window but Claude's portable-summary request fits, Clodex starts a new
-response head from the portable summary. An optional opaque anchor must not make
-an otherwise valid post-compaction request fail locally.
-
-The Responses API validates the top-level `instructions` string before it runs
-either response creation or compaction. If Claude builds an instruction string
-above the API's 1,048,576-character limit, Clodex moves the exact text into
-ordered 256-KiB developer input messages and replaces the top-level value with
-a short bootstrap instruction. This makes the request legal before native
-compaction starts. The moved messages then follow the normal continuation and
-compaction lifecycle. `ws_instructions_rehomed` reports only lengths and chunk
-counts; it does not record instruction text.
-
-Each compact call has a 10-minute budget. Progressive overflow recovery can
-make up to eight compact calls within one 30-minute recovery deadline while it
-folds dependency-closed prefixes. It reserves five minutes for the final model
-request. A failed compact attempt preserves the ordinary request path only
-while that request is below the model's hard context window.
-
-### One-turn context jumps
-
-A large tool result can move one parent, subagent, or Workflow branch from
-below the normal 90% trigger to beyond the hard model window in one turn.
-Clodex never sends that known-oversized history to `/responses` or retries it
-unchanged after `/responses/compact` rejects it.
-
-Instead, Clodex:
-
-1. selects the newest exact live-head or durable-checkpoint boundary for that
-   account/model/effort/session/agent lineage;
-2. falls back to a complete inferred model-output boundary only when its
-   call/output dependencies are closed on each side;
-3. compacts the bounded prefix without truncating any item;
-4. appends the untouched reasoning, tool-call, tool-output, and user tail to
-   OpenAI's canonical compact output;
-5. verifies the rebased request fits the hard model window; and
-6. starts one fresh response chain.
-
-At most two distinct prefixes are compacted for one visible request. If the
-provider rejects a request before any model data is emitted, Clodex may replay
-one rebased create. Once text, reasoning, or a tool call has been emitted, it
-never replays. A tail that cannot fit by itself, a cross-boundary tool
-dependency, or exhaustion of the bounded candidates produces an explicit
-context error rather than silently dropping tool results or borrowing state
-from a sibling branch.
-
-`ws_overflow_recovery` diagnostics report the source boundary, bounded
-fingerprints, token estimates, attempts, and terminal reason without logging
-conversation content. Hidden compaction usage is added exactly once to the
-visible response usage, and successful recovery returns to normal
-`previous_response_id` continuation on its next turn.
-
-## Claude transcript anchor
-
-After native `/compact`, Clodex stores only an SHA-256 hash of the normalized
-synthetic marker beside the opaque checkpoint. The next rewritten request can
-reattach only when exactly one continuation envelope has the exact hash.
-Missing, short, malformed, duplicated, or non-matching envelopes fall back
-without selecting opaque state. Diagnostics report `anchor_missed` without
-recording marker text.
-
-The marker is created only after native compaction succeeds and is never sent to
-OpenAI as a substitute for context; the opaque checkpoint remains the actual
-model context.
-
-## Diagnostics and live probe
-
-`--trace` or `--ws-diagnostics` emits bounded `ws_compaction` metadata without
-conversation text or opaque content. The guarded probe is available with:
-
-```sh
+```bash
 CLODEX_LIVE_COMPACTION_PROBE=1 \
 bun run scripts/probe-openai-compaction.ts
 ```
 
-Live capability checks established that Sol and Luna accept
-`/responses/compact`, and Sol accepts an in-band `compaction_trigger`. A live
-Sol `/compact` over a warm 34K-token chain completed in 8.36s with 32,512 cached
-tokens, 1,525 uncached input tokens, and 280 compact output tokens; exact-marker
-recall succeeded both immediately and after daemon restart.
-Automatic `context_management` was rejected by the ChatGPT/Codex backend during
-testing, so Clodex does not send it.
+Unit tests do not prove that a provider currently exposes the endpoint. Run a
+guarded live probe only when current provider validation is required.
 
 ## Protocol references
 
 - [OpenAI compaction guide](https://developers.openai.com/api/docs/guides/compaction)
 - [OpenAI Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)
 - [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
-- [Codex remote-compaction-v2 source](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact_remote_v2.rs)
-
-The portable-summary anchor was informed by
-[`raine/claude-code-proxy`](https://github.com/raine/claude-code-proxy).
+- [Codex remote compaction source](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact_remote_v2.rs)
