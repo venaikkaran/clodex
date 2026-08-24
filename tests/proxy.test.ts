@@ -1043,7 +1043,7 @@ describe('native Anthropic response model echo', () => {
   it('does not echo a requested 1M suffix for a 200K route in JSON or SSE', async () => {
     const route: ProxyRoute = {
       aliasId: 'clodex:test:sonnet',
-      realModelId: 'claude-sonnet-real',
+      realModelId: 'claude-sonnet-4-6',
       displayName: 'Claude Sonnet',
       upstreamUrl: 'https://api.anthropic.com',
       apiKey: 'provider-key',
@@ -1056,12 +1056,12 @@ describe('native Anthropic response model echo', () => {
       const request = JSON.parse(String(init?.body)) as { stream?: boolean };
       if (request.stream) {
         return new Response(
-          'data: {"type":"message_start","message":{"model":"claude-sonnet-real"}}\n\n',
+          'data: {"type":"message_start","message":{"model":"claude-sonnet-4-6"}}\n\n',
           { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
         );
       }
       return new Response(
-        '{"id":"msg_context","type":"message","model":"claude-sonnet-real","content":[]}',
+        '{"id":"msg_context","type":"message","model":"claude-sonnet-4-6","content":[]}',
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     });
@@ -1080,8 +1080,8 @@ describe('native Anthropic response model echo', () => {
         stream: true,
       });
 
-      expect(JSON.parse(json.body)).toMatchObject({ model: route.realModelId });
-      expect(sse.body).toContain(`"model":"${route.realModelId}"`);
+      expect(JSON.parse(json.body)).toMatchObject({ model: route.aliasId });
+      expect(sse.body).toContain(`"model":"${route.aliasId}"`);
       expect(json.body).not.toContain('[1m]');
       expect(sse.body).not.toContain('[1m]');
     } finally {

@@ -143,7 +143,7 @@ describe('negative-only Anthropic policy', () => {
     })).toEqual([]);
   });
 
-  it('admits interleaved thinking only for enabled positive-budget thinking with tools', () => {
+  it('admits interleaved thinking only for enabled safe-budget thinking with tools', () => {
     const base = {
       url: 'https://example.test/v1/messages',
       clientBeta: ['interleaved-thinking-2025-05-14'],
@@ -163,6 +163,14 @@ describe('negative-only Anthropic policy', () => {
     })).toEqual([]);
     expect(resolveCapabilityBetaTokens({
       ...base,
+      body: { ...base.body, thinking: { type: 'enabled', budget_tokens: 1_023 } },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: { ...base.body, thinking: { type: 'enabled', budget_tokens: 1_024.5 } },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
       body: { ...base.body, thinking: { type: 'enabled', budget_tokens: Infinity } },
     })).toEqual([]);
     expect(resolveCapabilityBetaTokens({
@@ -172,6 +180,10 @@ describe('negative-only Anthropic policy', () => {
     expect(resolveCapabilityBetaTokens({
       ...base,
       clientBeta: ['Interleaved-Thinking-2025-05-14'],
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: { ...base.body, tools: /* SAFETY: Malformed wire input violates the static type. */ [null] as never },
     })).toEqual([]);
   });
 
@@ -193,7 +205,10 @@ describe('negative-only Anthropic policy', () => {
     })).toEqual([]);
   });
 
-  it.each(['enabled', 'adaptive'])('admits thinking token counts for streamed %s thinking', type => {
+  it.each([
+    ['enabled', 8_000],
+    ['adaptive', undefined],
+  ])('admits thinking token counts for streamed %s thinking', (type, budgetTokens) => {
     expect(resolveCapabilityBetaTokens({
       url: 'https://example.test/v1/messages',
       clientBeta: ['thinking-token-count-2026-05-13'],
@@ -202,7 +217,7 @@ describe('negative-only Anthropic policy', () => {
         model: 'claude-sonnet-4-6',
         messages: [],
         stream: true,
-        thinking: { type, display: 'omitted' },
+        thinking: { type, display: 'omitted', budget_tokens: budgetTokens },
       },
     })).toEqual(['thinking-token-count-2026-05-13']);
   });
@@ -235,10 +250,27 @@ describe('negative-only Anthropic policy', () => {
         model: 'claude-sonnet-4-6',
         messages: [],
         stream: true,
-        thinking: { type: 'enabled', display: 'omitted' },
+        thinking: { type: 'enabled', display: 'omitted', budget_tokens: 8_000 },
       },
     })).toEqual([]);
   });
+
+  it.each([[undefined], [1_023], [1_024.5]])(
+    'drops enabled thinking token counts for budget %s',
+    budgetTokens => {
+      expect(resolveCapabilityBetaTokens({
+        url: 'https://example.test/v1/messages',
+        clientBeta: ['thinking-token-count-2026-05-13'],
+        advertisedModelId: 'claude-sonnet-4-6',
+        body: {
+          model: 'claude-sonnet-4-6',
+          messages: [],
+          stream: true,
+          thinking: { type: 'enabled', display: 'omitted', budget_tokens: budgetTokens },
+        },
+      })).toEqual([]);
+    },
+  );
 
   it('keeps configured tokens first and appends only proven capability tokens', () => {
     expect(resolveOutboundBeta(

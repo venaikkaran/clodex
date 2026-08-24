@@ -24,9 +24,10 @@ Five request capabilities can preserve an exact client beta:
 - `context-management-2025-06-27` requires the exact token and a strictly
   validated `clear_thinking_20251015` or `clear_tool_uses_20250919` edit.
 - `interleaved-thinking-2025-05-14` requires the exact token, enabled thinking
-  with a positive finite budget, and at least one tool.
+  with a safe integer budget of at least 1,024, and at least one object-shaped tool.
 - `thinking-token-count-2026-05-13` requires the exact token on a streamed
-  Messages request with enabled or adaptive thinking whose display is omitted.
+  Messages request with omitted thinking display. Enabled thinking also requires
+  a safe integer budget of at least 1,024; adaptive thinking does not.
 
 The destination path must be `/v1/messages` or `/v1/messages/count_tokens`.
 The relay recomputes the result from the final URL and body on every send, including

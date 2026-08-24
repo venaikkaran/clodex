@@ -393,16 +393,23 @@ function requestUsesInterleavedThinking(body: AnthropicRequest): boolean {
   const thinking = body.thinking;
   return thinking?.type === 'enabled'
     && isNumber(thinking.budget_tokens)
-    && Number.isFinite(thinking.budget_tokens)
-    && thinking.budget_tokens > 0
+    && Number.isSafeInteger(thinking.budget_tokens)
+    && thinking.budget_tokens >= 1_024
     && Array.isArray(body.tools)
-    && body.tools.length > 0;
+    && body.tools.some(tool => isObject(tool) && !Array.isArray(tool));
 }
 
 function requestUsesThinkingTokenCount(body: AnthropicRequest): boolean {
+  const thinking = body.thinking;
   return body.stream === true
-    && (body.thinking?.type === 'enabled' || body.thinking?.type === 'adaptive')
-    && body.thinking.display === 'omitted';
+    && thinking?.display === 'omitted'
+    && (
+      thinking.type === 'adaptive'
+      || thinking.type === 'enabled'
+        && isNumber(thinking.budget_tokens)
+        && Number.isSafeInteger(thinking.budget_tokens)
+        && thinking.budget_tokens >= 1_024
+    );
 }
 
 /**

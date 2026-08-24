@@ -505,7 +505,7 @@ function responseModelOverride(
     requestedModelId !== undefined
     && hasOneMContextSuffix(requestedModelId)
     && resolveContextWindow(route.aliasId, route.contextWindow) < ONE_M_CONTEXT_WINDOW
-  ) return undefined;
+  ) return claudeCodeClientModelId(route.aliasId, route.contextWindow);
   return requestedModelId !== undefined && requestedModelId !== route.realModelId
     ? requestedModelId
     : undefined;
