@@ -102,9 +102,21 @@ describe('mixed-provider selective routing', () => {
       providerId: 'openai-oauth',
       authType: 'oauth' as const,
     };
+    const foreignRoute = {
+      ...solRoute,
+      aliasId: 'clodex:foreign:compatible-model',
+      realModelId: 'compatible-model',
+      displayName: 'Foreign Compatible',
+      npm: '@ai-sdk/openai-compatible' as const,
+      providerId: 'foreign',
+      authType: 'api' as const,
+    };
     const proxy = await startHttpProxy({
-      routes: [solRoute],
-      modelAliases: [{ name: 'sol', routeId: solRoute.aliasId, displayName: solRoute.displayName }],
+      routes: [solRoute, foreignRoute],
+      modelAliases: [
+        { name: 'sol', routeId: solRoute.aliasId, displayName: solRoute.displayName },
+        { name: 'foreign', routeId: foreignRoute.aliasId, displayName: foreignRoute.displayName },
+      ],
       adapterHandle: {
         port: adapterPort,
         token: 'private-adapter-token',
@@ -167,6 +179,12 @@ describe('mixed-provider selective routing', () => {
         statusCode: 409,
         body: expect.stringContaining('can only continue on a compatible OpenAI route'),
       });
+      await expect(send('foreign', [{
+        role: 'user',
+        content: 'This session is being continued from a previous conversation that ran out of context. '
+          + 'The summary below covers the earlier portion of the conversation.\n\n'
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+      }])).resolves.toMatchObject({ statusCode: 409 });
       await expect(send('claude-future-unknown')).resolves.toMatchObject({ statusCode: 200 });
 
       expect(anthropicModels).toEqual([

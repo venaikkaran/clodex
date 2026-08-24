@@ -198,9 +198,10 @@ hash; without that hash, model and resolved effort must also match exactly.
 
 Clodex first uses a cache-warm in-band `compaction_trigger`; when no matching
 live response head is available, it falls back to `POST /responses/compact`.
-The automatic trigger is 90% of the effective model window, capped at 350,000
-input tokens. Set `CLODEX_OPENAI_COMPACTION=0` as an emergency switch that
-forces portable mode, or lower the trigger with
+In hybrid mode, the automatic trigger stays below Claude Code's readable
+compaction point and never exceeds 80% of the model window. In OpenAI-locked
+mode, it uses the provider-safe 90% limit. Set `CLODEX_OPENAI_COMPACTION=0` as
+an emergency switch that disables native compaction, or lower the trigger with
 `CLODEX_OPENAI_COMPACT_THRESHOLD`. See the
 [native compaction guide](docs/native-codex-compaction.md) for the exact safety
 and recovery rules.

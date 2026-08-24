@@ -61,6 +61,7 @@ import {
 } from '../observability/trace-log.js';
 import type { JsonValue } from '../oauth/responses-websocket/types.js';
 import { hasClodexNativeCompactionMarkerInAnthropicBody } from '../oauth/responses-websocket/continuation.js';
+import { supportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
 import {
   ANTHROPIC_BETA_HEADER,
   isAnthropicBetaHeaderName,
@@ -73,6 +74,7 @@ const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_USAGE_SSE_BLOCK_BYTES = 64 * 1024;
+const MAX_LAUNCH_TICKET_BYTES = 4 * 1024;
 
 type ResponseUsage = {
   usageStage: 'message_start' | 'message_delta';
@@ -342,7 +344,7 @@ export function parseProxyLaunchTicket(
     const separator = decoded.indexOf(':');
     if (separator < 0 || decoded.slice(0, separator) !== 'clodex') return undefined;
     const ticket = decoded.slice(separator + 1);
-    return ticket && ticket.length <= 256 ? ticket : undefined;
+    return ticket && Buffer.byteLength(ticket) <= MAX_LAUNCH_TICKET_BYTES ? ticket : undefined;
   } catch {
     return undefined;
   }
@@ -1255,7 +1257,13 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         return;
       }
 
-      if (!route && parsed && hasClodexNativeCompactionMarkerInAnthropicBody(parsed)) {
+      const markerCompatibleRoute = route?.providerId === 'openai-oauth'
+        && route.authType === 'oauth'
+        && route.npm === '@ai-sdk/openai'
+        && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite);
+      if (parsed
+        && hasClodexNativeCompactionMarkerInAnthropicBody(parsed)
+        && !markerCompatibleRoute) {
         res.writeHead(409, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           type: 'error',

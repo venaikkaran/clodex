@@ -53,7 +53,8 @@ behind that record.
 - The branch may switch providers and models.
 
 Use this when easy handoff matters more than OpenAI's native context quality.
-`CLODEX_OPENAI_COMPACTION=0` is an emergency override that forces portable mode.
+`CLODEX_OPENAI_COMPACTION=0` is an emergency override that disables native
+compaction and checkpoint loading.
 
 ### OpenAI locked
 
@@ -106,17 +107,20 @@ depth and concurrency still apply.
 
 ## Automatic trigger and overflow recovery
 
-The default trigger is 90 percent of the selected effective model window,
-capped at 350,000 input tokens. For example, a 258,400-token standard window
-triggers at 232,560 tokens. A positive integer lowers the trigger:
+Hybrid mode starts early enough to stay ahead of Claude Code's readable
+compaction. It uses the lowest of the configured threshold, 80 percent of the
+model window, and 8,000 tokens before Claude's compaction point. For example,
+a 258,400-token standard window triggers at 206,720 tokens. OpenAI-locked mode
+uses the provider-safe 90 percent limit, or 232,560 tokens for that window. A
+positive integer can lower either trigger:
 
 ```bash
 CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex claude
 ```
 
-Invalid, fractional, zero, and negative values are ignored. The 90 percent
-model limit still caps a configured value. After compaction, Clodex rearms only
-after the context grows enough to avoid a compaction loop.
+Invalid, fractional, zero, and negative values are ignored. The mode's safety
+limit still caps a configured value. After compaction, Clodex rearms only after
+the context grows enough to avoid a compaction loop.
 
 A large tool result can cross the hard model limit in one turn. Clodex then
 compacts only a complete prefix whose tool-call dependencies are closed, keeps

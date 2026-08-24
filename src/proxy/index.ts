@@ -159,7 +159,7 @@ function openAiPrivateStateTarget(
   apiKey: string,
   resolvedEffort: string | undefined,
 ): OpenAiPrivateStateTarget | undefined {
-  if (route.npm !== '@ai-sdk/openai' && route.npm !== '@ai-sdk/openai-compatible') return undefined;
+  if (route.npm !== '@ai-sdk/openai') return undefined;
   const stableAccount = route.authType === 'oauth'
     ? extractOpenAiAccountId({ access_token: apiKey })?.trim()
       || route.oauthAccountId

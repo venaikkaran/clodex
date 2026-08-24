@@ -367,10 +367,7 @@ export class DaemonAccountService implements DaemonAccountController {
     const providerId = route.providerId;
     const compactionMode = launch.compactionMode ?? 'portable';
     const nativeCompactionCapable = providerId === 'openai-oauth'
-      && catalogSupportsOpenAiNativeCompaction([route], {
-        ...process.env,
-        CLODEX_OPENAI_COMPACTION: '1',
-      });
+      && catalogSupportsOpenAiNativeCompaction([route], process.env);
     const nativeCompaction = compactionMode !== 'portable' && nativeCompactionCapable;
     if (
       compactionMode === 'openai-locked'

@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isNumber, isObject, isString } from '../runtime/type-guards.js';
 import type { PromptFieldHashes } from './responses-websocket/fingerprint.js';
 import type { JsonObject, JsonValue } from './responses-websocket/types.js';
@@ -230,7 +233,11 @@ function writeCheckpoint(path: string, serialized: string): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, serialized, { encoding: 'utf8', mode: 0o600 });
+    const file = openSync(temporary, 'r');
+    try { fsyncSync(file); } finally { closeSync(file); }
     renameSync(temporary, path);
+    const directory = openSync(dirname(path), 'r');
+    try { fsyncSync(directory); } finally { closeSync(directory); }
     try { chmodSync(path, 0o600); } catch { /* best effort */ }
   } finally {
     try { rmSync(temporary, { force: true }); } catch { /* ignore */ }

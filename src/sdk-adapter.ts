@@ -489,14 +489,15 @@ function thinkingToSdkPart(
   openAiTarget?: OpenAiPrivateStateTarget,
 ): ReasoningPart | null {
   const text = block.thinking ?? '';
-  const isOpenAiTarget = npm === '@ai-sdk/openai'
-    || npm === '@ai-sdk/openai-compatible';
+  const isOpenAiTarget = npm === '@ai-sdk/openai';
+  const isOpenAiStyleTarget = isOpenAiTarget || npm === '@ai-sdk/openai-compatible';
   const openAiState = isOpenAiTarget && block.signature && openAiTarget
     ? unwrapOpenAiPrivateState(block.signature, openAiTarget)
     : undefined;
   // Thinking text is provider-private too. A readable cross-provider handoff
   // carries visible answers, not another provider's hidden reasoning.
-  if (isOpenAiTarget && !openAiState) return null;
+  if ((block.signature && isOpenAiPrivateStateEnvelope(block.signature) && !openAiState)
+    || (isOpenAiStyleTarget && !openAiState)) return null;
 
   const part: ReasoningPart = { type: 'reasoning', text };
   if (block.signature) {
@@ -623,8 +624,7 @@ function translateAssistantBlocks(
   openAiTarget?: OpenAiPrivateStateTarget,
 ): ModelMessage[] {
   const isGoogle = npm === '@ai-sdk/google';
-  const isOpenAi = npm === '@ai-sdk/openai'
-    || npm === '@ai-sdk/openai-compatible';
+  const isOpenAi = npm === '@ai-sdk/openai';
   const parts = blocks.flatMap<SdkAssistantPart>(block => {
     if (block.type === 'text') return [{ type: 'text', text: block.text ?? '' }];
     if (block.type === 'thinking') {

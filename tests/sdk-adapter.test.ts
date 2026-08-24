@@ -454,7 +454,7 @@ describe('translateMessages', () => {
     expect(compatible[0].content).toEqual([{ type: 'text', text: 'visible answer' }]);
   });
 
-  it('accepts an exact OpenAI envelope on an OpenAI-compatible target', () => {
+  it('drops an OpenAI envelope on a non-OpenAI compatible target', () => {
     const signature = wrapOpenAiPrivateState('enc_compatible', OPENAI_PRIVATE_TARGET);
     const msg = [{ role: 'assistant' as const, content: [
       { type: 'thinking', thinking: 'matching summary', signature },
@@ -467,11 +467,7 @@ describe('translateMessages', () => {
       false,
       OPENAI_PRIVATE_TARGET,
     ) as any[];
-    expect(compatible[0].content[0]).toEqual({
-      type: 'reasoning',
-      text: 'matching summary',
-      providerOptions: { openai: { reasoningEncryptedContent: 'enc_compatible' } },
-    });
+    expect(compatible).toEqual([]);
   });
 
   it('drops empty OpenAI thinking blocks without encrypted content', () => {

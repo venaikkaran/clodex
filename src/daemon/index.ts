@@ -476,6 +476,7 @@ async function runDaemonProcess(): Promise<number> {
     process.off('SIGTERM', requestShutdown);
     unsubscribeTrace();
     secondwind.close();
+    collector.metrics.close();
     if (runtime) removeDaemonRuntimeState(runtime.instanceId);
     unregisterServerRuntimeState(process.pid);
     // Do not close servers or flush logs. The CLI exits with the return code,

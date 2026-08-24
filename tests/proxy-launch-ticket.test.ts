@@ -33,6 +33,14 @@ describe('managed-account launch ticket transport', () => {
     expect(parseProxyLaunchTicket(`Basic ${Buffer.from('other:value').toString('base64')}`))
       .toBeUndefined();
     expect(parseProxyLaunchTicket('Bearer value')).toBeUndefined();
+    const currentTicket = 'x'.repeat(512);
+    expect(parseProxyLaunchTicket(
+      `Basic ${Buffer.from(`clodex:${currentTicket}`).toString('base64')}`,
+    )).toBe(currentTicket);
+    const oversizedTicket = 'x'.repeat(4097);
+    expect(parseProxyLaunchTicket(
+      `Basic ${Buffer.from(`clodex:${oversizedTicket}`).toString('base64')}`,
+    )).toBeUndefined();
   });
 
   it('carries the launch ticket in a daemon endpoint API key', async () => {

@@ -116,6 +116,18 @@ describe('DaemonAccountService launch tickets', () => {
       ...route,
       realModelId: 'gpt-future-unproven',
     }, locked.ticket)).rejects.toThrow('relaunch Claude after changing models');
+
+    const previousCompaction = process.env['CLODEX_OPENAI_COMPACTION'];
+    process.env['CLODEX_OPENAI_COMPACTION'] = '0';
+    try {
+      await expect(service.routeForTicket(route, enabled.ticket))
+        .resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+      await expect(service.routeForTicket(route, locked.ticket))
+        .rejects.toThrow('relaunch Claude after changing models');
+    } finally {
+      if (previousCompaction === undefined) delete process.env['CLODEX_OPENAI_COMPACTION'];
+      else process.env['CLODEX_OPENAI_COMPACTION'] = previousCompaction;
+    }
   });
 
   it('rejects pre-v5 OpenAI tickets after daemon restart', async () => {
