@@ -7,6 +7,8 @@ Clodex gives OpenAI a complete, ordered Responses input sequence. It can
 contain user and assistant messages, reasoning items, tool calls, tool results,
 and other Responses items. OpenAI returns a canonical output array containing
 opaque compaction state. Clodex stores and replays that array unchanged.
+The endpoint is stateless: the caller sends the full current context, and that
+input must still fit the model window. Clodex never prunes the returned array.
 
 The operation needs:
 
@@ -37,7 +39,7 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
 - Compatible GPT routes create native checkpoints automatically near their
   context limit.
-- Claude `/compact` still creates a readable Claude summary.
+- Claude `/compact` still creates a readable Claude Code summary.
 - You may switch between Claude and GPT after a response and its tool work have
   finished.
 - Automatic native checkpoints do not lock the branch.
@@ -49,7 +51,7 @@ behind that record.
 ### Portable
 
 - Native OpenAI compaction and native checkpoint recovery are disabled.
-- Claude `/compact` creates a readable summary.
+- Claude `/compact` creates a readable Claude Code summary.
 - The branch may switch providers and models.
 
 Use this when easy handoff matters more than OpenAI's native context quality.
@@ -59,8 +61,9 @@ compaction and checkpoint loading.
 ### OpenAI locked
 
 - Compatible GPT routes may create automatic native checkpoints.
-- Claude `/compact` requests native OpenAI compaction instead of a readable
-  summary.
+- On a compatible GPT route, Claude `/compact` requests native OpenAI
+  compaction instead of a readable summary. On other routes, it cannot create
+  a native lock.
 - The branch locks only after native compaction succeeds and Clodex durably
   stores the marker and opaque state.
 - A provider, validation, or storage failure returns a clear error. It does not
@@ -69,6 +72,9 @@ compaction and checkpoint loading.
 After that successful manual compact, only a compatible OpenAI route may
 continue that agent branch. The lock does not cover the whole Claude session,
 the daemon, or sibling agents.
+
+The current native routes are ChatGPT OAuth `gpt-5.6-sol` with full Responses
+and `gpt-5.6-luna` with Responses Lite. Terra is readable/portable only.
 
 ## Model switching
 
@@ -96,8 +102,9 @@ portable.
 Clodex uses Claude Code's normal Agent tool, workflows, and agent teams. It does
 not add a second workflow engine.
 
-Each main or child agent has its own transcript identity and checkpoint state.
-A GPT parent can dispatch a Claude alias such as Fable, Opus, Sonnet, or Haiku.
+Each main or child agent has its own transcript identity. Compatible GPT agents
+also have separate native checkpoint state. A GPT parent can dispatch a native
+Claude selector such as Fable, Opus, Sonnet, or Haiku.
 A Claude parent can dispatch a Clodex alias such as Sol. Only the child's
 visible result returns to the parent.
 
@@ -115,8 +122,11 @@ uses the provider-safe 90 percent limit, or 232,560 tokens for that window. A
 positive integer can lower either trigger:
 
 ```bash
-CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex claude
+CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex daemon install
 ```
+
+This setting belongs to the daemon process. Reinstall or restart the daemon
+with the value set, then launch Claude normally.
 
 Invalid, fractional, zero, and negative values are ignored. The mode's safety
 limit still caps a configured value. After compaction, Clodex rearms only after

@@ -61,7 +61,7 @@ import {
 } from '../observability/trace-log.js';
 import type { JsonValue } from '../oauth/responses-websocket/types.js';
 import { hasClodexNativeCompactionMarkerInAnthropicBody } from '../oauth/responses-websocket/continuation.js';
-import { supportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
+import { supportsOpenAiNativeCompactionRoute } from '../oauth/responses-compaction.js';
 import {
   ANTHROPIC_BETA_HEADER,
   isAnthropicBetaHeaderName,
@@ -1257,10 +1257,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         return;
       }
 
-      const markerCompatibleRoute = route?.providerId === 'openai-oauth'
-        && route.authType === 'oauth'
-        && route.npm === '@ai-sdk/openai'
-        && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite);
+      const markerCompatibleRoute = route && supportsOpenAiNativeCompactionRoute(route);
       if (parsed
         && hasClodexNativeCompactionMarkerInAnthropicBody(parsed)
         && !markerCompatibleRoute) {

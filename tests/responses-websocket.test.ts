@@ -6550,6 +6550,7 @@ beforeEach(() => {
       });
       const socket = lastSocket();
       socket.emit('open');
+      // SAFETY: The fixture records each outbound WebSocket frame as serialized JSON.
       const sent = JSON.parse(socket.send.mock.calls[0]![0] as string);
       if ('restored' in testCase) {
         expect(sent.input).toEqual([

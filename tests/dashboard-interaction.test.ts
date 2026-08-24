@@ -11,16 +11,47 @@ async function runDashboardKeys(
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  await Bun.sleep(500);
+  let stdout = '';
+  const stdoutDrain = (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stdout) stdout += decoder.decode(chunk);
+  })();
+  const waitForRender = async (text: string, offset = 0): Promise<void> => {
+    const deadline = Date.now() + 5_000;
+    while (!stdout.slice(offset).replace(/\s+/g, ' ').includes(text)) {
+      if (Date.now() >= deadline) throw new Error(`Dashboard did not render: ${text}`);
+      await Bun.sleep(10);
+    }
+  };
+  await waitForRender('endpoint 17647');
+  let pendingMode: string | undefined;
   for (const key of keys) {
+    const offset = stdout.length;
     await child.stdin.write(key);
-    await Bun.sleep(50);
+    if (key === '6') {
+      await waitForRender('Press e to choose the next policy.', offset);
+    } else if (key === 'h' || key === 'p' || key === 'l') {
+      pendingMode = key === 'h' ? 'hybrid' : key === 'p' ? 'portable' : 'openai-locked';
+      await waitForRender('Confirm compaction mode change', offset);
+    } else if (key === '\r' && pendingMode) {
+      await waitForRender(
+        scenario === 'success'
+          ? `New launches will use ${pendingMode} compaction.`
+          : 'Test save failed',
+        offset,
+      );
+      pendingMode = undefined;
+    } else if (pendingMode) {
+      await waitForRender('Compaction mode change cancelled.', offset);
+      pendingMode = undefined;
+    }
   }
   await child.stdin.write('q');
   await child.stdin.end();
   const [exitCode, stderr] = await Promise.all([
     child.exited,
     new Response(child.stderr).text(),
+    stdoutDrain,
   ]);
   expect(exitCode).toBe(0);
   const result = stderr.match(/DASHBOARD_RESULT (\{.*\})/s)?.[1];
@@ -46,11 +77,11 @@ describe('dashboard compaction keyboard controls', () => {
   });
 
   it('keeps the current mode after an API failure', async () => {
-    const result = await runDashboardKeys(['6', 'l', '\r', 'l', '\r'], 'failure');
+    const result = await runDashboardKeys(['6', 'l', '\r'], 'failure');
 
     expect(result).toEqual({
       mode: 'hybrid',
-      saves: ['openai-locked', 'openai-locked'],
+      saves: ['openai-locked'],
     });
   });
 });

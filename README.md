@@ -38,15 +38,14 @@ that every runtime artifact matches the checkout.
 This release supports Claude Code **2.1.241 only**. Clodex checks the installed
 version before it patches or launches Claude Code.
 
-Clodex targets **Bun 1.4.0**. Install or update Bun with `bun upgrade`; `bun
---revision` shows the exact build in use. Compatibility PRs record the
-validated revision and run the full repository gate before installation.
+Clodex targets **Bun 1.4.0**. `bun --revision` shows the exact build in use.
+Compatibility PRs record the validated revision and run the full repository
+gate before installation.
 
 For this checkout on macOS, install the exact code you reviewed:
 
 ```bash
 cd /Users/kv/Documents/clodex
-bun upgrade
 bun install --frozen-lockfile
 bun run check:ci
 bun run install:global
@@ -64,8 +63,6 @@ clodex providers auth openai
 clodex models
 clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
 clodex models --alias luna=clodex:openai-oauth:gpt-5.6-luna
-clodex models --alias terra=clodex:openai-oauth:gpt-5.6-terra
-clodex profiles save daily
 clodex patch
 clodex daemon install
 clodex daemon status
@@ -78,8 +75,9 @@ claude` wherever you would normally use `claude`. Inside Claude Code, `/model`
 can switch between native Claude models and enabled Clodex aliases after the
 current response and tool work have finished.
 
-Bare `clodex` opens the optional daemon dashboard. `clodex start` starts the
-daemon without opening it. Closing the dashboard does not stop the daemon.
+In a terminal, bare `clodex` opens the optional daemon dashboard. `clodex
+start` installs or starts the persistent daemon without opening the dashboard.
+Closing the dashboard does not stop the daemon.
 
 OAuth credentials are stored in the OS credential store. Browser-based ChatGPT
 sign-in is available with `clodex providers auth openai --browser`. API-key
@@ -172,9 +170,9 @@ Clodex therefore offers three modes for each new launch:
 
 | Mode | Automatic long-context handling | Claude `/compact` | Model switching |
 | --- | --- | --- | --- |
-| `hybrid` (default) | Native OpenAI checkpoints on compatible GPT routes | Readable Claude summary | Allowed at completed turn boundaries |
-| `portable` | Readable Claude context only; native OpenAI compaction is disabled | Readable Claude summary | Allowed |
-| `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native OpenAI compaction | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
+| `hybrid` (default) | Native OpenAI checkpoints on compatible GPT routes | Readable Claude Code summary | Allowed at completed turn boundaries |
+| `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
+| `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
 Choose a mode for one launch with:
 
@@ -208,7 +206,7 @@ and recovery rules.
 
 ### Secondwind
 
-[Secondwind](https://github.com/orchetron/secondwind) v3 is bundled with Clodex.
+[Secondwind](https://github.com/orchetron/secondwind) 0.3.2 is bundled with Clodex.
 There is no separate service or fee. It optionally optimizes tool output before
 Clodex translates a request:
 
@@ -228,7 +226,7 @@ next translated request.
 New installations and upgrades without a saved Secondwind mode start in `off`.
 Saved modes remain unchanged. Use the dashboard's Secondwind view to confirm a
 live change to `shadow` or `on`.
-Secondwind reports measured tokens and input percentage saved, cache-aware
+Secondwind reports measured tool-output tokens and the percentage of those tokens saved, cache-aware
 API-equivalent savings, lifetime totals, top parent sessions, and median/p95
 latency.
 
@@ -262,7 +260,7 @@ stop or weaken the daemon.
 
 ```bash
 clodex daemon install       # macOS LaunchAgent; starts at login
-clodex start                # start only; no dashboard
+clodex start                # install/start the persistent daemon; no dashboard
 clodex-claude               # launch a bridged Claude session
 clodex                      # start if needed, then open the Ink dashboard
 clodex stop                 # stop the daemon
@@ -273,7 +271,7 @@ Accounts, Diagnostics, Secondwind, and Models. Press `1`–`6` to switch views. 
 supports active-account/all-account scope with `a`, plus day/last-7-days/last-30-days
 navigation with `Tab`, `Shift+Tab`, `←`, `→`, and `0`.
 Secondwind mode changes require confirmation. Secondwind processes every translated
-OpenAI and Grok request before provider translation. The Models view enables or disables
+Clodex request before provider translation; native Claude bypasses it. The Models view enables or disables
 models in the live route catalog and the patched picker used by new Claude launches.
 It also changes the effort fallback and saved compaction mode. Press `h` for
 hybrid, `p` for portable, or `l` for OpenAI locked, then `Enter` to confirm.
@@ -351,8 +349,9 @@ Notes:
   sends Anthropic private thinking to OpenAI or OpenAI opaque compaction state
   to Anthropic.
 - In `openai-locked` mode, a successful native `/compact` locks only that agent
-  branch. A native Claude child remains portable and may return its visible
-  result to the locked parent.
+  branch. Before that success, model switching remains available. A native
+  Claude child remains portable and may return its visible result to the locked
+  parent.
 - In a Clodex-launched Claude, `/fast` is session-only. It does not write the
   Fast preference to `~/.claude/settings.json` or change another Claude session.
   Grok and OpenAI API-key routes remain Standard.

@@ -21,8 +21,8 @@ clodex profiles delete work
 
 Profile names use 1 to 32 lowercase letters, digits, hyphens, or underscores.
 Applying a profile replaces all three routing fields in one locked config
-update. Invalid hand-edited profile entries are ignored instead of blocking
-the command.
+update. Malformed hand-edited profiles are omitted; valid profiles remain
+usable.
 
 ## Built-in aliases
 

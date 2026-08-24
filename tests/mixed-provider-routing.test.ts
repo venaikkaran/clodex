@@ -113,11 +113,22 @@ describe('mixed-provider selective routing', () => {
       providerId: 'foreign',
       authType: 'api' as const,
     };
+    const malformedOpenAiRoute = {
+      ...solRoute,
+      aliasId: 'clodex:openai-oauth:malformed-sol',
+      displayName: 'Malformed Sol',
+      modelFormat: 'anthropic' as const,
+    };
     const proxy = await startHttpProxy({
-      routes: [solRoute, foreignRoute],
+      routes: [solRoute, foreignRoute, malformedOpenAiRoute],
       modelAliases: [
         { name: 'sol', routeId: solRoute.aliasId, displayName: solRoute.displayName },
         { name: 'foreign', routeId: foreignRoute.aliasId, displayName: foreignRoute.displayName },
+        {
+          name: 'malformed-sol',
+          routeId: malformedOpenAiRoute.aliasId,
+          displayName: malformedOpenAiRoute.displayName,
+        },
       ],
       adapterHandle: {
         port: adapterPort,
@@ -221,6 +232,12 @@ describe('mixed-provider selective routing', () => {
         body: expect.stringContaining('can only continue on a compatible OpenAI route'),
       });
       await expect(send('foreign', [{
+        role: 'user',
+        content: 'This session is being continued from a previous conversation that ran out of context. '
+          + 'The summary below covers the earlier portion of the conversation.\n\n'
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+      }])).resolves.toMatchObject({ statusCode: 409 });
+      await expect(send('malformed-sol', [{
         role: 'user',
         content: 'This session is being continued from a previous conversation that ran out of context. '
           + 'The summary below covers the earlier portion of the conversation.\n\n'

@@ -56,7 +56,6 @@ The current checkout requires Bun 1.4.0 or newer and Claude Code 2.1.241:
 
 ```bash
 cd /Users/kv/Documents/clodex
-bun upgrade
 bun install --frozen-lockfile
 bun run check:ci
 bun run install:global
@@ -104,7 +103,8 @@ adding another dispatcher:
 
 - A GPT parent can start a Fable, Opus, Sonnet, or Haiku child.
 - A Claude parent can start a Sol or other configured GPT child.
-- Every child gets its own transcript identity and compaction checkpoint.
+- Every child gets its own transcript identity. Compatible GPT children also
+  get separate native checkpoint state.
 - Only the child's visible answer returns to its parent.
 
 An OpenAI-locked parent does not lock a native Claude child because the child

@@ -369,14 +369,6 @@ export class DaemonAccountService implements DaemonAccountController {
     const nativeCompactionCapable = providerId === 'openai-oauth'
       && catalogSupportsOpenAiNativeCompaction([route], process.env);
     const nativeCompaction = compactionMode !== 'portable' && nativeCompactionCapable;
-    if (
-      compactionMode === 'openai-locked'
-      && !nativeCompactionCapable
-    ) {
-      throw new Error(
-        `Compaction mode ${compactionMode} cannot use ${route.realModelId}; relaunch Claude after changing models`,
-      );
-    }
     const launchRoute = providerId === 'openai-oauth'
       ? {
           ...route,
