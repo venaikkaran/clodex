@@ -395,6 +395,7 @@ describe('clodex-claude process wrapper', () => {
         ticket: 'ticket-for-two',
         accountId: 'account-two',
         accountLabel: 'Two',
+        nativeCompaction: false,
       });
       response.writeHead(201, {
         'content-type': 'application/json',
@@ -438,6 +439,7 @@ describe('clodex-claude process wrapper', () => {
         '  proxy: process.env.HTTPS_PROXY ?? null,',
         '  baseUrl: process.env.ANTHROPIC_BASE_URL ?? null,',
         '  ticket: process.env.CLODEX_LAUNCH_TICKET ?? null,',
+        '  nativeContextOwner: process.env.CLODEX_NATIVE_CONTEXT_OWNER ?? null,',
         '  args: process.argv.slice(4),',
         '}));',
         'process.exit(Number(process.argv[3]));',
@@ -446,25 +448,30 @@ describe('clodex-claude process wrapper', () => {
     );
 
     try {
-      const first = await runWrapper([
-        process.execPath,
-        ticketHelper,
-        ticketMarker,
-        '0',
-        '--clodex-account=Two',
-      ]);
+      const first = await runWrapper(
+        [
+          process.execPath,
+          ticketHelper,
+          ticketMarker,
+          '0',
+          '--clodex-account=Two',
+        ],
+        { CLODEX_NATIVE_CONTEXT_OWNER: '1' },
+      );
       expect(first.code).toBe(0);
       // SAFETY: The test fixture defines the asserted runtime shape.
       const firstLaunch = JSON.parse(readFileSync(ticketMarker, 'utf8')) as {
         proxy: string | null;
         baseUrl: string;
         ticket: string;
+        nativeContextOwner: string | null;
         args: string[];
       };
-      expect(requests).toEqual([{ accountId: 'Two', nativeCompaction: false }]);
+      expect(requests).toEqual([{ accountId: 'Two', nativeCompaction: true }]);
       expect(firstLaunch.ticket).toBe('ticket-for-two');
       expect(firstLaunch.proxy).toBeNull();
       expect(firstLaunch.baseUrl).toBe(`http://127.0.0.1:${proxy.port}/anthropic`);
+      expect(firstLaunch.nativeContextOwner).toBeNull();
       expect(firstLaunch.args).toEqual([]);
 
       const inherited = await runWrapper(

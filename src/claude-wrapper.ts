@@ -132,6 +132,7 @@ async function main(): Promise<void> {
   }
 
   let launchTicket = process.env['CLODEX_LAUNCH_TICKET'];
+  let attachedNativeContextOwner: boolean | undefined;
   const daemon = readDaemonRuntimeState();
   const liveServers = readLiveServerRuntimeStates();
   const daemonCandidate: ServerRuntimeState | undefined = daemon?.ready && isPidAlive(daemon.pid)
@@ -178,7 +179,10 @@ async function main(): Promise<void> {
     && (!launchTicket || requestedAccount)
   ) {
     try {
-      const attached = await daemonControlRequest<{ ticket: string } | null>('/v1/launches/attach', {
+      const attached = await daemonControlRequest<{
+        ticket: string;
+        nativeCompaction: boolean;
+      } | null>('/v1/launches/attach', {
         method: 'POST',
         body: {
           ...(requestedAccount && { accountId: requestedAccount }),
@@ -188,6 +192,7 @@ async function main(): Promise<void> {
         timeoutMs: 5_000,
       });
       launchTicket = attached?.ticket;
+      attachedNativeContextOwner = attached?.nativeCompaction === true;
     } catch (error) {
       process.stderr.write(
         `clodex-claude: could not attach the OpenAI account${
@@ -198,6 +203,10 @@ async function main(): Promise<void> {
     }
   }
   const env = computeWrapperEnv(process.env, state, launchTicket);
+  if (attachedNativeContextOwner !== undefined) {
+    delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
+    if (attachedNativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+  }
 
   execIntoClaude(claudePath!, claudeArgs, env);
 
