@@ -57,6 +57,21 @@ function harness(
     preferences.modelAliases ?? [],
     preferences.builtinModelOverrides ?? {},
   ]);
+  const loadRoutes = vi.fn(async (): Promise<LoadedHttpProxyRoutes> => {
+    const favorites = preferences.favoriteModels ?? [];
+    const routes = favorites
+      .filter(item => item.providerId === 'openai-oauth')
+      .map(item => route(item.modelId));
+    return {
+      routes,
+      aliases: [],
+      unavailable: [],
+      unsupported: [],
+      unavailableAliases: [],
+      favoriteCount: favorites.length,
+      builtinModelOverrides: preferences.builtinModelOverrides ?? {},
+    };
+  });
   const dependencies: ModelServiceDependencies = {
     loadPreferences: () => structuredClone(preferences),
     setFavoriteEnabled: (favorite, enabled, max) => {
@@ -89,21 +104,7 @@ function harness(
     },
     loadRoutingRevision: routingRevision,
     loadModels: () => modelSeeds,
-    loadRoutes: async (): Promise<LoadedHttpProxyRoutes> => {
-      const favorites = preferences.favoriteModels ?? [];
-      const routes = favorites
-        .filter(item => item.providerId === 'openai-oauth')
-        .map(item => route(item.modelId));
-      return {
-        routes,
-        aliases: [],
-        unavailable: [],
-        unsupported: [],
-        unavailableAliases: [],
-        favoriteCount: favorites.length,
-        builtinModelOverrides: preferences.builtinModelOverrides ?? {},
-      };
-    },
+    loadRoutes,
     liveAliases: () => [],
     applyPatch,
     replaceCatalog,
@@ -114,6 +115,7 @@ function harness(
     applyPatch,
     replaceCatalog,
     publishBuiltinModelOverrides,
+    loadRoutes,
     preferences: () => preferences,
     replacePreferences: (next: UserPreferences) => {
       preferences = structuredClone(next);
@@ -201,6 +203,26 @@ describe('daemon Claude model service', () => {
     expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({
       sonnet: 'clodex:openai-oauth:gpt-5.6-luna',
     });
+    expect(state.loadRoutes).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a generic no-op from publishing drifted disk routes', async () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.replacePreferences({
+      favoriteModels: [
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
+      ],
+      builtinModelOverrides: { sonnet: 'clodex:openai-oauth:gpt-5.6-luna' },
+    });
+
+    await state.service.setEnabled('gpt-5.6-sol', true);
+
+    expect(state.loadRoutes).not.toHaveBeenCalled();
+    expect(state.replaceCatalog).not.toHaveBeenCalled();
+    expect(state.publishBuiltinModelOverrides).not.toHaveBeenCalled();
   });
 
   it('rolls configuration back and leaves the live catalog alone when patching fails', async () => {

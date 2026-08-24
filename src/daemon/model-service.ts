@@ -91,6 +91,11 @@ function defaultDependencies(
 export class DaemonClaudeModelService {
   private readonly dependencies: ModelServiceDependencies;
   private mutationTail = Promise.resolve();
+  private pendingBuiltinPublish: {
+    modelId: string;
+    enabled: boolean;
+    overrides: BuiltinModelOverrides;
+  } | null = null;
 
   constructor(dependencies: ModelServiceDependencies) {
     this.dependencies = dependencies;
@@ -143,8 +148,11 @@ export class DaemonClaudeModelService {
     );
     if (!mutation.ok) throw new Error(`Claude model list is limited to ${MAX_MODEL_CATALOG} models`);
     if (!mutation.changed) {
-      const loaded = await this.dependencies.loadRoutes();
-      this.dependencies.publishBuiltinModelOverrides(routeBoundBuiltinModelOverrides(loaded));
+      const pending = this.pendingBuiltinPublish;
+      if (pending && pending.modelId === modelId && pending.enabled === enabled) {
+        this.dependencies.publishBuiltinModelOverrides(pending.overrides);
+        this.pendingBuiltinPublish = null;
+      }
       return this.snapshot();
     }
 
@@ -174,7 +182,14 @@ export class DaemonClaudeModelService {
       loaded.routes[0]!.aliasId,
       this.dependencies.liveAliases(loaded),
     );
-    this.dependencies.publishBuiltinModelOverrides(routeBoundBuiltinModelOverrides(loaded));
+    const overrides = routeBoundBuiltinModelOverrides(loaded);
+    try {
+      this.dependencies.publishBuiltinModelOverrides(overrides);
+      this.pendingBuiltinPublish = null;
+    } catch (error) {
+      this.pendingBuiltinPublish = { modelId, enabled, overrides };
+      throw error;
+    }
     return this.snapshot();
   }
 }
