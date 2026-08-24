@@ -164,8 +164,9 @@ after bounded request or resident-memory budgets, returning native allocator
 high-water memory to the OS.
 
 The selected daemon-wide mode persists and applies to the next request.
-New installations start in `off`; use the dashboard's Secondwind view to
-confirm a live change to `shadow` or `on`.
+New installations and upgrades without a saved Secondwind mode start in `off`.
+Saved modes remain unchanged. Use the dashboard's Secondwind view to confirm a
+live change to `shadow` or `on`.
 Secondwind reports measured tokens and input percentage saved, cache-aware
 API-equivalent savings, lifetime totals, top parent sessions, and median/p95
 latency.

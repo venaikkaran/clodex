@@ -50,8 +50,8 @@ import {
   silenceSdkWarnings,
   anthropicEffortFromRequest,
   extractClaudeSessionId,
+  isAnthropicRequest,
   isClaudeCodeCompactRequest,
-  type AnthropicRequest,
 } from '../sdk-adapter.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
 import { resolveOpenAiCompactionThreshold } from '../oauth/responses-compaction.js';
@@ -90,10 +90,6 @@ export interface ServerHandle {
 }
 
 type JsonBody = JsonObject;
-
-function isAnthropicBody(body: JsonBody): body is JsonBody & AnthropicRequest {
-  return isString(body.model) && Array.isArray(body.messages);
-}
 
 type PLog = (msg: string | (() => string)) => void;
 type LanguageModelCache = Map<string, { apiKey: string; languageModel: LanguageModel }>;
@@ -268,7 +264,7 @@ async function handleAnthropicMessages(
   plog: PLog,
 ): Promise<void> {
   const body = await readJson(req);
-  if (!body || !isAnthropicBody(body)) {
+  if (!body || !isAnthropicRequest(body)) {
     sendJson(res, 400, { error: { message: 'Invalid JSON body' } });
     return;
   }

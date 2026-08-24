@@ -32,7 +32,10 @@ import {
   selectBetaFlags,
 } from '../oauth/claude-identity.js';
 import { createLanguageModel, isSdkMigratedNpm, maxToolsForNpm } from '../provider-factory.js';
-import type { ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
+import type {
+  JsonValue,
+  ResponsesWebSocketDiagnosticEvent,
+} from '../oauth/responses-websocket/types.js';
 import type { ProviderDataValue } from '../types.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -41,6 +44,7 @@ import {
   generateAnthropicResponse,
   extractClaudeSessionId,
   anthropicEffortFromRequest,
+  isAnthropicRequest,
   isClaudeCodeCompactRequest,
   sdkTranslationErrorSignature,
   silenceSdkWarnings,
@@ -718,7 +722,9 @@ export async function startProxyCatalog(
             processingMode,
           });
           if (optimizedBody !== decodedBody) {
-            anthropicBody = JSON.parse(optimizedBody.toString('utf8'));
+            // SAFETY: JSON.parse returns a JSON value or throws before assignment.
+            const optimized = JSON.parse(optimizedBody.toString('utf8')) as JsonValue;
+            anthropicBody = isAnthropicRequest(optimized) ? optimized : anthropicBody;
           }
         } catch {
           // Optional optimization must not block or alter the original request.

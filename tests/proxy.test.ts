@@ -224,6 +224,28 @@ describe('Anthropic endpoint routing', () => {
         model: route.realModelId,
         messages: [{ role: 'user', content: 'original after failure' }],
       });
+
+      for (const [label, invalid] of [
+        ['null', null],
+        ['array', []],
+        ['empty object', {}],
+      ] as const) {
+        optimizeRequest.mockImplementationOnce(async () => (
+          Buffer.from(JSON.stringify(invalid))
+        ));
+        const content = `original after ${label}`;
+        const invalidFallback = await postToProxy(handle.port, handle.token, {
+          model: route.aliasId,
+          max_tokens: 100,
+          messages: [{ role: 'user', content }],
+          stream: false,
+        });
+        expect(invalidFallback.status).toBe(200);
+        expect(upstreamBody).toMatchObject({
+          model: route.realModelId,
+          messages: [{ role: 'user', content }],
+        });
+      }
     } finally {
       await handle.close();
       restoreTestGlobals();

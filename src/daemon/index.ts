@@ -71,13 +71,6 @@ interface DaemonStatusResponse {
   };
 }
 
-interface DaemonHealthResponse {
-  ok: boolean;
-  protocolVersion: number;
-  instanceId: string;
-  version: string;
-}
-
 export const DEFAULT_DAEMON_PORT = 17647;
 
 export function resolveDaemonPort(
@@ -232,13 +225,27 @@ export async function stopDaemon(timeoutMs = 5_000): Promise<boolean> {
   return true;
 }
 
+export interface RestartDaemonDependencies {
+  readRuntime?: () => DaemonRuntimeState | null;
+  isAlive?: (pid: number) => boolean;
+  request?: (path: string, options?: Parameters<typeof daemonControlRequest>[1]) => Promise<void>;
+  ensureRunning?: (cliPath: string, timeoutMs?: number) => Promise<DaemonRuntimeState>;
+}
+
 export async function restartDaemonIfRunning(
   cliPath: string,
   timeoutMs = 10_000,
+  dependencies: RestartDaemonDependencies = {},
 ): Promise<boolean> {
-  const previous = readDaemonRuntimeState();
-  if (!previous || !isPidAlive(previous.pid)) return false;
-  await daemonControlRequest('/v1/service/restart', {
+  const readRuntime = dependencies.readRuntime ?? readDaemonRuntimeState;
+  const isAlive = dependencies.isAlive ?? isPidAlive;
+  const request = dependencies.request ?? (async (path, options) => {
+    await daemonControlRequest(path, options);
+  });
+  const ensureRunning = dependencies.ensureRunning ?? ensureDaemonRunning;
+  const previous = readRuntime();
+  if (!previous || !isAlive(previous.pid)) return false;
+  await request('/v1/service/restart', {
     method: 'POST',
     socketPath: previous.controlSocketPath,
     timeoutMs: 1_000,
@@ -246,21 +253,28 @@ export async function restartDaemonIfRunning(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      await daemonControlRequest<DaemonHealthResponse>('/v1/health', { timeoutMs: 300 });
-      const current = readDaemonRuntimeState();
+      await request('/v1/health', { timeoutMs: 300 });
+      const current = readRuntime();
       if (
         current
         && current.instanceId !== previous.instanceId
-        && isPidAlive(current.pid)
+        && isAlive(current.pid)
         && runtimeMatchesInstall(current, cliPath)
       ) return true;
     } catch {
       // Expected while the listener is being replaced.
     }
-    if (!isPidAlive(previous.pid)) break;
+    if (!isAlive(previous.pid)) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  await ensureDaemonRunning(cliPath, Math.max(1_000, deadline - Date.now()));
+  const current = await ensureRunning(cliPath, Math.max(1_000, deadline - Date.now()));
+  if (
+    current.instanceId === previous.instanceId
+    || !isAlive(current.pid)
+    || !runtimeMatchesInstall(current, cliPath)
+  ) {
+    throw new Error(`Clodex daemon restart did not replace instance ${previous.instanceId}`);
+  }
   return true;
 }
 

@@ -47,6 +47,7 @@ import {
 import { isObject, isString } from './runtime/type-guards.js';
 import { sanitizeToolInput } from './tool-input-sanitize.js';
 import type { ProviderDataValue } from './types.js';
+import type { JsonValue } from './oauth/responses-websocket/types.js';
 
 export { silenceSdkWarnings };
 
@@ -170,6 +171,18 @@ export interface AnthropicRequest {
   diagnostics?: unknown;
   /** Claude native /fast state. Clodex consumes this instead of forwarding it. */
   speed?: 'standard' | 'fast';
+}
+
+export function isAnthropicRequest(
+  value: JsonValue | AnthropicRequest,
+): value is AnthropicRequest {
+  return Boolean(value)
+    && isObject(value)
+    && !Array.isArray(value)
+    && 'model' in value
+    && isString(value.model)
+    && 'messages' in value
+    && Array.isArray(value.messages);
 }
 
 export interface TranslateRequestOptions {
