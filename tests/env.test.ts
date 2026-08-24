@@ -84,6 +84,15 @@ describe('detectConflicts', () => {
     expect(conflicts.some(c => c.name === 'CLAUDE_CODE_USE_VERTEX' && c.value === '1')).toBe(true);
     expect(conflicts.some(c => c.name === 'ANTHROPIC_API_KEY' && c.value === 'old-key')).toBe(true);
   });
+
+  it('does not report explicit built-in model overrides that launches preserve', () => {
+    process.env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = 'user-sonnet';
+    process.env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = 'user-opus';
+    process.env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = 'user-haiku';
+    process.env['ANTHROPIC_DEFAULT_FABLE_MODEL'] = 'user-fable';
+
+    expect(detectConflicts()).toEqual([]);
+  });
 });
 
 describe('provider credentials', () => {

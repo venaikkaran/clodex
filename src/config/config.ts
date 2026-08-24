@@ -314,6 +314,77 @@ export function removeFavoriteModel(favorite: FavoriteModel): FavoriteModel[] {
   });
 }
 
+export type SetFavoriteModelEnabledResult =
+  | {
+    ok: true;
+    changed: boolean;
+    previous: FavoriteModel[];
+    list: FavoriteModel[];
+    routingRevision: string;
+  }
+  | {
+    ok: false;
+    reason: 'cap';
+    previous: FavoriteModel[];
+    list: FavoriteModel[];
+    routingRevision: string;
+  };
+
+function routingRevision(config: UserPreferences): string {
+  return JSON.stringify([
+    config.favoriteModels ?? [],
+    config.modelAliases ?? [],
+    config.builtinModelOverrides ?? {},
+  ]);
+}
+
+export function loadRoutingRevision(): string {
+  return routingRevision(readConfig());
+}
+
+export function setFavoriteModelEnabled(
+  favorite: FavoriteModel,
+  enabled: boolean,
+  max?: number,
+): SetFavoriteModelEnabledResult {
+  return updateConfig(config => {
+    const previous = Array.isArray(config.favoriteModels)
+      ? structuredClone(config.favoriteModels)
+      : [];
+    if (enabled) {
+      const addition = addFavorite(previous, favorite, max);
+      if (!addition.ok) {
+        return addition.reason === 'duplicate'
+          ? { ok: true, changed: false, previous, list: previous, routingRevision: routingRevision(config) }
+          : { ok: false, reason: 'cap', previous, list: previous, routingRevision: routingRevision(config) };
+      }
+      config.favoriteModels = addition.list;
+      return {
+        ok: true,
+        changed: true,
+        previous,
+        list: addition.list,
+        routingRevision: routingRevision(config),
+      };
+    }
+    const list = removeFavorite(previous, favorite);
+    const changed = list.length !== previous.length;
+    if (changed) config.favoriteModels = list;
+    return { ok: true, changed, previous, list, routingRevision: routingRevision(config) };
+  }, result => result.ok && result.changed);
+}
+
+export function restoreFavoriteModelsIfRoutingUnchanged(
+  expectedRevision: string,
+  replacement: FavoriteModel[],
+): boolean {
+  return updateConfig(config => {
+    if (routingRevision(config) !== expectedRevision) return false;
+    config.favoriteModels = structuredClone(replacement);
+    return true;
+  }, Boolean);
+}
+
 export function getAppPathOverride(appId: string): string | undefined {
   const value = loadPreferences().appPathOverrides?.[appId];
   return isString(value) && value.trim() ? value : undefined;

@@ -1,4 +1,4 @@
-import { CONFLICTING_ENV_VARS } from '../constants.js';
+import { BUILTIN_MODEL_OVERRIDE_ENV_VARS, CONFLICTING_ENV_VARS } from '../constants.js';
 import { claudeCodeClientModelId, stripOneMContextSuffix } from '../models/context-model-id.js';
 import { resolveContextWindow } from '../models/context-window.js';
 import type { BuiltinModelOverrides, ConflictInfo } from '../types.js';
@@ -10,10 +10,10 @@ import {
 } from '../runtime/wrapper-env.js';
 
 export function detectConflicts(): ConflictInfo[] {
-  return CONFLICTING_ENV_VARS.filter(name => process.env[name] !== undefined).map(name => ({
-    name,
-    value: process.env[name]!,
-  }));
+  const preserved = new Set<string>(BUILTIN_MODEL_OVERRIDE_ENV_VARS);
+  return CONFLICTING_ENV_VARS
+    .filter(name => !preserved.has(name) && process.env[name] !== undefined)
+    .map(name => ({ name, value: process.env[name]! }));
 }
 
 /** Restore first-party-like Claude Code behavior when routing through a proxy or gateway. */

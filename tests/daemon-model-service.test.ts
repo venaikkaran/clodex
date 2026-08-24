@@ -6,6 +6,7 @@ import {
 import type { LoadedHttpProxyRoutes } from '../src/http-proxy/index.js';
 import type { ProxyRoute } from '../src/proxy/index.js';
 import type { FavoriteModel, UserPreferences } from '../src/types.js';
+import { addFavorite, removeFavorite } from '../src/models/favorites.js';
 
 const modelSeeds = [
   {
@@ -33,9 +34,13 @@ function route(modelId: string): ProxyRoute {
   };
 }
 
-function harness(initial: FavoriteModel[]) {
+function harness(
+  initial: FavoriteModel[],
+  builtinModelOverrides: UserPreferences['builtinModelOverrides'] = {},
+) {
   let preferences: UserPreferences = {
     favoriteModels: initial,
+    builtinModelOverrides,
     modelAliases: [
       {
         name: 'sol',
@@ -45,12 +50,44 @@ function harness(initial: FavoriteModel[]) {
     ],
   };
   const replaceCatalog = vi.fn();
+  const publishBuiltinModelOverrides = vi.fn();
   const applyPatch = vi.fn(async () => 0);
+  const routingRevision = (): string => JSON.stringify([
+    preferences.favoriteModels ?? [],
+    preferences.modelAliases ?? [],
+    preferences.builtinModelOverrides ?? {},
+  ]);
   const dependencies: ModelServiceDependencies = {
     loadPreferences: () => structuredClone(preferences),
-    saveFavorites: favoriteModels => {
-      preferences = { ...preferences, favoriteModels };
+    setFavoriteEnabled: (favorite, enabled, max) => {
+      const previous = structuredClone(preferences.favoriteModels ?? []);
+      if (enabled) {
+        const result = addFavorite(previous, favorite, max);
+        if (!result.ok) {
+          return result.reason === 'duplicate'
+            ? { ok: true, changed: false, previous, list: previous, routingRevision: routingRevision() }
+            : { ok: false, reason: 'cap', previous, list: previous, routingRevision: routingRevision() };
+        }
+        preferences = { ...preferences, favoriteModels: result.list };
+        return {
+          ok: true,
+          changed: true,
+          previous,
+          list: result.list,
+          routingRevision: routingRevision(),
+        };
+      }
+      const list = removeFavorite(previous, favorite);
+      const changed = list.length !== previous.length;
+      if (changed) preferences = { ...preferences, favoriteModels: list };
+      return { ok: true, changed, previous, list, routingRevision: routingRevision() };
     },
+    restoreFavorites: (expectedRevision, replacement) => {
+      if (routingRevision() !== expectedRevision) return false;
+      preferences = { ...preferences, favoriteModels: structuredClone(replacement) };
+      return true;
+    },
+    loadRoutingRevision: routingRevision,
     loadModels: () => modelSeeds,
     loadRoutes: async (): Promise<LoadedHttpProxyRoutes> => {
       const favorites = preferences.favoriteModels ?? [];
@@ -64,17 +101,23 @@ function harness(initial: FavoriteModel[]) {
         unsupported: [],
         unavailableAliases: [],
         favoriteCount: favorites.length,
+        builtinModelOverrides: preferences.builtinModelOverrides ?? {},
       };
     },
     liveAliases: () => [],
     applyPatch,
     replaceCatalog,
+    publishBuiltinModelOverrides,
   };
   return {
     service: new DaemonClaudeModelService(dependencies),
     applyPatch,
     replaceCatalog,
+    publishBuiltinModelOverrides,
     preferences: () => preferences,
+    replacePreferences: (next: UserPreferences) => {
+      preferences = structuredClone(next);
+    },
   };
 }
 
@@ -121,6 +164,21 @@ describe('daemon Claude model service', () => {
     );
   });
 
+  it('publishes route-validated remaps whenever the dashboard changes live routes', async () => {
+    const state = harness(
+      [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      { sonnet: 'clodex:openai-oauth:gpt-5.6-luna' },
+    );
+
+    await state.service.setEnabled('gpt-5.6-luna', true);
+    expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({
+      sonnet: 'clodex:openai-oauth:gpt-5.6-luna',
+    });
+
+    await state.service.setEnabled('gpt-5.6-luna', false);
+    expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({});
+  });
+
   it('rolls configuration back and leaves the live catalog alone when patching fails', async () => {
     const state = harness([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
@@ -134,6 +192,60 @@ describe('daemon Claude model service', () => {
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     ]);
     expect(state.replaceCatalog).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite a concurrent routing update when rollback is stale', async () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.applyPatch.mockImplementationOnce(async () => {
+      state.replacePreferences({
+        favoriteModels: [
+          { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+          { providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
+        ],
+        modelAliases: [{ name: 'newer', providerId: 'other', modelId: 'newer-model' }],
+        builtinModelOverrides: { opus: 'newer' },
+      });
+      return 1;
+    });
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true))
+      .rejects.toThrow('Claude model list patch failed');
+
+    expect(state.preferences()).toEqual({
+      favoriteModels: [
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
+      ],
+      modelAliases: [{ name: 'newer', providerId: 'other', modelId: 'newer-model' }],
+      builtinModelOverrides: { opus: 'newer' },
+    });
+  });
+
+  it('does not publish stale routes after a concurrent routing update', async () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.applyPatch.mockImplementationOnce(async () => {
+      state.replacePreferences({
+        favoriteModels: [
+          { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+          { providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
+        ],
+        modelAliases: [{ name: 'newer', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
+      });
+      return 0;
+    });
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true))
+      .rejects.toThrow('Routing changed while the model catalog was updating');
+
+    expect(state.replaceCatalog).not.toHaveBeenCalled();
+    expect(state.publishBuiltinModelOverrides).not.toHaveBeenCalled();
+    expect(state.preferences().modelAliases).toEqual([
+      { name: 'newer', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
+    ]);
   });
 
   it('refuses to disable the final compatible model', async () => {

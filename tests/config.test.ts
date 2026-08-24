@@ -11,7 +11,9 @@ import {
   loadPreferences,
   recordLaunchFolder,
   resolveBridgeMode,
+  restoreFavoriteModelsIfRoutingUnchanged,
   savePreferences,
+  setFavoriteModelEnabled,
   setModelProfile,
   setAppPathOverride,
   setSavedServerPassword,
@@ -108,6 +110,26 @@ describe('dotfolder config', () => {
     });
     expect(JSON.parse(readFileSync(getConfigPath(), 'utf8')).modelAliases).toEqual([
       { name: 'Sol', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+  });
+
+  it('mutates favorites under the lock and conditionally rolls them back', () => {
+    const original = [{ providerId: 'one', modelId: 'first' }];
+    const added = [...original, { providerId: 'one', modelId: 'second' }];
+    savePreferences({ favoriteModels: original });
+
+    const mutation = setFavoriteModelEnabled(added[1]!, true, 20);
+    expect(mutation).toMatchObject({
+      ok: true,
+      changed: true,
+      previous: original,
+      list: added,
+    });
+
+    savePreferences({ favoriteModels: [{ providerId: 'newer', modelId: 'profile' }] });
+    expect(restoreFavoriteModelsIfRoutingUnchanged(mutation.routingRevision, original)).toBe(false);
+    expect(loadPreferences().favoriteModels).toEqual([
+      { providerId: 'newer', modelId: 'profile' },
     ]);
   });
 

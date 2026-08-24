@@ -16,6 +16,13 @@ export const CODEX_RESPONSES_WEBSOCKETS_BETA = 'responses_websockets=2026-02-06'
 
 // These must be removed from the child process environment to avoid conflicts
 // with Vertex AI, Bedrock, AWS, Foundry, and any stale Anthropic config.
+export const BUILTIN_MODEL_OVERRIDE_ENV_VARS = [
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+] as const;
+
 export const CONFLICTING_ENV_VARS = [
   'CLAUDE_CODE_USE_VERTEX',
   'ANTHROPIC_VERTEX_PROJECT_ID',
@@ -31,10 +38,7 @@ export const CONFLICTING_ENV_VARS = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_MODEL',
-  'ANTHROPIC_DEFAULT_OPUS_MODEL',
-  'ANTHROPIC_DEFAULT_SONNET_MODEL',
-  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-  'ANTHROPIC_DEFAULT_FABLE_MODEL',
+  ...BUILTIN_MODEL_OVERRIDE_ENV_VARS,
 ] as const;
 
 // Optional enrichment from OpenCode CLI (~/.cache/opencode/models.json) — not a runtime dependency.

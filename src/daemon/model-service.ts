@@ -1,16 +1,23 @@
-import { loadPreferences, savePreferences } from '../config/config.js';
+import {
+  loadPreferences,
+  loadRoutingRevision,
+  restoreFavoriteModelsIfRoutingUnchanged,
+  setFavoriteModelEnabled,
+  type SetFavoriteModelEnabledResult,
+} from '../config/config.js';
 import { MAX_MODEL_CATALOG } from '../constants.js';
-import { addFavorite, removeFavorite } from '../models/favorites.js';
 import {
   liveProxyModelAliases,
   loadHttpProxyRoutes,
   type LoadedHttpProxyRoutes,
 } from '../http-proxy/index.js';
 import { normalizeModelAliases } from '../models/aliases.js';
+import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
+import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import { runPatchCommand } from '../patcher/index.js';
 import type { ProxyHandle } from '../proxy/index.js';
 import { loadRegistry } from '../registry/io.js';
-import type { FavoriteModel, UserPreferences } from '../types.js';
+import type { BuiltinModelOverrides, FavoriteModel, UserPreferences } from '../types.js';
 
 const OPENAI_PROVIDER_ID = 'openai-oauth';
 
@@ -29,7 +36,13 @@ export interface DaemonClaudeModelSnapshot {
 
 export interface ModelServiceDependencies {
   loadPreferences: () => UserPreferences;
-  saveFavorites: (favorites: FavoriteModel[]) => void;
+  setFavoriteEnabled: (
+    favorite: FavoriteModel,
+    enabled: boolean,
+    max: number,
+  ) => SetFavoriteModelEnabledResult;
+  restoreFavorites: (expectedRevision: string, replacement: FavoriteModel[]) => boolean;
+  loadRoutingRevision: () => string;
   loadModels: () => Array<{
     id: string;
     name: string;
@@ -40,12 +53,18 @@ export interface ModelServiceDependencies {
   liveAliases: (loaded: LoadedHttpProxyRoutes) => Parameters<ProxyHandle['replaceCatalog']>[2];
   applyPatch: () => Promise<number>;
   replaceCatalog: ProxyHandle['replaceCatalog'];
+  publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
 }
 
-function defaultDependencies(endpoint: ProxyHandle): ModelServiceDependencies {
+function defaultDependencies(
+  endpoint: ProxyHandle,
+  publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
+): ModelServiceDependencies {
   return {
     loadPreferences,
-    saveFavorites: favoriteModels => savePreferences({ favoriteModels }),
+    setFavoriteEnabled: setFavoriteModelEnabled,
+    restoreFavorites: restoreFavoriteModelsIfRoutingUnchanged,
+    loadRoutingRevision,
     loadModels: () => {
       const provider = loadRegistry().providers.find(item => item.id === OPENAI_PROVIDER_ID);
       return provider?.modelsCache?.models ?? [];
@@ -54,6 +73,7 @@ function defaultDependencies(endpoint: ProxyHandle): ModelServiceDependencies {
     liveAliases: loaded => liveProxyModelAliases(loaded),
     applyPatch: () => runPatchCommand({}),
     replaceCatalog: endpoint.replaceCatalog,
+    publishBuiltinModelOverrides,
   };
 }
 
@@ -103,43 +123,55 @@ export class DaemonClaudeModelService {
   ): Promise<DaemonClaudeModelSnapshot> {
     const model = this.snapshot().models.find(item => item.modelId === modelId);
     if (!model) throw new Error(`OpenAI model is unavailable: ${modelId}`);
-    if (model.enabled === enabled) return this.snapshot();
 
-    const previousFavorites = this.dependencies.loadPreferences().favoriteModels ?? [];
     const favorite = { providerId: OPENAI_PROVIDER_ID, modelId };
-    const nextFavorites = enabled
-      ? addFavorite(previousFavorites, favorite, MAX_MODEL_CATALOG)
-      : { ok: true as const, list: removeFavorite(previousFavorites, favorite) };
-    if (!nextFavorites.ok) {
-      throw new Error(nextFavorites.reason === 'cap'
-        ? `Claude model list is limited to ${MAX_MODEL_CATALOG} models`
-        : `${model.name} is already enabled`);
-    }
+    const mutation = this.dependencies.setFavoriteEnabled(
+      favorite,
+      enabled,
+      MAX_MODEL_CATALOG,
+    );
+    if (!mutation.ok) throw new Error(`Claude model list is limited to ${MAX_MODEL_CATALOG} models`);
+    if (!mutation.changed) return this.snapshot();
 
-    this.dependencies.saveFavorites(nextFavorites.list);
+    let loaded: LoadedHttpProxyRoutes;
     try {
-      const loaded = await this.dependencies.loadRoutes();
+      loaded = await this.dependencies.loadRoutes();
       if (loaded.routes.length === 0) {
         throw new Error('At least one compatible Claude model must remain enabled');
+      }
+      if (this.dependencies.loadRoutingRevision() !== mutation.routingRevision) {
+        throw new Error('Routing changed while the model catalog was updating; try again');
       }
       if (await this.dependencies.applyPatch() !== 0) {
         throw new Error('Claude model list patch failed');
       }
-      this.dependencies.replaceCatalog(
-        loaded.routes,
-        loaded.routes[0]!.aliasId,
-        this.dependencies.liveAliases(loaded),
-      );
-      return this.snapshot();
+      if (this.dependencies.loadRoutingRevision() !== mutation.routingRevision) {
+        throw new Error('Routing changed while the model catalog was updating; try again');
+      }
     } catch (error) {
-      this.dependencies.saveFavorites(previousFavorites);
+      this.dependencies.restoreFavorites(mutation.routingRevision, mutation.previous);
       throw error;
     }
+
+    // Once the live catalog changes, rolling config back cannot restore it.
+    this.dependencies.replaceCatalog(
+      loaded.routes,
+      loaded.routes[0]!.aliasId,
+      this.dependencies.liveAliases(loaded),
+    );
+    this.dependencies.publishBuiltinModelOverrides(routableBuiltinOverrides(
+      loaded.builtinModelOverrides,
+      [...loaded.aliases.map(alias => alias.name), ...loaded.routes.map(route => route.aliasId)],
+      undefined,
+      normalizeRouteLookupId,
+    ));
+    return this.snapshot();
   }
 }
 
 export function createDaemonClaudeModelController(
   endpoint: ProxyHandle,
+  publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
 ): DaemonClaudeModelService {
-  return new DaemonClaudeModelService(defaultDependencies(endpoint));
+  return new DaemonClaudeModelService(defaultDependencies(endpoint, publishBuiltinModelOverrides));
 }

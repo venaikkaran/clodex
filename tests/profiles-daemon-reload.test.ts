@@ -49,6 +49,20 @@ afterEach(() => {
 });
 
 describe('profile daemon reload', () => {
+  it('does not reload for profile metadata-only save and delete operations', async () => {
+    daemon.restart.mockResolvedValue(true);
+
+    expect(await runCatalogCommand(
+      () => runProfilesCommand(['save', 'copy']),
+      '/tmp/clodex-cli.js',
+    )).toBe(0);
+    expect(await runCatalogCommand(
+      () => runProfilesCommand(['delete', 'copy']),
+      '/tmp/clodex-cli.js',
+    )).toBe(0);
+    expect(daemon.restart).not.toHaveBeenCalled();
+  });
+
   it('waits for a running daemon to reload after applying a profile', async () => {
     daemon.restart.mockImplementation(async () => {
       expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);

@@ -377,7 +377,6 @@ async function runDaemonProcess(): Promise<number> {
       }),
       event => shouldWriteWebSocketDiagnostic(activeDiagnosticLogMode, event),
     );
-    const models = createDaemonClaudeModelController(endpoint);
     runtime = createDaemonRuntimeState({
       pid: process.pid,
       bunPath: process.execPath,
@@ -395,6 +394,18 @@ async function runDaemonProcess(): Promise<number> {
       pid: process.pid,
       builtinModelOverrides,
       startedAt: runtime.startedAt,
+    });
+    const models = createDaemonClaudeModelController(endpoint, overrides => {
+      if (!runtime) return;
+      runtime = { ...runtime, builtinModelOverrides: overrides };
+      writeDaemonRuntimeState(runtime);
+      registerServerRuntimeState({
+        mode: 'endpoint',
+        port: runtime.port,
+        pid: runtime.pid,
+        builtinModelOverrides: overrides,
+        startedAt: runtime.startedAt,
+      });
     });
 
     const readyRuntime = { ...runtime, ready: true };

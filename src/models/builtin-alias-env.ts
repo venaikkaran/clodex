@@ -1,4 +1,6 @@
 import type { BuiltinAliasName, BuiltinModelOverrides } from '../types.js';
+import type { JsonObject } from '../oauth/responses-websocket/types.js';
+import { isObject, isString } from '../runtime/type-guards.js';
 
 const BUILTIN_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'] as const;
 
@@ -24,8 +26,12 @@ function applyBuiltinModelOverrides(
   }
 }
 
-export function routableBuiltinOverrides(
-  overrides: BuiltinModelOverrides | undefined,
+function isRecord<Value>(value: Value): value is Value & JsonObject {
+  return isObject(value) && !Array.isArray(value);
+}
+
+export function routableBuiltinOverrides<Value>(
+  overrides: Value,
   routableNames: Iterable<string>,
   warn?: (message: string) => void,
   normalizeId: (id: string) => string = id => id,
@@ -38,7 +44,8 @@ export function routableBuiltinOverrides(
 
   const result: BuiltinModelOverrides = {};
   for (const alias of BUILTIN_ALIASES) {
-    const trimmed = overrides?.[alias]?.trim() ?? '';
+    const target = isRecord(overrides) ? overrides[alias] : undefined;
+    const trimmed = isString(target) ? target.trim() : '';
     const canonical = trimmed ? routable.get(normalizeId(trimmed).toLowerCase()) : undefined;
     if (canonical !== undefined) result[alias] = canonical;
     else if (trimmed) warn?.(

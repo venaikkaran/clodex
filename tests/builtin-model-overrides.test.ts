@@ -21,6 +21,13 @@ describe('built-in model overrides', () => {
     expect(warnings[0]).toContain('opus');
   });
 
+  it('skips malformed saved overrides at daemon and server startup boundaries', () => {
+    expect(routableBuiltinOverrides(
+      { sonnet: 42, opus: false, haiku: null },
+      ['fast'],
+    )).toEqual({});
+  });
+
   it('lets explicit user environment values win', () => {
     const baseEnv = { ANTHROPIC_DEFAULT_OPUS_MODEL: 'user-opus' };
     const env = { ...baseEnv };

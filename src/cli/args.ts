@@ -1,6 +1,7 @@
 import * as p from '@clack/prompts';
 import { readFileSync } from 'node:fs';
-import type { ParsedArgs } from '../types.js';
+import type { ParsedArgs, UserPreferences } from '../types.js';
+import { isObject } from '../runtime/type-guards.js';
 import { restartDaemonIfRunning } from '../daemon/index.js';
 import { getConfigPath, getProvidersPath } from '../config/paths.js';
 import { resolveCliRuntimePaths } from './runtime-paths.js';
@@ -16,8 +17,23 @@ function readCatalogFile(path: string): string {
   }
 }
 
+function routingPreferencesSnapshot(): string {
+  const raw = readCatalogFile(getConfigPath());
+  try {
+    const preferences: UserPreferences | null = JSON.parse(raw);
+    if (!preferences || !isObject(preferences)) return raw;
+    return JSON.stringify({
+      favoriteModels: preferences.favoriteModels,
+      modelAliases: preferences.modelAliases,
+      builtinModelOverrides: preferences.builtinModelOverrides,
+    });
+  } catch {
+    return raw;
+  }
+}
+
 function daemonCatalogSnapshot(): string {
-  return `${readCatalogFile(getConfigPath())}\0${readCatalogFile(getProvidersPath())}`;
+  return `${routingPreferencesSnapshot()}\0${readCatalogFile(getProvidersPath())}`;
 }
 
 export async function runCatalogCommand(
