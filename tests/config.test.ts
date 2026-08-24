@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  applyModelProfile,
   clearSavedServerPassword,
   getAppPathOverride,
   getSavedServerPassword,
@@ -11,10 +12,12 @@ import {
   recordLaunchFolder,
   resolveBridgeMode,
   savePreferences,
+  setModelProfile,
   setAppPathOverride,
   setSavedServerPassword,
   setServerListenMode,
 } from '../src/config/config.js';
+import type { ModelProfile } from '../src/types.js';
 import { getAppHome, getConfigPath } from '../src/config/paths.js';
 
 let tempHome: string;
@@ -53,6 +56,33 @@ describe('app paths', () => {
 });
 
 describe('dotfolder config', () => {
+  it('applies a routing profile atomically while preserving unrelated config', async () => {
+    const profile: ModelProfile = {
+      savedAt: '2026-08-23T00:00:00.000Z',
+      favoriteModels: [{ providerId: 'provider', modelId: 'model' }],
+      modelAliases: [{ name: 'fast', providerId: 'provider', modelId: 'model' }],
+      builtinModelOverrides: { sonnet: 'fast' },
+    };
+    savePreferences({ lastModel: 'keep' });
+    setModelProfile('work', profile);
+
+    expect(await applyModelProfile('work')).toEqual({ status: 'applied', profile });
+    expect(loadPreferences()).toMatchObject({
+      lastModel: 'keep',
+      favoriteModels: profile.favoriteModels,
+      modelAliases: profile.modelAliases,
+      builtinModelOverrides: profile.builtinModelOverrides,
+      activeModelProfile: 'work',
+    });
+  });
+
+  it('does not write when a profile is missing', async () => {
+    savePreferences({ lastModel: 'keep' });
+    const before = readFileSync(getConfigPath(), 'utf8');
+    expect(await applyModelProfile('missing')).toEqual({ status: 'missing' });
+    expect(readFileSync(getConfigPath(), 'utf8')).toBe(before);
+  });
+
   it('writes preferences to config.json in the app home', () => {
     savePreferences({ lastProvider: 'openai-oauth', lastModel: 'gpt-5.6-sol' });
 

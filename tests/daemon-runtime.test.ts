@@ -28,6 +28,7 @@ describe('daemon runtime state', () => {
       port: 12346,
       controlSocketPath: '/tmp/clodex.sock',
       version: 'test',
+      builtinModelOverrides: { sonnet: 'fast', fable: 'large' },
     });
     writeDaemonRuntimeState(state, env);
     expect(readDaemonRuntimeState(env)).toEqual(state);

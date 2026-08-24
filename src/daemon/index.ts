@@ -11,6 +11,8 @@ import {
   loadHttpProxyRoutes,
 } from '../http-proxy/index.js';
 import { startProxyCatalog, type ProxyHandle } from '../proxy/index.js';
+import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
+import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import {
   isPidAlive,
   registerServerRuntimeState,
@@ -338,6 +340,12 @@ async function runDaemonProcess(): Promise<number> {
     if (loaded.routes.length === 0) {
       throw new Error('No compatible favorite models are configured for the Clodex daemon');
     }
+    const builtinModelOverrides = routableBuiltinOverrides(
+      loaded.builtinModelOverrides,
+      [...loaded.aliases.map(alias => alias.name), ...loaded.routes.map(route => route.aliasId)],
+      message => console.warn(message),
+      normalizeRouteLookupId,
+    );
     const resolveRoute = (route: Parameters<typeof accounts.routeForTicket>[0], context: {
       launchTicket?: string;
     }) => accounts.routeForTicket(route, context.launchTicket);
@@ -378,12 +386,14 @@ async function runDaemonProcess(): Promise<number> {
       port: endpoint.port,
       controlSocketPath: getDaemonControlSocketPath(),
       version: VERSION,
+      builtinModelOverrides,
     });
     writeDaemonRuntimeState(runtime);
     registerServerRuntimeState({
       mode: 'endpoint',
       port: endpoint.port,
       pid: process.pid,
+      builtinModelOverrides,
       startedAt: runtime.startedAt,
     });
 

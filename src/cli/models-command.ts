@@ -9,14 +9,21 @@ import {
 } from '../ui/prompts.js';
 import * as p from '@clack/prompts';
 import { MAX_MODEL_CATALOG } from '../constants.js';
-import { loadPreferences, savePreferences } from '../config/config.js';
+import {
+  clearBuiltinOverridesTargeting,
+  addFavoriteModel,
+  loadPreferences,
+  removeModelAliasesByStoredName,
+  removeFavoriteModel,
+  setBuiltinModelOverride,
+  upsertModelAlias,
+} from '../config/config.js';
 import { fetchProviderCatalog, providersForPicker } from '../models/provider-catalog.js';
-import type { FavoriteModel, LocalProvider, LocalProviderModel } from '../types.js';
-import { addFavorite, removeFavorite, isFavorite } from '../models/favorites.js';
+import type { BuiltinAliasName, FavoriteModel, LocalProvider, LocalProviderModel } from '../types.js';
+import { isFavorite } from '../models/favorites.js';
 import {
   canonicalModelAliasName,
-  modelAliasMatchesName,
-  modelAliasMatchesStoredName,
+  isValidModelAlias,
   modelAliasTarget,
   parseModelAliasAssignment,
 } from '../models/aliases.js';
@@ -41,6 +48,135 @@ interface FavoritesCommandOptions {
 interface FavoriteAddition {
   provider: LocalProvider;
   models: LocalProviderModel[];
+}
+
+function clearBuiltinOverridesForRemovedAlias(name: string): void {
+  for (const [builtin, target] of clearBuiltinOverridesTargeting(name)) {
+    p.log.warn(`Cleared built-in remap ${builtin} -> ${target}; ${builtin} now uses its native default.`);
+  }
+}
+
+function isBuiltinAliasName(value: string): value is BuiltinAliasName {
+  return value === 'sonnet' || value === 'opus' || value === 'haiku' || value === 'fable';
+}
+
+async function runAliasConfigurator(
+  modelLookup: Map<string, { modelName: string; providerName: string }>,
+): Promise<void> {
+  const pickTarget = async (favorites: FavoriteModel[], message: string): Promise<FavoriteModel | null> => {
+    if (!favorites.length) {
+      p.log.warn('Add a favorite first; aliases only route to saved favorites.');
+      return null;
+    }
+    const choice = await p.select<string>({
+      message,
+      options: favorites.map((favorite, index) => {
+        const model = modelLookup.get(`${favorite.providerId}:${favorite.modelId}`);
+        return {
+          value: String(index),
+          label: model ? `${fmtModel(model.modelName)} ${pc.dim(`(${model.providerName})`)}` : favorite.modelId,
+          hint: `clodex:${favorite.providerId}:${favorite.modelId}`,
+        };
+      }),
+    });
+    if (p.isCancel(choice)) return null;
+    return favorites[Number(choice)] ?? null;
+  };
+
+  for (;;) {
+    const preferences = loadPreferences();
+    const aliases = Array.isArray(preferences.modelAliases) ? preferences.modelAliases : [];
+    const overrides = preferences.builtinModelOverrides ?? {};
+    const options = aliases.map((alias, index) => ({
+      value: `alias-${index}`,
+      label: `${pc.bold(alias.name)} -> ${alias.providerId}:${alias.modelId}`,
+      hint: 'change target or remove',
+    }));
+    options.push({ value: '__add__', label: '+ Add an alias', hint: 'name a saved favorite' });
+    for (const builtin of ['sonnet', 'opus', 'haiku', 'fable'] as const) {
+      options.push({
+        value: `builtin-${builtin}`,
+        label: `${builtin} (built-in) -> ${overrides[builtin] ?? 'native default'}`,
+        hint: 'change launch remap',
+      });
+    }
+    options.push({ value: '__done__', label: 'Done', hint: '' });
+
+    const choice = await p.select<string>({ message: 'Aliases', options, initialValue: '__done__' });
+    if (p.isCancel(choice) || choice === '__done__') return;
+
+    if (choice.startsWith('builtin-')) {
+      const builtin = choice.slice('builtin-'.length);
+      if (!isBuiltinAliasName(builtin)) continue;
+      let loaded: Awaited<ReturnType<typeof loadHttpProxyRoutes>> | null = null;
+      try {
+        loaded = await loadHttpProxyRoutes();
+      } catch (error) {
+        p.log.warn(`Could not load routes; only the native default is available (${error instanceof Error ? error.message : String(error)}).`);
+      }
+      const target = await p.select<string>({
+        message: `Route built-in "${builtin}" to`,
+        options: [
+          { value: '__native__', label: 'Native default', hint: 'remove the remap' },
+          ...(loaded?.aliases.map(alias => ({
+            value: alias.name,
+            label: `alias ${alias.name}`,
+            hint: alias.displayName,
+          })) ?? []),
+          ...(loaded?.routes.map(route => ({
+            value: route.aliasId,
+            label: route.displayName,
+            hint: route.aliasId,
+          })) ?? []),
+        ],
+      });
+      if (p.isCancel(target)) continue;
+      setBuiltinModelOverride(builtin, target === '__native__' ? null : target);
+      p.log.success(target === '__native__'
+        ? `Restored built-in ${builtin} to its native default.`
+        : `Built-in ${builtin} now launches as ${target}; explicit environment variables still win.`);
+      continue;
+    }
+
+    if (choice === '__add__') {
+      const rawName = await p.text({
+        message: 'Alias name',
+        placeholder: 'fast',
+        validate: value => isValidModelAlias(value ?? '')
+          ? undefined
+          : 'Use 1-64 letters, numbers, dots, underscores, or hyphens; built-in names are reserved.',
+      });
+      if (p.isCancel(rawName)) continue;
+      const name = canonicalModelAliasName(rawName);
+      const target = await pickTarget(preferences.favoriteModels ?? [], `Route "${name}" to`);
+      if (!target) continue;
+      upsertModelAlias({ name, ...target });
+      p.log.success(`Saved alias ${name} -> clodex:${target.providerId}:${target.modelId}.`);
+      continue;
+    }
+
+    const alias = aliases[Number(choice.slice('alias-'.length))];
+    if (!alias) continue;
+    const action = await p.select<string>({
+      message: `${alias.name} -> ${alias.providerId}:${alias.modelId}`,
+      options: [
+        { value: 'retarget', label: 'Change target', hint: '' },
+        { value: 'remove', label: 'Remove alias', hint: '' },
+        { value: 'cancel', label: 'Cancel', hint: '' },
+      ],
+    });
+    if (p.isCancel(action) || action === 'cancel') continue;
+    if (action === 'remove') {
+      const { removedCount } = removeModelAliasesByStoredName(alias.name);
+      p.log.success(`Removed ${removedCount} record${removedCount === 1 ? '' : 's'} for alias ${alias.name}.`);
+      clearBuiltinOverridesForRemovedAlias(alias.name);
+      continue;
+    }
+    const target = await pickTarget(preferences.favoriteModels ?? [], `Route "${alias.name}" to`);
+    if (!target) continue;
+    upsertModelAlias({ name: canonicalModelAliasName(alias.name), ...target });
+    p.log.success(`Saved alias ${alias.name} -> clodex:${target.providerId}:${target.modelId}.`);
+  }
 }
 
 async function browseProviderFavoriteModels(
@@ -117,39 +253,9 @@ interface FavoriteAdditionResult {
   limitReached: boolean;
 }
 
-function applyFavoriteAddition(
-  favorites: FavoriteModel[],
-  addition: FavoriteAddition,
-  maxFavorites: number,
-): FavoriteAdditionResult {
-  let nextFavorites = favorites;
-  const addedModels: LocalProviderModel[] = [];
-  let duplicateCount = 0;
-  let limitReached = false;
-  for (const model of addition.models) {
-    const result = addFavorite(
-      nextFavorites,
-      { providerId: addition.provider.id, modelId: model.id },
-      maxFavorites,
-    );
-    if (result.ok) {
-      nextFavorites = result.list;
-      addedModels.push(model);
-      continue;
-    }
-    if (result.reason === 'duplicate') {
-      duplicateCount += 1;
-      continue;
-    }
-    limitReached = true;
-    break;
-  }
-  return { favorites: nextFavorites, addedModels, duplicateCount, limitReached };
-}
-
 function reportFavoriteAddition(
   addition: FavoriteAddition,
-  result: ReturnType<typeof applyFavoriteAddition>,
+  result: FavoriteAdditionResult,
   maxFavorites: number,
 ): void {
   if (result.addedModels.length === 1) {
@@ -191,10 +297,7 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       p.log.error('Saved model aliases are malformed: "modelAliases" must be an array.');
       return 1;
     }
-    const aliases = prefs.modelAliases ?? [];
-    const modelAliases = aliases.filter(alias => !modelAliasMatchesName(alias, parsed.name));
-    modelAliases.push(parsed);
-    savePreferences({ modelAliases });
+    upsertModelAlias(parsed);
     p.log.success(`Saved model alias ${parsed.name} → ${modelAliasTarget(parsed)}.`);
     return 0;
   }
@@ -206,19 +309,17 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       p.log.error('Saved model aliases are malformed: "modelAliases" must be an array.');
       return 1;
     }
-    const aliases = prefs.modelAliases ?? [];
-    const modelAliases = aliases.filter(alias => !modelAliasMatchesStoredName(alias, requestedName));
-    const removedCount = aliases.length - modelAliases.length;
+    const { removedCount } = removeModelAliasesByStoredName(requestedName);
     if (removedCount === 0) {
       p.log.error(`No model alias named ${JSON.stringify(requestedName)} is saved.`);
       return 1;
     }
-    savePreferences({ modelAliases });
     p.log.success(
       removedCount === 1
         ? `Removed model alias ${name || JSON.stringify(requestedName)}.`
         : `Removed ${removedCount} model aliases named ${name || JSON.stringify(requestedName)}.`,
     );
+    clearBuiltinOverridesForRemovedAlias(name || requestedName);
     return 0;
   }
   if (opts.list) {
@@ -251,6 +352,11 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
   if (favoriteProviders.length === 0) {
     p.log.warn('No providers found.');
     p.log.info(`${pc.dim('Add a provider with ')}${pc.cyan('clodex providers')}${pc.dim('./')}`);
+    const preferences = loadPreferences();
+    if ((preferences.modelAliases?.length ?? 0) || Object.keys(preferences.builtinModelOverrides ?? {}).length) {
+      const configure = await p.confirm({ message: 'Configure saved aliases and built-in remaps?', initialValue: true });
+      if (!p.isCancel(configure) && configure) await runAliasConfigurator(new Map());
+    }
     relayOutro('Done');
     return 0;
   }
@@ -265,7 +371,6 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
 
   const prefs = loadPreferences();
   let favorites = prefs.favoriteModels ?? [];
-  let favoritesDirty = false;
 
 
   while (true) {
@@ -290,6 +395,11 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
         ? 'Remove a favorite first to make room'
         : `${allProviders.length} provider${allProviders.length !== 1 ? 's' : ''} available`,
     });
+    options.push({
+      value: '__aliases__',
+      label: 'Configure aliases',
+      hint: 'saved names and built-in remaps',
+    });
     options.push({ value: '__done__', label: 'Done', hint: '' });
 
     const header = favorites.length === 0
@@ -312,10 +422,23 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
 
       const addition = await selectFavoriteAddition(favoriteProviders, favorites);
       if (!addition) continue;
-      const result = applyFavoriteAddition(favorites, addition, maxFavorites);
-      favorites = result.favorites;
-      favoritesDirty ||= result.addedModels.length > 0;
+      const addedModels: LocalProviderModel[] = [];
+      let duplicateCount = 0;
+      let limitReached = false;
+      for (const model of addition.models) {
+        const result = addFavoriteModel(
+          { providerId: addition.provider.id, modelId: model.id },
+          maxFavorites,
+        );
+        if (result.ok) addedModels.push(model);
+        else if (result.reason === 'duplicate') duplicateCount += 1;
+        else limitReached = true;
+      }
+      favorites = loadPreferences().favoriteModels ?? favorites;
+      const result = { favorites, addedModels, duplicateCount, limitReached };
       reportFavoriteAddition(addition, result, maxFavorites);
+    } else if (choice === '__aliases__') {
+      await runAliasConfigurator(modelLookup);
     } else if ((choice).startsWith('fav-')) {
       const idx = parseInt((choice).slice(4), 10);
       const fav = favorites[idx]!;
@@ -323,14 +446,9 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       const label = entry ? `${entry.modelName} (${entry.providerName})` : fav.modelId;
       const confirmed = await p.confirm({ message: `Remove ${label} from favorites?` });
       if (p.isCancel(confirmed) || !confirmed) continue;
-      favorites = removeFavorite(favorites, fav);
-      favoritesDirty = true;
+      favorites = removeFavoriteModel(fav);
       p.log.success(`Removed ${label} from favorites.`);
     }
-  }
-
-  if (favoritesDirty) {
-    savePreferences({ favoriteModels: favorites });
   }
 
   relayOutro(

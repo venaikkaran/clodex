@@ -26,12 +26,12 @@ function temporaryRoot(): string {
   return root;
 }
 
-async function buildWorker(root: string): Promise<string> {
+async function buildWorker(root: string, fixture = 'config-write-worker.ts'): Promise<string> {
   const outDir = join(root, 'worker-build');
   return buildBunTestEntry(
-    fileURLToPath(new URL('./fixtures/config-write-worker.ts', import.meta.url)),
+    fileURLToPath(new URL(`./fixtures/${fixture}`, import.meta.url)),
     outDir,
-    'config-write-worker.mjs',
+    fixture.replace(/\.ts$/, '.mjs'),
   );
 }
 
@@ -39,12 +39,14 @@ function workerEnvironment(
   configHome: string,
   workerId: string,
   writeCount: number,
+  operation?: 'profiles' | 'aliases',
 ): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {
     CLODEX_HOME: configHome,
     CONFIG_WRITE_WORKER_ID: workerId,
     CONFIG_WRITE_COUNT: String(writeCount),
   };
+  if (operation) environment['CONFIG_COLLECTION_WORKER_OPERATION'] = operation;
   for (const key of [
     'HOME',
     'PATH',
@@ -65,10 +67,11 @@ function spawnWorker(
   configHome: string,
   workerId: string,
   writeCount: number,
+  operation?: 'profiles' | 'aliases',
 ): WorkerProcess {
   const child = spawn(process.execPath, [workerPath], {
     cwd: process.cwd(),
-    env: workerEnvironment(configHome, workerId, writeCount),
+    env: workerEnvironment(configHome, workerId, writeCount, operation),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -193,4 +196,39 @@ describe('preference write concurrency', () => {
     );
     expect(config.appPathOverrides).toEqual(expected);
   }, 30_000);
+});
+
+describe('routing collection concurrency', () => {
+  for (const operation of ['profiles', 'aliases'] as const) {
+    it(`preserves concurrent ${operation} updates`, async () => {
+      const root = temporaryRoot();
+      const configHome = join(root, 'clodex-home');
+      const configPath = join(configHome, 'config.json');
+      const workerPath = await buildWorker(root, 'config-collection-worker.ts');
+      const workerCount = 4;
+      const writesPerWorker = 3;
+      const spawned = Array.from({ length: workerCount }, (_, index) =>
+        spawnWorker(workerPath, configHome, `worker-${index}`, writesPerWorker, operation),
+      );
+
+      await Promise.all(spawned.map(worker => worker.ready));
+      const exits = Promise.all(spawned.map(worker => worker.exit));
+      const malformed = observeJsonUntil(configPath, exits);
+      for (const worker of spawned) worker.child.stdin?.end('START\n');
+      expect(await exits).toEqual(
+        Array.from({ length: workerCount }, () => ({ code: 0, stderr: '' })),
+      );
+      expect(await malformed).toEqual([]);
+
+      // SAFETY: The worker fixture writes only the two asserted collection shapes.
+      const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
+        modelProfiles?: Record<string, { savedAt: string }>;
+        modelAliases?: Array<{ name: string }>;
+      };
+      const count = operation === 'profiles'
+        ? Object.keys(config.modelProfiles ?? {}).length
+        : (config.modelAliases ?? []).length;
+      expect(count).toBe(workerCount * writesPerWorker);
+    }, 30_000);
+  }
 });

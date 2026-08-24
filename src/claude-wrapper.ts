@@ -139,6 +139,7 @@ async function main(): Promise<void> {
         mode: 'endpoint',
         pid: daemon.pid,
         port: daemon.port,
+        builtinModelOverrides: daemon.builtinModelOverrides,
         startedAt: daemon.startedAt,
       }
     : undefined;

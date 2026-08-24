@@ -16,6 +16,7 @@ ${pc.bold('Usage:')}
   clodex patch [--restore]
   clodex models
   clodex favorites
+  clodex profiles
   clodex providers
   clodex --help
   clodex --version
@@ -35,6 +36,7 @@ ${pc.bold('Commands:')}
   patch       Patch the Claude Code binary so clodex models are first-class
   models      Manage favorite models and aliases (max ${MAX_MODEL_CATALOG})
   favorites   Alias for models
+  profiles    Save and apply named routing snapshots
   providers   Add or configure OpenAI and Grok providers
 
 ${pc.bold('Claude transport:')}

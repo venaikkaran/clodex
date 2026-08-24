@@ -9,6 +9,8 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import { getDaemonRuntimePath } from '../config/paths.js';
+import type { BuiltinModelOverrides } from '../types.js';
+import { isObject, isString } from '../runtime/type-guards.js';
 
 const DAEMON_PROTOCOL_VERSION = 4;
 
@@ -23,6 +25,7 @@ export interface DaemonRuntimeState {
   port: number;
   controlSocketPath: string;
   version: string;
+  builtinModelOverrides?: BuiltinModelOverrides;
 }
 
 interface HomeEnv {
@@ -52,7 +55,18 @@ function validState<Value>(value: Value): value is Value & DaemonRuntimeState {
     && (state.port ?? 0) <= 65_535
     && typeof state.controlSocketPath === 'string'
     && state.controlSocketPath.length > 0
-    && typeof state.version === 'string';
+    && typeof state.version === 'string'
+    && validBuiltinModelOverrides(state.builtinModelOverrides);
+}
+
+function validBuiltinModelOverrides<Value>(value: Value): boolean {
+  if (value === undefined) return true;
+  if (!isObject(value) || Array.isArray(value)) return false;
+  return Object.entries(value).every(([alias, target]) =>
+    ['sonnet', 'opus', 'haiku', 'fable'].includes(alias)
+    && isString(target)
+    && target.trim().length > 0,
+  );
 }
 
 export function createDaemonRuntimeState(

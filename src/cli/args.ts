@@ -172,6 +172,15 @@ export function parseArgs(args: string[]): ParsedArgs {
     return parsed;
   }
 
+  if (first === 'profiles') {
+    const parsed = emptyParsed('profiles');
+    for (const arg of rest) {
+      if (arg === '--version' || arg === '-v') parsed.showVersion = true;
+      else parsed.claudeArgs.push(arg);
+    }
+    return parsed;
+  }
+
   if (first === 'server') {
     const parsed = emptyParsed('server');
     for (let i = 0; i < rest.length; i += 1) {

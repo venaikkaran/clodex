@@ -21,9 +21,13 @@ import {
   normalizeModelAliases,
 } from '../models/aliases.js';
 import type { ProxyModelAlias } from '../proxy/index.js';
+import type { BuiltinModelOverrides } from '../types.js';
+import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
+import { normalizeRouteLookupId } from '../models/context-model-id.js';
 
 export interface LoadedHttpProxyRoutes extends HttpProxyRouteResult {
   favoriteCount: number;
+  builtinModelOverrides: BuiltinModelOverrides;
 }
 
 function contextLabel(contextWindow: number | undefined): string {
@@ -51,6 +55,7 @@ export async function loadHttpProxyRoutes(): Promise<LoadedHttpProxyRoutes> {
         ...normalizedAliases.accepted.flatMap(({ sources }) => sources),
       ],
       favoriteCount: 0,
+      builtinModelOverrides: prefs.builtinModelOverrides ?? {},
     };
   }
   const rawCatalog = providersForTarget(await fetchProviderCatalog({ agent: 'claude' }), 'claude');
@@ -60,6 +65,7 @@ export async function loadHttpProxyRoutes(): Promise<LoadedHttpProxyRoutes> {
   return {
     ...buildHttpProxyRoutes(catalog, favorites, prefs.modelAliases),
     favoriteCount: favorites.length,
+    builtinModelOverrides: prefs.builtinModelOverrides ?? {},
   };
 }
 
@@ -294,6 +300,12 @@ export async function runHttpProxyServerCommand(
       port: handle.port,
       pid: process.pid,
       caPath: handle.caCertPath,
+      builtinModelOverrides: routableBuiltinOverrides(
+        loaded.builtinModelOverrides,
+        [...loaded.aliases.map(alias => alias.name), ...loaded.routes.map(route => route.aliasId)],
+        message => console.log(pc.yellow(`  ${message}`)),
+        normalizeRouteLookupId,
+      ),
       startedAt: new Date().toISOString(),
     });
   }

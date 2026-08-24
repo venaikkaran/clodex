@@ -15,6 +15,7 @@ import { claudeHelpText, modelsHelpText, patchHelpText, printHelp, rootHelpText,
 import { runModelsCommand } from './cli/models-command.js';
 import { runClaudeCommand } from './cli/claude-command.js';
 import { resolveCliRuntimePaths } from './cli/runtime-paths.js';
+import { runProfilesCommand } from './cli/profiles-command.js';
 
 export { parseArgs } from './cli/args.js';
 export { claudeHelpText, modelsHelpText, patchHelpText, rootHelpText, serverHelpText } from './cli/help.js';
@@ -155,6 +156,14 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
       alias: parsed.favoritesAlias,
       unalias: parsed.favoritesUnalias,
     }), runtimePaths.cliPath);
+  }
+
+  if (parsed.command === 'profiles') {
+    if (parsed.showVersion) {
+      console.log(VERSION);
+      return 0;
+    }
+    return runCatalogCommand(() => runProfilesCommand(parsed.claudeArgs), runtimePaths.cliPath);
   }
 
   if (parsed.command === 'providers') {

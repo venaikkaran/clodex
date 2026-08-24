@@ -11,6 +11,7 @@ type StarterCommand =
   | 'daemon'
   | 'accounts'
   | 'models'
+  | 'profiles'
   | 'providers'
   | 'patch';
 
@@ -78,8 +79,22 @@ export interface ModelAlias extends FavoriteModel {
 }
 
 export type BridgeMode = 'endpoint' | 'proxy';
+export type BuiltinAliasName = 'sonnet' | 'opus' | 'haiku' | 'fable';
+export interface BuiltinModelOverrides {
+  sonnet?: string;
+  opus?: string;
+  haiku?: string;
+  fable?: string;
+}
 export type SecondwindMode = 'off' | 'shadow' | 'on';
 export type DiagnosticLogMode = 'all' | 'error';
+
+export interface ModelProfile {
+  savedAt: string;
+  favoriteModels: FavoriteModel[];
+  modelAliases: ModelAlias[];
+  builtinModelOverrides?: BuiltinModelOverrides;
+}
 
 export interface UserPreferences {
   lastModel?: string;
@@ -87,6 +102,9 @@ export interface UserPreferences {
   recentModelsByProvider?: Record<string, string[]>;
   favoriteModels?: FavoriteModel[];
   modelAliases?: ModelAlias[];
+  modelProfiles?: Record<string, ModelProfile>;
+  activeModelProfile?: string;
+  builtinModelOverrides?: BuiltinModelOverrides;
   /** Remembered `clodex claude` endpoint selection from older configurations. */
   claudeBridgeMode?: BridgeMode;
   /** Remembered bridge mode for `clodex server` (set by --endpoint / --proxy). */

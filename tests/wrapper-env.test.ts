@@ -106,6 +106,34 @@ describe('computeWrapperEnv', () => {
     }
   });
 
+  it('applies the server remap snapshot while explicit user values win', () => {
+    const state: ServerRuntimeState = {
+      mode: 'endpoint',
+      port: 4242,
+      pid: process.pid,
+      builtinModelOverrides: { sonnet: 'saved-fast', fable: 'saved-large' },
+      startedAt: '2026-07-20T00:00:00.000Z',
+    };
+    const env = computeWrapperEnv({
+      ...baseEnv,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'user-sonnet',
+    }, state);
+
+    expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('user-sonnet');
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('saved-large');
+    expect(env['CLODEX_INJECTED_BUILTINS']).toBe('fable=saved-large');
+  });
+
+  it('clears its stale inherited remaps when no server is live', () => {
+    const env = computeWrapperEnv({
+      ...baseEnv,
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'old-route',
+      CLODEX_INJECTED_BUILTINS: 'fable=old-route',
+    }, null);
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBeUndefined();
+    expect(env['CLODEX_INJECTED_BUILTINS']).toBeUndefined();
+  });
+
   it('preserves a larger Claude stream idle timeout', () => {
     const state: ServerRuntimeState = {
       mode: 'endpoint',

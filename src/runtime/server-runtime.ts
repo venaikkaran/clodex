@@ -38,6 +38,7 @@ import {
 import { dirname, join } from 'node:path';
 import { getAppHome } from '../config/paths.js';
 import type { JsonObject, JsonValue } from '../oauth/responses-websocket/types.js';
+import type { BuiltinAliasName, BuiltinModelOverrides } from '../types.js';
 
 export interface ServerRuntimeState {
   mode: 'endpoint' | 'proxy';
@@ -45,6 +46,8 @@ export interface ServerRuntimeState {
   pid: number;
   /** Proxy mode only: absolute path to the CA bundle a client must trust. */
   caPath?: string;
+  /** Built-in remaps validated against this process's immutable route table. */
+  builtinModelOverrides?: BuiltinModelOverrides;
   startedAt: string;
 }
 
@@ -77,6 +80,22 @@ function isPort(value: JsonValue): value is number {
   return isNumber(value) && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
+function isBuiltinAliasName(value: string): value is BuiltinAliasName {
+  return value === 'sonnet' || value === 'opus' || value === 'haiku' || value === 'fable';
+}
+
+function parseBuiltinModelOverrides(
+  value: JsonValue,
+): BuiltinModelOverrides | undefined {
+  if (!value || !isObject(value) || Array.isArray(value)) return undefined;
+  const result: BuiltinModelOverrides = {};
+  for (const [alias, target] of Object.entries(value)) {
+    if (!isBuiltinAliasName(alias) || !isString(target) || !target.trim()) return undefined;
+    result[alias] = target.trim();
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 /** Validate one runtime record. Returns null for anything malformed. */
 function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
   if (!value || !isObject(value) || Array.isArray(value)) return null;
@@ -90,12 +109,28 @@ function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
   const startedAt = isString(record['startedAt']) ? record['startedAt'] : '';
 
   const caPath = record['caPath'];
+  const builtinModelOverrides = parseBuiltinModelOverrides(record['builtinModelOverrides']);
   if (mode === 'proxy') {
     // A proxy-mode server without a CA path is unusable to clients — treat as invalid.
     if (!isString(caPath) || !caPath.trim()) return null;
-    return { mode, port: record['port'], pid, caPath, startedAt };
+    const state: ServerRuntimeState = {
+      mode,
+      port: record['port'],
+      pid,
+      caPath,
+      startedAt,
+    };
+    if (builtinModelOverrides) state.builtinModelOverrides = builtinModelOverrides;
+    return state;
   }
-  return { mode, port: record['port'], pid, startedAt };
+  const state: ServerRuntimeState = {
+    mode,
+    port: record['port'],
+    pid,
+    startedAt,
+  };
+  if (builtinModelOverrides) state.builtinModelOverrides = builtinModelOverrides;
+  return state;
 }
 
 /**

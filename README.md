@@ -366,11 +366,27 @@ Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-m
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Interactive manager: search all providers or browse one at a time |
+| *(none)* | Interactive manager: favorites, aliases, and built-in Sonnet/Opus/Haiku/Fable remaps |
 | `--list` | Print the exact `clodex:<provider-id>:<model-id>` names (and aliases) without opening the manager |
 | `--alias <name=target>` | Save a short name for a favorite, e.g. `--alias sol=clodex:openai-oauth:gpt-5.6-sol` (the `clodex:` prefix is optional in the target) |
 | `--unalias <name>` | Remove a saved short name |
 | `--help`, `--version` | Help / version |
+
+### `clodex profiles`
+
+Save and switch complete routing snapshots. Each profile contains favorites,
+short aliases, and built-in model remaps.
+
+```bash
+clodex profiles save work
+clodex profiles list
+clodex profiles show work
+clodex profiles use work
+clodex profiles delete work
+```
+
+See [routing profiles](docs/routing-profiles.md) for built-in remap precedence
+and running-server behavior.
 
 ### `clodex providers [subcommand]`
 

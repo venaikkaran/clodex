@@ -1,5 +1,13 @@
 import { isObject, isString } from '../runtime/type-guards.js';
-import type { BridgeMode, UserPreferences } from '../types.js';
+import type {
+  BridgeMode,
+  BuiltinAliasName,
+  BuiltinModelOverrides,
+  FavoriteModel,
+  ModelAlias,
+  ModelProfile,
+  UserPreferences,
+} from '../types.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { getConfigPath } from './paths.js';
@@ -9,6 +17,9 @@ import {
   withRegistryWriteLock,
   withRegistryWriteLockSync,
 } from '../registry/lock.js';
+import { modelAliasMatchesName, modelAliasMatchesStoredName } from '../models/aliases.js';
+import { addFavorite, removeFavorite, type AddFavoriteResult } from '../models/favorites.js';
+import type { JsonObject } from '../oauth/responses-websocket/types.js';
 
 function readJsonFile(path: string): UserPreferences | null {
   try {
@@ -46,12 +57,15 @@ function removeConfigTemporaryFile(path: string): void {
   }
 }
 
-function updateConfig<T>(mutate: (config: UserPreferences) => T): T {
+function updateConfig<T>(
+  mutate: (config: UserPreferences) => T,
+  shouldWrite: (result: T) => boolean = () => true,
+): T {
   const configPath = getConfigPath();
   return withRegistryWriteLockSync(() => {
     const config = readJsonFile(configPath) ?? {};
     const result = mutate(config);
-    writeConfig(config);
+    if (shouldWrite(result)) writeConfig(config);
     return result;
   }, { lockPath: `${configPath}.lock` });
 }
@@ -83,6 +97,9 @@ export function loadPreferences(): UserPreferences {
     recentModelsByProvider: config.recentModelsByProvider,
     favoriteModels: config.favoriteModels,
     modelAliases: config.modelAliases,
+    modelProfiles: config.modelProfiles,
+    activeModelProfile: config.activeModelProfile,
+    builtinModelOverrides: config.builtinModelOverrides,
     claudeBridgeMode: config.claudeBridgeMode,
     serverBridgeMode: config.serverBridgeMode,
     appPathOverrides: config.appPathOverrides,
@@ -93,19 +110,207 @@ export function loadPreferences(): UserPreferences {
   };
 }
 
-export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode'>>): void {
+export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode'>>): void {
   updateConfig(config => {
     if (prefs.lastModel !== undefined) config.lastModel = prefs.lastModel;
     if (prefs.lastProvider !== undefined) config.lastProvider = prefs.lastProvider;
     if (prefs.recentModelsByProvider !== undefined) config.recentModelsByProvider = prefs.recentModelsByProvider;
     if (prefs.favoriteModels !== undefined) config.favoriteModels = prefs.favoriteModels;
     if (prefs.modelAliases !== undefined) config.modelAliases = prefs.modelAliases;
+    if (prefs.builtinModelOverrides !== undefined) {
+      if (Object.keys(prefs.builtinModelOverrides).length) {
+        config.builtinModelOverrides = prefs.builtinModelOverrides;
+      } else {
+        delete config.builtinModelOverrides;
+      }
+    }
     if (prefs.claudeBridgeMode !== undefined) config.claudeBridgeMode = prefs.claudeBridgeMode;
     if (prefs.serverBridgeMode !== undefined) config.serverBridgeMode = prefs.serverBridgeMode;
     if (prefs.appPathOverrides !== undefined) config.appPathOverrides = prefs.appPathOverrides;
     if (prefs.recentLaunchFolders !== undefined) config.recentLaunchFolders = prefs.recentLaunchFolders;
     if (prefs.secondwindMode !== undefined) config.secondwindMode = prefs.secondwindMode;
     if (prefs.diagnosticLogMode !== undefined) config.diagnosticLogMode = prefs.diagnosticLogMode;
+  });
+}
+
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_PROFILE_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+
+function isRecord<Value>(value: Value): value is Value & JsonObject {
+  return isObject(value) && !Array.isArray(value);
+}
+
+function isFavoriteModel<Value>(value: Value): value is Value & FavoriteModel {
+  return isRecord(value)
+    && isString(value['providerId'])
+    && value['providerId'].trim().length > 0
+    && isString(value['modelId'])
+    && value['modelId'].trim().length > 0;
+}
+
+function isModelAlias<Value>(value: Value): value is Value & ModelAlias {
+  return isRecord(value)
+    && isString(value['name'])
+    && value['name'].trim().length > 0
+    && isFavoriteModel(value);
+}
+
+function normalizedBuiltinOverrides<Value>(value: Value): BuiltinModelOverrides | null {
+  if (value === undefined) return {};
+  if (!isRecord(value)) return null;
+  const result: BuiltinModelOverrides = {};
+  for (const [alias, target] of Object.entries(value)) {
+    if (!isBuiltinAliasName(alias) || !isString(target) || !target.trim()) {
+      return null;
+    }
+    result[alias] = target.trim();
+  }
+  return result;
+}
+
+function isBuiltinAliasName(value: string): value is BuiltinAliasName {
+  return value === 'sonnet' || value === 'opus' || value === 'haiku' || value === 'fable';
+}
+
+function parseStoredProfile<Value>(value: Value): ModelProfile | null {
+  if (!isRecord(value) || !isString(value['savedAt']) || !value['savedAt'].trim()) return null;
+  const favorites = value['favoriteModels'];
+  const aliases = value['modelAliases'];
+  if (!Array.isArray(favorites) || !favorites.every(isFavoriteModel)) return null;
+  if (!Array.isArray(aliases) || !aliases.every(isModelAlias)) return null;
+  const overrides = normalizedBuiltinOverrides(value['builtinModelOverrides']);
+  if (overrides === null) return null;
+  const profile: ModelProfile = {
+    savedAt: value['savedAt'],
+    favoriteModels: structuredClone(favorites),
+    modelAliases: structuredClone(aliases),
+  };
+  if (Object.keys(overrides).length) profile.builtinModelOverrides = structuredClone(overrides);
+  return profile;
+}
+
+function currentOwnProfile(config: UserPreferences, name: string): ModelProfile | null {
+  if (!PROFILE_NAME_RE.test(name) || RESERVED_PROFILE_NAMES.has(name)) return null;
+  if (!isRecord(config.modelProfiles)
+    || !Object.prototype.hasOwnProperty.call(config.modelProfiles, name)) return null;
+  return parseStoredProfile(config.modelProfiles[name]);
+}
+
+export function setModelProfile(name: string, profile: ModelProfile): void {
+  updateConfig(config => {
+    const profiles: Record<string, ModelProfile> = Object.create(null);
+    if (isRecord(config.modelProfiles)) Object.assign(profiles, config.modelProfiles);
+    profiles[name] = profile;
+    config.modelProfiles = profiles;
+    config.activeModelProfile = name;
+  });
+}
+
+export type ApplyModelProfileResult =
+  | { status: 'applied'; profile: ModelProfile }
+  | { status: 'missing' };
+
+export async function applyModelProfile(name: string): Promise<ApplyModelProfileResult> {
+  return updateConfigAsync<ApplyModelProfileResult>(config => {
+    const profile = currentOwnProfile(config, name);
+    if (!profile) return { result: { status: 'missing' }, write: false };
+    config.favoriteModels = structuredClone(profile.favoriteModels);
+    config.modelAliases = structuredClone(profile.modelAliases);
+    if (profile.builtinModelOverrides && Object.keys(profile.builtinModelOverrides).length) {
+      config.builtinModelOverrides = structuredClone(profile.builtinModelOverrides);
+    } else {
+      delete config.builtinModelOverrides;
+    }
+    config.activeModelProfile = name;
+    return { result: { status: 'applied', profile }, write: true };
+  });
+}
+
+export function deleteModelProfile(name: string): boolean {
+  return updateConfig(config => {
+    if (!currentOwnProfile(config, name) || !isRecord(config.modelProfiles)) return false;
+    const profiles = { ...config.modelProfiles };
+    delete profiles[name];
+    config.modelProfiles = profiles;
+    if (config.activeModelProfile === name) delete config.activeModelProfile;
+    return true;
+  }, Boolean);
+}
+
+export function setBuiltinModelOverride(
+  builtin: BuiltinAliasName,
+  target: string | null,
+): BuiltinModelOverrides {
+  return updateConfig(config => {
+    const next: BuiltinModelOverrides = {};
+    for (const alias of ['sonnet', 'opus', 'haiku', 'fable'] as const) {
+      const saved = config.builtinModelOverrides?.[alias];
+      if (isString(saved)) next[alias] = saved;
+    }
+    if (target === null) delete next[builtin];
+    else next[builtin] = target.trim();
+    if (Object.keys(next).length) config.builtinModelOverrides = next;
+    else delete config.builtinModelOverrides;
+    return next;
+  });
+}
+
+export function clearBuiltinOverridesTargeting(aliasName: string): Array<[BuiltinAliasName, string]> {
+  return updateConfig(config => {
+    const overrides = config.builtinModelOverrides ?? {};
+    const targetName = aliasName.trim().toLowerCase();
+    const cleared: Array<[BuiltinAliasName, string]> = [];
+    for (const builtin of ['sonnet', 'opus', 'haiku', 'fable'] as const) {
+      const target = overrides[builtin];
+      if (isString(target) && target.trim().toLowerCase() === targetName) {
+        cleared.push([builtin, target]);
+      }
+    }
+    if (!cleared.length) return cleared;
+    const next: BuiltinModelOverrides = { ...overrides };
+    for (const [builtin] of cleared) delete next[builtin];
+    if (Object.keys(next).length) config.builtinModelOverrides = next;
+    else delete config.builtinModelOverrides;
+    return cleared;
+  });
+}
+
+export function upsertModelAlias(alias: ModelAlias): ModelAlias[] {
+  return updateConfig(config => {
+    const aliases = Array.isArray(config.modelAliases) ? config.modelAliases : [];
+    const next = aliases.filter(entry => !modelAliasMatchesName(entry, alias.name));
+    next.push(alias);
+    config.modelAliases = next;
+    return next;
+  });
+}
+
+export function removeModelAliasesByStoredName(
+  name: string,
+): { aliases: ModelAlias[]; removedCount: number } {
+  return updateConfig(config => {
+    const aliases = Array.isArray(config.modelAliases) ? config.modelAliases : [];
+    const next = aliases.filter(entry => !modelAliasMatchesStoredName(entry, name));
+    if (next.length !== aliases.length) config.modelAliases = next;
+    return { aliases: next, removedCount: aliases.length - next.length };
+  });
+}
+
+export function addFavoriteModel(favorite: FavoriteModel, max?: number): AddFavoriteResult {
+  return updateConfig(config => {
+    const favorites = Array.isArray(config.favoriteModels) ? config.favoriteModels : [];
+    const result = addFavorite(favorites, favorite, max);
+    if (result.ok) config.favoriteModels = result.list;
+    return result;
+  });
+}
+
+export function removeFavoriteModel(favorite: FavoriteModel): FavoriteModel[] {
+  return updateConfig(config => {
+    const favorites = Array.isArray(config.favoriteModels) ? config.favoriteModels : [];
+    const next = removeFavorite(favorites, favorite);
+    config.favoriteModels = next;
+    return next;
   });
 }
 
@@ -163,14 +368,20 @@ export function recordLaunchSelection(
   _agent: 'claude',
   providerId: string,
   modelId: string,
-  prefs: UserPreferences,
+  _prefs?: UserPreferences,
 ): void {
-  const prevRecent = prefs.recentModelsByProvider?.[providerId] ?? [];
-  const updatedRecent = [modelId, ...prevRecent.filter(id => id !== modelId)].slice(0, MAX_RECENT_MODELS);
-  savePreferences({
-    lastProvider: providerId,
-    lastModel: modelId,
-    recentModelsByProvider: { ...prefs.recentModelsByProvider, [providerId]: updatedRecent },
+  updateConfig(config => {
+    const recent: Record<string, string[]> = {};
+    if (isRecord(config.recentModelsByProvider)) {
+      for (const [savedProviderId, savedModels] of Object.entries(config.recentModelsByProvider)) {
+        if (Array.isArray(savedModels) && savedModels.every(isString)) recent[savedProviderId] = savedModels;
+      }
+    }
+    const previous = Array.isArray(recent[providerId]) ? recent[providerId] : [];
+    recent[providerId] = [modelId, ...previous.filter(id => id !== modelId)].slice(0, MAX_RECENT_MODELS);
+    config.lastProvider = providerId;
+    config.lastModel = modelId;
+    config.recentModelsByProvider = recent;
   });
 }
 

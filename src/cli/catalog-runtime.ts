@@ -10,6 +10,7 @@ import {
   printTraceLog,
 } from '../observability/trace-log.js';
 import { resolveOpenAiCompactionThreshold } from '../oauth/responses-compaction.js';
+import type { BuiltinModelOverrides } from '../types.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
@@ -49,6 +50,7 @@ export async function launchClaudeViaCatalog(
   trace: boolean,
   claudeArgs: string[],
   fastByDefault = false,
+  builtinModelOverrides?: BuiltinModelOverrides,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
   let proxyHandle: ProxyHandle;
@@ -82,6 +84,7 @@ export async function launchClaudeViaCatalog(
     // Suppress Claude's compactor only when every selectable route is covered
     // by Clodex native compaction; mixed catalogs must keep Claude's lifecycle.
     catalogUsesNativeContextOwner(catalogRoutes),
+    builtinModelOverrides,
   );
   if (fastByDefault) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
 

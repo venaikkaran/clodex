@@ -57,6 +57,9 @@ import {
   describeModelAliasRejection,
   normalizeModelAliases,
 } from '../models/aliases.js';
+import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
+import { normalizeRouteLookupId } from '../models/context-model-id.js';
+import { httpProxyModelId } from '../http-proxy/routes.js';
 
 interface ServerRunConfig {
   exposedProviders: string[] | null;
@@ -392,6 +395,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
   const { password: serverPassword, wasSaved: passwordWasSaved } = pwResult;
 
   const mode = runConfig.listenMode;
+  const routingPreferences = loadPreferences();
   const host = mode === 'network' ? '0.0.0.0' : '127.0.0.1';
   const spinner = p.spinner();
   spinner.start('Fetching available models...');
@@ -403,7 +407,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
       models = filterServerModelsByProviders(models, runConfig.exposedProviders);
     }
     if (runConfig.favoritesOnly) {
-      const favorites = loadPreferences().favoriteModels ?? [];
+      const favorites = routingPreferences.favoriteModels ?? [];
       if (favorites.length === 0) {
         spinner.stop(pc.red('No favorite models configured'));
         p.log.error('Run `clodex models` to add favorites, or turn off favorites-only in the server wizard.');
@@ -448,7 +452,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
   // ids — the same alias table the proxy-mode MITM resolves — so a patched
   // Claude Code or a direct API client can send e.g. "luna". They are never
   // advertised in /models listings; see createGatewayModelCatalog.
-  const normalizedAliases = normalizeModelAliases(loadPreferences().modelAliases);
+  const normalizedAliases = normalizeModelAliases(routingPreferences.modelAliases);
   const baseCatalog = createGatewayModelCatalog(models, gateway);
   const unavailableAliases = normalizedAliases.accepted.filter(({ alias }) => (
     !models.some(model => (
@@ -489,12 +493,22 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
   const webSocketDiagnosticsLogPath = options.wsDiagnostics
     ? getSessionLogPath('server-websocket-diagnostics', 'jsonl')
     : undefined;
+  const catalog = createGatewayModelCatalog(models, gateway, modelAliases);
+  const builtinModelOverrides = routableBuiltinOverrides(
+    routingPreferences.builtinModelOverrides,
+    [
+      ...modelAliases.map(alias => alias.name),
+      ...models.map(model => httpProxyModelId(gatewayProviderId(model), model.id)),
+    ],
+    message => p.log.warn(message),
+    normalizeRouteLookupId,
+  );
   const server = await startServer({
     host,
     port: options.port ?? DEFAULT_SERVER_PORT,
     apiKey,
     serverPassword,
-    catalog: createGatewayModelCatalog(models, gateway, modelAliases),
+    catalog,
     gateway,
     aliasNames: new Set(modelAliases.map(alias => alias.name)),
     inferenceLogPath,
@@ -542,6 +556,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
       mode: 'endpoint',
       port: server.port,
       pid: process.pid,
+      builtinModelOverrides,
       startedAt: new Date().toISOString(),
     });
   }

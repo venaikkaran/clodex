@@ -200,6 +200,17 @@ describe('parseArgs', () => {
     expect(parseArgs(['models', '--agy'])).toMatchObject({ error: 'Unknown models option: --agy' });
   });
 
+  it('passes profile subcommands through to the profiles command', () => {
+    expect(parseArgs(['profiles', 'save', 'work'])).toMatchObject({
+      command: 'profiles',
+      claudeArgs: ['save', 'work'],
+    });
+    expect(parseArgs(['profiles', '--help'])).toMatchObject({
+      command: 'profiles',
+      claudeArgs: ['--help'],
+    });
+  });
+
   it('parses the patch command', () => {
     expect(parseArgs(['patch'])).toMatchObject({ command: 'patch', showHelp: false });
     expect(parseArgs(['patch', '--restore'])).toMatchObject({ command: 'patch', patchRestore: true });

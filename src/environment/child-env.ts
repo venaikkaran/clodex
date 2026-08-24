@@ -1,7 +1,8 @@
 import { CONFLICTING_ENV_VARS } from '../constants.js';
 import { claudeCodeClientModelId, stripOneMContextSuffix } from '../models/context-model-id.js';
 import { resolveContextWindow } from '../models/context-window.js';
-import type { ConflictInfo } from '../types.js';
+import type { BuiltinModelOverrides, ConflictInfo } from '../types.js';
+import { applyBuiltinModelOverridesWithProvenance } from '../models/builtin-alias-env.js';
 import {
   applyClaudeProxyReliabilityEnv,
   applyClodexClaudeFastModeEnv,
@@ -39,8 +40,10 @@ export function buildChildEnv(
   contextWindow?: number,
   enableGatewayDiscovery?: boolean,
   nativeContextOwner = false,
+  builtinOverrides?: BuiltinModelOverrides,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const baseEnv = process.env;
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
   for (const name of CONFLICTING_ENV_VARS) {
     delete env[name];
   }
@@ -64,6 +67,7 @@ export function buildChildEnv(
   if (enableGatewayDiscovery) {
     env['CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY'] = '1';
   }
+  applyBuiltinModelOverridesWithProvenance(env, builtinOverrides, baseEnv);
   applyClaudeCodeThirdPartyCompat(env);
   return env;
 }

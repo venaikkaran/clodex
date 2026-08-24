@@ -42,6 +42,7 @@ import { getOrCreateProxyToken } from '../proxy/token.js';
 import { catalogUsesNativeContextOwner, launchClaudeViaCatalog } from './catalog-runtime.js';
 import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
+import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 
 interface LaunchAttachRequest {
   accountId?: string;
@@ -145,6 +146,7 @@ async function runClaudeDaemonEndpointCommand(
     route?.contextWindow,
     true,
     catalogUsesNativeContextOwner(loaded.routes),
+    runtime.builtinModelOverrides,
   );
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
   if (launchTicket) {
@@ -371,18 +373,28 @@ export async function runClaudeCommand(
       return 0;
     }
 
+    const modelAliases = resolveCatalogModelAliases(
+      prefs.modelAliases,
+      resolveRoute,
+      catalogRoutes,
+    );
     return launchClaudeViaCatalog(
       catalogRoutes,
       startingRoute,
-      resolveCatalogModelAliases(
-        prefs.modelAliases,
-        resolveRoute,
-        catalogRoutes,
-      ),
+      modelAliases,
       selectedModel.contextWindow,
       trace,
       claudeArgs,
       parsed.fast,
+      routableBuiltinOverrides(
+        prefs.builtinModelOverrides,
+        [
+          ...catalogRoutes.map(route => route.aliasId),
+          ...modelAliases.filter(alias => !alias.unavailableReason).map(alias => alias.name),
+        ],
+        message => p.log.warn(message),
+        normalizeRouteLookupId,
+      ),
     );
   }
 

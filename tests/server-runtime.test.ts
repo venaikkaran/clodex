@@ -74,6 +74,16 @@ describe('server runtime state file', () => {
     expect(readLiveServerRuntimeStates(env, alwaysAlive)[1]?.caPath).toBeUndefined();
   });
 
+  it('round-trips immutable built-in remap snapshots and drops malformed fields', () => {
+    const state = endpointState({ builtinModelOverrides: { sonnet: 'fast', fable: 'large' } });
+    expect(parseServerRuntimeStates(JSON.stringify(state))).toEqual([state]);
+
+    const malformed = { ...state, builtinModelOverrides: { sonnet: 42 } };
+    expect(parseServerRuntimeStates(JSON.stringify(malformed))).toEqual([
+      endpointState(),
+    ]);
+  });
+
   it('two registering servers do not clobber each other', () => {
     const proxy = proxyState({ pid: process.pid });
     const endpoint = endpointState({ pid: 999999 });

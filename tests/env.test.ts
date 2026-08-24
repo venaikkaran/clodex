@@ -166,7 +166,7 @@ describe('buildChildEnv', () => {
     const env = buildChildEnv(UPSTREAM_URL, 'claude-sonnet-4-6', 'my-key');
     expect(env['CLAUDE_CODE_USE_VERTEX']).toBeUndefined();
     expect(env['ANTHROPIC_VERTEX_PROJECT_ID']).toBeUndefined();
-    expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL']).toBeUndefined();
+    expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL']).toBe('claude-opus-4-6[1m]');
   });
 
   it('sets ANTHROPIC_BASE_URL to backend URL', () => {

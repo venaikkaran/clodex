@@ -6,6 +6,10 @@
 // stays tiny and fast — it runs for every Claude-Code-spawned agent process.
 
 import type { ServerRuntimeState } from './server-runtime.js';
+import {
+  applyBuiltinModelOverridesWithProvenance,
+  clearInheritedBuiltinOverrides,
+} from '../models/builtin-alias-env.js';
 
 const PROXY_ENV_VARS = ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'] as const;
 const REQUIRE_SERVER_ENV = 'CLODEX_REQUIRE_SERVER';
@@ -105,7 +109,12 @@ export function computeWrapperEnv(
   const env: NodeJS.ProcessEnv = { ...baseEnv };
   // No live server: launch claude completely untouched — a down server must
   // never break launching claude.
-  if (!state) return env;
+  if (!state) {
+    clearInheritedBuiltinOverrides(env, baseEnv);
+    return env;
+  }
+
+  clearInheritedBuiltinOverrides(env, baseEnv);
 
   if (state.mode === 'proxy') {
     // Selective MITM: claude keeps its own Anthropic credentials; the proxy
@@ -118,6 +127,7 @@ export function computeWrapperEnv(
     delete env['ANTHROPIC_BASE_URL'];
     for (const name of PROXY_ENV_VARS) env[name] = proxyUrl;
     if (state.caPath) env['NODE_EXTRA_CA_CERTS'] = state.caPath;
+    applyBuiltinModelOverridesWithProvenance(env, state.builtinModelOverrides, baseEnv);
     removeAnthropicProxyBypass(env);
     applyClaudeProxyReliabilityEnv(env);
     applyClodexClaudeFastModeEnv(env);
@@ -138,6 +148,7 @@ export function computeWrapperEnv(
     env['ANTHROPIC_API_KEY'] ||= LOCAL_GATEWAY_API_KEY;
     setAnthropicCustomHeader(env, LAUNCH_TICKET_HEADER, undefined);
   }
+  applyBuiltinModelOverridesWithProvenance(env, state.builtinModelOverrides, baseEnv);
   applyClaudeProxyReliabilityEnv(env);
   applyClodexClaudeFastModeEnv(env);
   return env;
