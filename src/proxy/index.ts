@@ -937,7 +937,7 @@ export async function startProxyCatalog(
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
-            responseModelOverride: responseModelOverride(requestedModelId, route.realModelId),
+            responseModelOverride: resolvedRoute ? responseModelOverride(requestedModelId, route.realModelId) : undefined,
             onUpstreamError: inferenceLogPath
               ? (statusCode, errorContent) => writeInferenceResponseErrorLog(inferenceLogPath, {
                   modelId: originalModel,

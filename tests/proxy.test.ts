@@ -1004,6 +1004,40 @@ describe('native Anthropic response model echo', () => {
       restoreTestGlobals();
     }
   });
+
+  it('keeps the upstream model when an unresolved id falls back to the default route', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'clodex:test:default',
+      realModelId: 'claude-default-real',
+      displayName: 'Default Claude',
+      upstreamUrl: 'https://api.anthropic.com',
+      apiKey: 'provider-key',
+      modelFormat: 'anthropic',
+      providerId: 'anthropic',
+    };
+    const fetchMock = vi.fn(async () => new Response(
+      '{"id":"msg_default","type":"message","model":"claude-default-real","content":[]}',
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    stubTestGlobal('fetch', fetchMock);
+    const handle = await startProxyCatalog([route], route.aliasId, false);
+
+    try {
+      const response = await postToProxy(handle.port, handle.token, {
+        model: 'claude-unknown-built-in',
+        messages: [{ role: 'user', content: 'fallback' }],
+      });
+
+      expect(response.status).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ model: route.realModelId });
+      // SAFETY: The proxy serializes the known test request object as JSON.
+      const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { model?: string };
+      expect(request.model).toBe(route.realModelId);
+    } finally {
+      await handle.close();
+      restoreTestGlobals();
+    }
+  });
 });
 
 describe('token counting', () => {
