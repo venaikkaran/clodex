@@ -43,12 +43,24 @@ import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
+import { loadRegistry } from '../registry/io.js';
+import { projectProviderCachedModels } from '../registry/materialize.js';
+import { resolveContextWindow } from '../models/context-window.js';
+import {
+  contextLimitsFrom,
+  contextModeKey,
+  pricingBoundaryWarning,
+  resolveContextStop,
+} from '../models/context-modes.js';
+import { parseContextStopAssignment } from '../models/context-stop-args.js';
 
 interface FavoritesCommandOptions {
   list?: boolean;
   alias?: string;
   unalias?: string;
   effortPolicy?: UnsupportedEffortPolicy;
+  context?: string;
+  saveContext?: boolean;
 }
 
 const effortPolicyOptions: Array<{
@@ -307,19 +319,56 @@ function reportFavoriteAddition(
 }
 
 export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Promise<number> {
-  const changesAlias = opts.alias !== undefined || opts.unalias !== undefined;
-  if (opts.effortPolicy !== undefined && (opts.list || changesAlias)) {
-    p.log.error('--effort-policy cannot be combined with --list, --alias, or --unalias.');
+  const actionCount = [
+    opts.list,
+    opts.alias !== undefined,
+    opts.unalias !== undefined,
+    opts.effortPolicy !== undefined,
+    opts.context !== undefined,
+  ].filter(Boolean).length;
+  if (actionCount > 1) {
+    p.log.error('--list, --alias, --unalias, --effort-policy, and --context apply one at a time.');
     return 1;
   }
-  if (changesAlias && (opts.list || (opts.alias !== undefined && opts.unalias !== undefined))) {
-    p.log.error('--alias/--unalias apply one at a time to proxy-mode favorites.');
+  if (opts.saveContext && opts.context === undefined) {
+    p.log.error('--save requires --context.');
     return 1;
   }
   if (opts.effortPolicy !== undefined) {
     savePreferences({ effortPolicy: opts.effortPolicy });
     p.log.success(`Saved effort policy: ${opts.effortPolicy}.`);
     p.log.info('Running Clodex processes keep their startup policy; restart them to apply it.');
+    return 0;
+  }
+  if (opts.context !== undefined) {
+    const prefs = loadPreferences();
+    const assignment = parseContextStopAssignment(opts.context, prefs.modelAliases);
+    if ('error' in assignment) {
+      p.log.error(assignment.error);
+      return 1;
+    }
+    const provider = loadRegistry().providers.find(candidate => candidate.id === assignment.providerId);
+    const model = provider && projectProviderCachedModels(provider)
+      .find(candidate => candidate.id === assignment.modelId);
+    if (!model) {
+      p.log.error(`clodex:${assignment.providerId}:${assignment.modelId} is not in the saved provider catalog.`);
+      return 1;
+    }
+    const limits = contextLimitsFrom(model, resolveContextWindow(model.id));
+    const resolved = resolveContextStop(limits, assignment.stop ?? 'standard');
+    p.log.info(`${assignment.label}: ${resolved.effective.toLocaleString('en-US')} tokens.`);
+    const warning = pricingBoundaryWarning(assignment.label, limits, resolved);
+    if (warning) p.log.warn(warning);
+    if (opts.saveContext) {
+      const next = { ...prefs.modelContextModes };
+      const key = contextModeKey(assignment.providerId, assignment.modelId);
+      if (assignment.stop === null) delete next[key];
+      else next[key] = assignment.stop;
+      savePreferences({ modelContextModes: next });
+      p.log.success('Saved the context stop.');
+    } else {
+      p.log.info('Preview only. Add --save to restart a running daemon with it and use it on future launches.');
+    }
     return 0;
   }
   if (opts.alias !== undefined) {

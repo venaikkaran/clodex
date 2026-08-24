@@ -61,6 +61,13 @@ import {
 import type { Installation } from 'tweakcc';
 import { httpProxyDisplayName, httpProxyModelId } from '../http-proxy/routes.js';
 import { stripOneMContextSuffix } from '../models/context-model-id.js';
+import {
+  contextLimitsFrom,
+  readContextStop,
+  resolveContextStop,
+} from '../models/context-modes.js';
+import { resolveContextWindow } from '../models/context-window.js';
+import { projectProviderCachedModels } from '../registry/materialize.js';
 import { getPatchReasoningCapabilities } from '../provider-factory.js';
 import {
   describeModelAliasRejection,
@@ -263,7 +270,11 @@ export function buildDesiredPatchConfig(): DesiredPatchConfig {
 
   const meta = new Map<string, PatchModelMeta>();
   for (const provider of registry.providers) {
-    for (const model of provider.modelsCache?.models ?? []) {
+    const models = provider.authType === 'oauth'
+      && (provider.templateId === 'openai' || provider.templateId === 'openai-oauth')
+      ? projectProviderCachedModels(provider)
+      : provider.modelsCache?.models ?? [];
+    for (const model of models) {
       const npm = model.npm ?? provider.api.npm ?? '';
       const upstreamModelId = model.upstreamModelId ?? model.id;
       const modelsDev = findModelsDevModel(provider.id, model.id);
@@ -276,8 +287,13 @@ export function buildDesiredPatchConfig(): DesiredPatchConfig {
           model.interleavedReasoningField ?? modelsDev?.interleaved?.field,
         upstreamModelId,
       });
+      const limits = contextLimitsFrom(model, resolveContextWindow(model.id));
+      const context = resolveContextStop(
+        limits,
+        readContextStop(prefs.modelContextModes, provider.id, model.id) ?? 'standard',
+      );
       meta.set(`${provider.id}:${model.id}`, {
-        contextWindow: model.contextWindow && model.contextWindow > 0 ? model.contextWindow : undefined,
+        contextWindow: context.effective > 0 ? context.effective : undefined,
         // Same label `clodex server` prints at startup and `models --list` shows.
         displayName: httpProxyDisplayName(model, provider.name),
         effort: effort.mode === 'controllable'

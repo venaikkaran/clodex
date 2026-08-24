@@ -15,6 +15,11 @@ export interface CachedModel {
   family?: string;
   brand?: string;
   contextWindow?: number;
+  maxContextWindow?: number;
+  effectiveContextPercent?: number;
+  pricingBoundary?: number;
+  pricingBoundaryNote?: string;
+  maxOutputTokens?: number;
   cost?: { input: number; output: number; cache_read?: number; cache_write?: number };
   isFree?: boolean;
   freeStatus?: FreeStatus;

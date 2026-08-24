@@ -1,11 +1,13 @@
 // tests/outbound-proxy.test.ts
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, vi } from 'bun:test';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import {
   hasOutboundProxyEnv,
   installOutboundProxyDispatcher,
   noProxyBypasses,
+  outboundHttpProxyAgent,
   outboundProxyUrlForTarget,
+  proxyUrlTargetsListener,
 } from '../src/transport/outbound-proxy.js';
 
 const PROXY = 'http://127.0.0.1:8888';
@@ -64,6 +66,44 @@ describe('outboundProxyUrlForTarget', () => {
     const env = { HTTPS_PROXY: PROXY, NO_PROXY: 'api.openai.com' };
     expect(outboundProxyUrlForTarget('https://api.openai.com/v1', env)).toBeUndefined();
     expect(outboundProxyUrlForTarget('https://chatgpt.com/x', env)).toBe(PROXY);
+  });
+});
+
+describe('outboundHttpProxyAgent', () => {
+  it('builds a keep-alive CONNECT agent unless NO_PROXY applies', () => {
+    const agent = outboundHttpProxyAgent('https://api.anthropic.com/v1/messages', {
+      HTTPS_PROXY: PROXY,
+    });
+    expect(agent).toBeDefined();
+    expect(agent?.keepAlive).toBe(true);
+    agent?.destroy();
+    expect(outboundHttpProxyAgent('https://api.anthropic.com/v1/messages', {
+      HTTPS_PROXY: PROXY,
+      NO_PROXY: 'api.anthropic.com',
+    })).toBeUndefined();
+  });
+
+  it('fails direct without exposing proxy credentials', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(outboundHttpProxyAgent('https://api.anthropic.com', {
+        HTTPS_PROXY: 'socks://private-token@proxy.test:1080',
+      })).toBeUndefined();
+      expect(error).toHaveBeenCalledOnce();
+      expect(error.mock.calls.flat().join(' ')).not.toContain('private-token');
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+describe('proxyUrlTargetsListener', () => {
+  it('recognizes loopback aliases and wildcard listeners only on the same port', () => {
+    expect(proxyUrlTargetsListener(PROXY, 'localhost', 8888)).toBe(true);
+    expect(proxyUrlTargetsListener('http://127.0.0.2:8888', '0.0.0.0', 8888)).toBe(true);
+    expect(proxyUrlTargetsListener('http://192.0.2.10:8888', '0.0.0.0', 8888, new Set(['192.0.2.10']))).toBe(true);
+    expect(proxyUrlTargetsListener(PROXY, '127.0.0.1', 9999)).toBe(false);
+    expect(proxyUrlTargetsListener('not a url', '127.0.0.1', 8888)).toBe(false);
   });
 });
 

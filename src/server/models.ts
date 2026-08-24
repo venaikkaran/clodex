@@ -52,6 +52,7 @@ export interface ServerModelInfo {
   /** Fallback reasoning effort when the client omits output_config.effort. */
   defaultEffort?: string;
   contextWindow?: number;
+  pricingBoundary?: number;
   /** Picker label for gateway aliases, e.g. "OpenCode Go" or local provider name. */
   providerLabel?: string;
   /** Provider id for filtering. */

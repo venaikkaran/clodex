@@ -632,7 +632,7 @@ describe('translateRequest', () => {
     expect(requestBodies.map(body => body.parallel_tool_calls)).toEqual([true, true]);
   });
 
-  it('strips Claude Code Anthropic billing attribution from OpenAI OAuth instructions only', () => {
+  it('strips Claude Code Anthropic billing attribution on every translated route', () => {
     const body = {
       model: 'gpt-5.6-terra',
       system: [
@@ -643,6 +643,10 @@ describe('translateRequest', () => {
       ],
       messages: [{ role: 'user' as const, content: 'hello' }],
     };
+    const changedCchSystem = [
+      { text: 'x-anthropic-billing-header: cc_version=2.1.207.9bb; cc_entrypoint=cli; cch=cb57d;' },
+      body.system[1]!,
+    ];
 
     const oauth = translateRequest(body, '@ai-sdk/openai', { openAiOAuth: true });
     expect(oauth.providerOptions?.openai?.instructions)
@@ -652,10 +656,7 @@ describe('translateRequest', () => {
 
     const changedAttribution = translateRequest({
       ...body,
-      system: [
-        { text: 'x-anthropic-billing-header: cc_version=2.1.207.9bb; cc_entrypoint=cli; cch=cb57d;' },
-        body.system[1]!,
-      ],
+      system: changedCchSystem,
     }, '@ai-sdk/openai', { openAiOAuth: true });
     expect(changedAttribution.providerOptions?.openai?.instructions)
       .toBe(oauth.providerOptions?.openai?.instructions);
@@ -663,7 +664,25 @@ describe('translateRequest', () => {
       .toBe(oauth.providerOptions?.openai?.promptCacheKey);
 
     const publicApi = translateRequest({ ...body, model: 'gpt-5.5' }, '@ai-sdk/openai');
-    expect(publicApi.instructions).toContain('x-anthropic-billing-header:');
+    expect(publicApi.instructions).toBe('You are Claude Code.\nFollow the user instructions.');
+    const publicApiChangedCch = translateRequest(
+      { ...body, model: 'gpt-5.5', system: changedCchSystem }, '@ai-sdk/openai');
+    expect(publicApiChangedCch.providerOptions?.openai?.promptCacheKey)
+      .toBe(publicApi.providerOptions?.openai?.promptCacheKey);
+
+    const compatible = translateRequest({ ...body, model: 'kimi-k3' }, '@ai-sdk/openai-compatible');
+    expect(compatible.instructions).toBe('You are Claude Code.\nFollow the user instructions.');
+
+    const anthropicCompatible = translateRequest(
+      { ...body, model: 'qwen3.8-max' }, '@ai-sdk/anthropic');
+    expect(anthropicCompatible.instructions)
+      .toBe('You are Claude Code.\nFollow the user instructions.');
+
+    const explicitCaching = translateRequest({ ...body, model: 'gpt-5.6' }, '@ai-sdk/openai');
+    expect(explicitCaching.instructions).toBeUndefined();
+    const systemMessages = explicitCaching.messages.filter(message => message.role === 'system');
+    expect(systemMessages).toHaveLength(1);
+    expect(systemMessages[0]?.content).toBe('You are Claude Code.\nFollow the user instructions.');
   });
 
   it('maps output_config.effort to Google thinking budget without dropping includeThoughts', () => {
@@ -1086,6 +1105,60 @@ describe('translateRequest', () => {
 });
 
 describe('generateAnthropicResponse', () => {
+  it('passes the configured retry budget to streaming and non-streaming SDK calls', async () => {
+    const previous = process.env.CLODEX_UPSTREAM_MAX_RETRIES;
+    process.env.CLODEX_UPSTREAM_MAX_RETRIES = '4';
+    const generateText = vi.fn(async () => ({
+      text: 'ok',
+      toolCalls: [],
+      finishReason: 'stop',
+      usage: sdkUsage(1, 1),
+      finalStep: { providerMetadata: undefined },
+    }));
+    const streamText = vi.fn(() => ({ stream: idleStreamParts() }));
+    const forcedStreamText = vi.fn(() => ({ stream: forceStreamParts() }));
+
+    try {
+      await generateAnthropicResponse(
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        {} as never,
+        { messages: [] },
+        'test-model',
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        { generateText: generateText as never },
+      );
+      await streamAnthropicResponse(
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        {} as never,
+        { messages: [] },
+        'test-model',
+        () => {},
+        undefined,
+        undefined,
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        { streamText: streamText as never },
+      );
+      await generateAnthropicResponse(
+        // SAFETY: The test fixture defines the asserted runtime shape.
+        {} as never,
+        { messages: [] },
+        'test-model',
+        {
+          forceStream: true,
+          // SAFETY: The test fixture defines the asserted runtime shape.
+          streamText: forcedStreamText as never,
+        },
+      );
+    } finally {
+      if (previous === undefined) delete process.env.CLODEX_UPSTREAM_MAX_RETRIES;
+      else process.env.CLODEX_UPSTREAM_MAX_RETRIES = previous;
+    }
+
+    expect(generateText.mock.calls[0]![0].maxRetries).toBe(4);
+    expect(streamText.mock.calls[0]![0].maxRetries).toBe(4);
+    expect(forcedStreamText.mock.calls[0]![0].maxRetries).toBe(4);
+  });
+
   it('encodes non-streaming tool-call provider signatures for Gemini round-trip', async () => {
     const abort = new AbortController();
     const generateText = vi.fn(async () => ({

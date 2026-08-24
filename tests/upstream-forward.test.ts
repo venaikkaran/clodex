@@ -13,7 +13,7 @@ afterEach(() => restoreTestGlobals());
 
 async function collectTransform(
   transform: TransformStream<Uint8Array, Uint8Array>,
-  chunks: string[],
+  chunks: Array<string | Uint8Array>,
 ): Promise<string> {
   const output = new Response(transform.readable).text();
   const writer = transform.writable.getWriter();
@@ -293,5 +293,57 @@ describe('relayAnthropicMessages policy boundary', () => {
       false,
     )).rejects.toThrow('Unsafe Anthropic credential destination');
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe('Anthropic response model echo', () => {
+  it('rewrites only message_start while preserving chunked UTF-8 and CR framing', async () => {
+    const event = 'event: message_start\rdata: {"type":"message_start","message":{"model":"upstream","content":"caf\u00e9"}}\r\r';
+    const bytes = Buffer.from(event);
+    const split = bytes.indexOf(Buffer.from('\u00e9')) + 1;
+    const output = await collectTransform(
+      anthropicSseModelRewrite('client-alias'),
+      [bytes.subarray(0, split), bytes.subarray(split)],
+    );
+
+    expect(output).toContain('"model":"client-alias"');
+    expect(output).not.toContain('\n');
+    expect(output.split('\r')).toHaveLength(event.split('\r').length);
+  });
+
+  it('fails open for malformed SSE data', async () => {
+    const malformed = 'data: {"type":"message_start","message":{oops\r\r';
+    expect(await collectTransform(anthropicSseModelRewrite('client-alias'), [malformed]))
+      .toBe(malformed);
+  });
+
+  it('rewrites JSON Message model and recalculates Content-Length', async () => {
+    // SAFETY: The mock implements the fetch result contract exercised by the relay.
+    const transport = vi.fn(async () => new Response(JSON.stringify({
+      type: 'message', model: 'upstream', content: [],
+    })));
+    stubTestGlobal('fetch', Object.assign(transport, { preconnect: fetch.preconnect }));
+    const chunks: string[] = [];
+    let headers: Record<string, string> = {};
+    const res = {
+      headersSent: false, writableEnded: false, destroyed: false,
+      writeHead: (_status: number, value: Record<string, string>) => { headers = value; return res; },
+      setHeader: () => res,
+      write: (chunk: string | Uint8Array) => { chunks.push(Buffer.from(chunk).toString()); return true; },
+      end: (chunk?: string | Uint8Array) => { if (chunk) chunks.push(Buffer.from(chunk).toString()); return res; },
+      destroy: () => res,
+      once: () => res,
+    };
+    await relayAnthropicMessages(
+      res,
+      'https://upstream.test/v1/messages',
+      { model: 'upstream', messages: [] },
+      'key',
+      false,
+      { responseModelOverride: 'client-alias' },
+    );
+    const body = chunks.join('');
+    expect(JSON.parse(body).model).toBe('client-alias');
+    expect(headers['Content-Length']).toBe(String(Buffer.byteLength(body)));
   });
 });

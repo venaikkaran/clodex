@@ -104,6 +104,7 @@ export function loadPreferences(): UserPreferences {
     modelProfiles: config.modelProfiles,
     activeModelProfile: config.activeModelProfile,
     builtinModelOverrides: config.builtinModelOverrides,
+    modelContextModes: config.modelContextModes,
     claudeBridgeMode: config.claudeBridgeMode,
     serverBridgeMode: config.serverBridgeMode,
     appPathOverrides: config.appPathOverrides,
@@ -118,7 +119,7 @@ export function loadPreferences(): UserPreferences {
   };
 }
 
-export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode' | 'effortPolicy'>>): void {
+export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel' | 'lastProvider' | 'recentModelsByProvider' | 'favoriteModels' | 'modelAliases' | 'builtinModelOverrides' | 'modelContextModes' | 'claudeBridgeMode' | 'serverBridgeMode' | 'appPathOverrides' | 'recentLaunchFolders' | 'secondwindMode' | 'diagnosticLogMode' | 'effortPolicy'>>): void {
   updateConfig(config => {
     if (prefs.lastModel !== undefined) config.lastModel = prefs.lastModel;
     if (prefs.lastProvider !== undefined) config.lastProvider = prefs.lastProvider;
@@ -132,6 +133,7 @@ export function savePreferences(prefs: Partial<Pick<UserPreferences, 'lastModel'
         delete config.builtinModelOverrides;
       }
     }
+    if (prefs.modelContextModes !== undefined) config.modelContextModes = prefs.modelContextModes;
     if (prefs.claudeBridgeMode !== undefined) config.claudeBridgeMode = prefs.claudeBridgeMode;
     if (prefs.serverBridgeMode !== undefined) config.serverBridgeMode = prefs.serverBridgeMode;
     if (prefs.appPathOverrides !== undefined) config.appPathOverrides = prefs.appPathOverrides;

@@ -216,7 +216,14 @@ describe('registry/refresh-models', () => {
         json: async () => ({
           models: [
             { slug: 'gpt-5.6-luna', title: 'GPT-5.6 Luna', context_window: 272_000, use_responses_lite: true },
-            { slug: 'gpt-5.6-sol', title: 'GPT-5.6 Sol', context_window: 272_000 },
+            {
+              slug: 'gpt-5.6-sol',
+              title: 'GPT-5.6 Sol',
+              context_window: 272_000,
+              max_context_window: 1_100_000,
+              effective_context_window_percent: 90,
+              max_output_tokens: 64_000,
+            },
             { slug: 'gpt-5.6-terra', title: 'GPT-5.6 Terra', context_window: 272_000 },
           ],
         }),
@@ -231,9 +238,17 @@ describe('registry/refresh-models', () => {
       const sol = models.find(m => m.id === 'gpt-5.6-sol');
       const terra = models.find(m => m.id === 'gpt-5.6-terra');
       expect(luna?.useResponsesLite).toBe(true);
-      expect(luna?.contextWindow).toBe(1_000_000);
-      expect(sol?.contextWindow).toBe(1_000_000);
-      expect(terra?.contextWindow).toBe(1_000_000);
+      expect(luna?.contextWindow).toBe(272_000);
+      expect(luna?.maxContextWindow).toBe(872_000);
+      expect(sol).toMatchObject({
+        contextWindow: 272_000,
+        maxContextWindow: 1_100_000,
+        effectiveContextPercent: 90,
+        maxOutputTokens: 64_000,
+        pricingBoundary: 272_000,
+      });
+      expect(terra?.contextWindow).toBe(272_000);
+      expect(terra?.maxContextWindow).toBe(872_000);
       // A model the backend does not flag stays on the HTTP path.
       expect(sol?.useResponsesLite).toBeUndefined();
     });
@@ -262,7 +277,8 @@ describe('registry/refresh-models', () => {
       // SAFETY: The test fixture defines the asserted runtime shape.
       const savedRegistry = asMocked(io.saveRegistry).mock.calls[0]?.[0] as ProviderRegistry;
       const luna = savedRegistry.providers[0]?.modelsCache?.models.find(m => m.id === 'gpt-5.6-luna');
-      expect(luna?.contextWindow).toBe(1_000_000);
+      expect(luna?.contextWindow).toBe(272_000);
+      expect(luna?.maxContextWindow).toBe(872_000);
       expect(luna?.useResponsesLite).toBe(true);
     });
 

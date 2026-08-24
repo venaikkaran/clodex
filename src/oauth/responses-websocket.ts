@@ -1049,6 +1049,7 @@ export function createResponsesWebSocketFetch(
           frameCount: 0,
           pendingEvents: [],
           emittedModelData: false,
+          emittedDownstreamData: false,
           transportRetryPending: false,
           overflowRecoveryPending: false,
           overflowRetried: false,

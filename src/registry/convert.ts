@@ -12,6 +12,8 @@ function modelToCached(model: LocalProviderModel): CachedModel {
     family: model.family,
     brand: model.brand,
     contextWindow: model.contextWindow,
+    pricingBoundary: model.pricingBoundary,
+    maxOutputTokens: model.maxOutputTokens,
     cost: model.cost,
     isFree: model.isFree,
     freeStatus: model.freeStatus,

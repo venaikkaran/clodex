@@ -659,39 +659,69 @@ beforeEach(() => {
     expect(JSON.stringify(diagnostics)).not.toContain('private cancelled failure');
   });
 
-  it('does not retry after any upstream response frame has arrived', async () => {
+  it('retries after buffered control frames when no downstream output was emitted', async () => {
     const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
       onDiagnostic: event => diagnostics.push(event),
     });
+    const payload = sessionPayload([
+      { role: 'user', content: [{ type: 'input_text', text: 'recover after setup' }] },
+    ]);
     const res = await wsFetch('https://x', {
       method: 'POST',
       headers: {},
-      body: JSON.stringify(sessionPayload([])),
+      body: JSON.stringify(payload),
+    });
+    const first = lastSocket();
+    first.emit('open');
+    for (const event of [
+      { type: 'response.created', response: { id: 'resp_abandoned' } },
+      { type: 'response.queued', response: { id: 'resp_abandoned' } },
+      { type: 'response.in_progress', response: { id: 'resp_abandoned' } },
+      { type: 'response.reasoning_summary_part.added', item_id: 'reasoning_abandoned' },
+    ]) {
+      first.emit('message', Buffer.from(JSON.stringify(event)));
+    }
+    first.emit('close', 1006, Buffer.from(''));
+
+    expect(fakeSockets).toHaveLength(2);
+    const replacement = lastSocket();
+    replacement.emit('open');
+    // SAFETY: The fake socket records the JSON string passed to send.
+    expect(JSON.parse(replacement.send.mock.calls[0]![0] as string)).toEqual({
+      type: 'response.create',
+      ...payload,
+    });
+    emitTextResponse(replacement, 'resp_recovered', 'recovered');
+
+    const body = await readAll(res);
+    expect(body).toContain('recovered');
+    expect(body).not.toContain('resp_abandoned');
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_transport_retry',
+      outcome: 'started',
+      source: 'socket_close',
+      connectionId: 1,
+      frameCount: 4,
+      emittedModelData: false,
+      emittedDownstreamData: false,
+    }));
+  });
+
+  it('does not replay malformed upstream data after it was flushed downstream', async () => {
+    const wsFetch = createResponsesWebSocketFetch(WS_URL);
+    const res = await wsFetch('https://x', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([])),
     });
     const socket = lastSocket();
     socket.emit('open');
-    socket.emit('message', Buffer.from(JSON.stringify({
-      type: 'response.created',
-      response: { id: 'resp_started' },
-    })));
-    socket.emit(
-      'error',
-      Object.assign(new Error('private post-frame failure'), { code: 'ECONNRESET' }),
-    );
+    socket.emit('message', Buffer.from('{not json'));
+    socket.emit('close', 1006, Buffer.from(''));
 
     expect(fakeSockets).toHaveLength(1);
-    expect(await readAll(res)).toContain('websocket_transport_error');
-    expect(diagnostics).not.toContainEqual(expect.objectContaining({
-      event: 'ws_transport_retry',
-      outcome: 'started',
-    }));
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      event: 'ws_response_error',
-      connectionId: 1,
-      frameCount: 1,
-      emittedModelData: false,
-    }));
+    const body = await readAll(res);
+    expect(body).toContain('{not json');
+    expect(body).toContain('websocket_transport_error');
   });
 
   it('does not retry after model output has reached the downstream stream', async () => {
@@ -1304,7 +1334,7 @@ beforeEach(() => {
     // anyway, so only this shape can catch a future edit that starts consulting
     // that field and reports a lifecycle position as a status.
     ['a numeric response status', { type: 'error', error: { type: 'server_error', message: 'keep me' }, response: { status: 400 } }],
-  ])('leaves a frame carrying %s to the existing path', async (_label, frame) => {
+  ])('does not adopt %s as the mapped status', async (_label, frame) => {
     const wsFetch = createResponsesWebSocketFetch(WS_URL);
     const res = await wsFetch('https://x', {
       method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([])),
@@ -1314,11 +1344,68 @@ beforeEach(() => {
     socket.emit('message', Buffer.from(JSON.stringify(frame)));
 
     const body = await readAll(res);
-    expect(body).toContain('keep me');
-    // Not rewritten into a synthetic frame: no status was recovered, so the
-    // original is forwarded exactly as before this branch existed.
-    expect(body).not.toContain('"code":"200"');
-    expect(await classifyThroughSdk(body)).toBeUndefined();
+    expect(body).not.toContain('keep me');
+    expect(await classifyThroughSdk(body)).toMatchObject({ statusCode: 502 });
+  });
+
+  it.each([
+    [
+      'an indeterminate failure',
+      {
+        type: 'response.failed',
+        response: {
+          id: 'resp_failed', status: 'failed',
+          error: { type: 'server_error', message: 'private provider prose' },
+        },
+      },
+      502,
+      'server_error',
+    ],
+    [
+      'a settled incomplete response',
+      {
+        type: 'response.incomplete',
+        response: {
+          id: 'resp_incomplete', status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+        },
+      },
+      400,
+      'max_output_tokens',
+    ],
+    [
+      'a usage limit',
+      {
+        type: 'response.failed',
+        response: {
+          id: 'resp_limited', status: 'failed',
+          error: { type: 'usage_limit_reached', message: 'private provider prose' },
+        },
+      },
+      429,
+      'usage_limit_reached',
+    ],
+  ] as const)('maps status-less %s to a bounded error', async (_label, frame, statusCode, cause) => {
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const res = await wsFetch('https://x', { method: 'POST', headers: {}, body: '{}' });
+    const socket = lastSocket();
+    socket.emit('open');
+    socket.emit('message', Buffer.from(JSON.stringify(frame)));
+
+    const body = await readAll(res);
+    expect(await classifyThroughSdk(body)).toMatchObject({ statusCode });
+    expect(body).toContain(cause);
+    expect(body).not.toContain('private provider prose');
+    expect(diagnostics.filter(event => event.event === 'ws_response_error')).toEqual([
+      expect.objectContaining({
+        source: 'empty_failure_terminal',
+        upstreamEventType: frame.type,
+        emittedModelData: false,
+      }),
+    ]);
   });
 
   // Each message source the helper consults, pinned separately — otherwise a
@@ -6976,11 +7063,15 @@ beforeEach(() => {
       }),
     );
     original.emit('message', Buffer.from(JSON.stringify({
-      type: 'error',
-      error: {
-        type: 'invalid_request_error',
-        code: 'context_length_exceeded',
-        message: 'maximum context length exceeded',
+      type: 'response.failed',
+      response: {
+        id: 'resp_response_overflow_rejected',
+        status: 'failed',
+        error: {
+          type: 'invalid_request_error',
+          code: 'context_length_exceeded',
+          message: 'maximum context length exceeded',
+        },
       },
     })));
     await waitForCondition(() => expect(fakeSockets.length).toBe(2));

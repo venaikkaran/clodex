@@ -97,6 +97,46 @@ export function removeAnthropicProxyBypass(env: NodeJS.ProcessEnv): void {
   }
 }
 
+const LOOPBACK_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1'] as const;
+
+function gatewayHostname(gatewayUrl: string): string {
+  try {
+    return new URL(gatewayUrl).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isLoopbackHost(host: string): boolean {
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  return octets.every(octet => octet <= 255) && octets[0] === 127;
+}
+
+/** Keep a loopback gateway direct without disabling the child's corporate proxy. */
+export function addGatewayNoProxyBypass(env: NodeJS.ProcessEnv, gatewayUrl: string): void {
+  const hasProxy = PROXY_ENV_VARS.some(name => Boolean(env[name]?.trim()));
+  if (!hasProxy) return;
+  const host = gatewayHostname(gatewayUrl);
+  if (!isLoopbackHost(host)) return;
+
+  const effective = env['no_proxy'] || env['NO_PROXY'] || '';
+  if (effective === '*') return;
+  const existing = effective.split(',').map(value => value.trim()).filter(Boolean);
+  const seen = new Set(existing.map(value => value.toLowerCase()));
+  for (const entry of [...LOOPBACK_NO_PROXY_ENTRIES, host]) {
+    if (seen.has(entry.toLowerCase())) continue;
+    existing.push(entry);
+    seen.add(entry.toLowerCase());
+  }
+  const value = existing.join(',');
+  env['NO_PROXY'] = value;
+  env['no_proxy'] = value;
+}
+
 /**
  * Any non-empty key satisfies the local endpoint gateway (`isAuthorized`
  * accepts everything when no server password is set, i.e. local listen mode).
@@ -151,8 +191,8 @@ export function computeWrapperEnv(
   }
 
   // Endpoint gateway: all traffic goes to the local Anthropic-format gateway.
-  for (const name of PROXY_ENV_VARS) delete env[name];
   env['ANTHROPIC_BASE_URL'] = `http://127.0.0.1:${state.port}/anthropic`;
+  addGatewayNoProxyBypass(env, env['ANTHROPIC_BASE_URL']);
   const ticket = launchTicket ?? env[LAUNCH_TICKET_ENV];
   if (ticket) {
     env[LAUNCH_TICKET_ENV] = ticket;

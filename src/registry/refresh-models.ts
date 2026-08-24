@@ -25,8 +25,9 @@ import type { CachedModel, ProviderRegistry, RegistryProvider } from './types.js
 import {
   buildOpenAiOAuthModels,
   CHATGPT_CODEX_UNSUPPORTED_MODELS,
-  GPT_5_6_CONTEXT_WINDOW,
+  openAiPricingMetadata,
 } from '../data/openai-oauth-models.js';
+import { DEFAULT_EFFECTIVE_CONTEXT_PERCENT } from '../models/context-modes.js';
 import { buildXaiOAuthModels } from '../data/xai-oauth-models.js';
 import { modelPrefersResponsesApi } from '../provider-factory.js';
 import { deriveBrand } from '../models/types.js';
@@ -74,6 +75,9 @@ interface OpenAiModelEntry {
   id: string;
   name: string;
   context_window?: number;
+  max_context_window?: number;
+  effective_context_window_percent?: number;
+  max_output_tokens?: number;
   /** Backend flag: model needs the Responses-Lite shape. */
   useResponsesLite?: boolean;
 }
@@ -91,9 +95,21 @@ function optionalString(record: DiagnosticRecord, key: string): string | undefin
   return isString(value) ? value : undefined;
 }
 
-function optionalFiniteNumber(record: DiagnosticRecord, key: string): number | undefined {
+function optionalPositiveInteger(record: DiagnosticRecord, key: string): number | undefined {
   const value = record[key];
-  return isNumber(value) && Number.isFinite(value) ? value : undefined;
+  return isNumber(value) && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function readContextFields(m: DiagnosticRecord): Pick<
+  OpenAiModelEntry,
+  'context_window' | 'max_context_window' | 'effective_context_window_percent' | 'max_output_tokens'
+> {
+  return {
+    context_window: optionalPositiveInteger(m, 'context_window'),
+    max_context_window: optionalPositiveInteger(m, 'max_context_window'),
+    effective_context_window_percent: optionalPositiveInteger(m, 'effective_context_window_percent'),
+    max_output_tokens: optionalPositiveInteger(m, 'max_output_tokens'),
+  };
 }
 
 /** Read the Responses-Lite capability flag off a raw model entry. */
@@ -116,7 +132,7 @@ function parseOpenAiModelEntries(body: OpenAiModelPayload['value']): OpenAiModel
       .map(m => Object.assign({
         id: optionalString(m, 'slug') ?? '',
         name: optionalString(m, 'title') ?? optionalString(m, 'name') ?? optionalString(m, 'slug') ?? '',
-        context_window: optionalFiniteNumber(m, 'context_window'),
+        ...readContextFields(m),
       }, readCapabilityFlags(m)))
       .filter(m => m.id.length > 0);
   }
@@ -128,7 +144,7 @@ function parseOpenAiModelEntries(body: OpenAiModelPayload['value']): OpenAiModel
       .map(m => Object.assign({
         id: optionalString(m, 'id') ?? '',
         name: optionalString(m, 'name') ?? optionalString(m, 'id') ?? '',
-        context_window: optionalFiniteNumber(m, 'context_window'),
+        ...readContextFields(m),
       }, readCapabilityFlags(m)))
       .filter(m => m.id.length > 0);
   }
@@ -143,14 +159,13 @@ function parseOpenAiModelEntries(body: OpenAiModelPayload['value']): OpenAiModel
 function buildDynamicOAuthModel(entry: OpenAiModelEntry, seedById: Map<string, CachedModel>): CachedModel {
   const seed = seedById.get(entry.id);
   if (seed) {
-    // Older backend catalogs can still report the pre-1M 272K value. Do not let
-    // that stale metadata downgrade Sol, Terra, or Luna in Claude Code.
-    const contextWindow = /^gpt-5\.6-(?:sol|terra|luna)$/i.test(entry.id)
-      ? GPT_5_6_CONTEXT_WINDOW
-      : entry.context_window ?? seed.contextWindow;
     return {
       ...seed,
-      contextWindow,
+      contextWindow: entry.context_window ?? seed.contextWindow,
+      maxContextWindow: entry.max_context_window ?? seed.maxContextWindow,
+      effectiveContextPercent: entry.effective_context_window_percent
+        ?? seed.effectiveContextPercent,
+      maxOutputTokens: entry.max_output_tokens ?? seed.maxOutputTokens,
       useResponsesLite: entry.useResponsesLite ?? seed.useResponsesLite,
     };
   }
@@ -163,6 +178,11 @@ function buildDynamicOAuthModel(entry: OpenAiModelEntry, seedById: Map<string, C
     family: prefix,
     brand: deriveBrand(prefix),
     contextWindow: entry.context_window ?? resolveContextWindow(id),
+    maxContextWindow: entry.max_context_window,
+    effectiveContextPercent: entry.effective_context_window_percent
+      ?? DEFAULT_EFFECTIVE_CONTEXT_PERCENT,
+    maxOutputTokens: entry.max_output_tokens,
+    ...openAiPricingMetadata(id),
     modelFormat: 'openai' as const,
     npm: '@ai-sdk/openai',
     reasoning: modelPrefersResponsesApi(id),

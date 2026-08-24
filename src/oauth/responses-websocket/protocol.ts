@@ -103,7 +103,7 @@ export function boundedDiagnosticIdentifier(value: JsonValue): string | undefine
 }
 
 export function diagnosticTextFingerprint(
-  field: 'errorMessage' | 'closeReason',
+  field: 'errorMessage' | 'closeReason' | 'upstreamMessage',
   value: JsonValue,
 ): JsonObject {
   if (!isString(value) || value.length === 0) return {};
@@ -146,6 +146,7 @@ export function emitContextDiagnostic(
     retried: ctx.retried,
     frameCount: ctx.frameCount,
     emittedModelData: ctx.emittedModelData,
+    emittedDownstreamData: ctx.emittedDownstreamData,
     responseIdReceived: Boolean(ctx.responseId),
     inFlightMs: entry.inFlightStartedAt === undefined
       ? undefined
@@ -371,6 +372,7 @@ export function expectedAssistantItems(ctx: RequestContext): JsonValue[] {
 
 export function encodeSse(ctx: RequestContext, event: JsonValue): void {
   if (ctx.closed) return;
+  ctx.emittedDownstreamData = true;
   ctx.controller.enqueue(ctx.encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
 }
 

@@ -266,6 +266,7 @@ export async function relayAnthropicMessages(
   if (
     options.responseModelOverride
     && isObject(parsed) && !Array.isArray(parsed)
+    && 'type' in parsed && parsed.type === 'message'
     && 'model' in parsed && isString(parsed.model)
   ) {
     text = JSON.stringify({ ...parsed, model: options.responseModelOverride });

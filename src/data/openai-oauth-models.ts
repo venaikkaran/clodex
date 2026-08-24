@@ -17,19 +17,24 @@
 import type { CachedModel } from '../registry/types.js';
 import { resolveContextWindow } from '../models/context-window.js';
 import { deriveBrand } from '../models/types.js';
+import { DEFAULT_EFFECTIVE_CONTEXT_PERCENT } from '../models/context-modes.js';
 
 interface OAuthModelSeed {
   id: string;
   name: string;
   /** ChatGPT Codex client input window, which may differ from the public API model. */
   contextWindow?: number;
+  maxContextWindow?: number;
+  maxOutputTokens?: number;
   reasoning?: boolean;
   /** Backend capability seed — mirrors the live use_responses_lite flag. */
   useResponsesLite?: boolean;
 }
 
-/** Claude-facing context policy shared by the GPT-5.6 Sol, Terra, and Luna routes. */
-export const GPT_5_6_CONTEXT_WINDOW = 1_000_000;
+const GPT_5_6_CONTEXT_WINDOW = 272_000;
+const GPT_5_6_MAX_CONTEXT_WINDOW = 872_000;
+const GPT_5_6_PRICING_NOTE =
+  'Above it, OpenAI prices the full request at 2x input and 1.5x output.';
 
 // Models that the ChatGPT Codex backend (chatgpt.com/backend-api/codex) explicitly rejects
 // for OAuth-authenticated ChatGPT accounts. The API returns HTTP 400 with:
@@ -44,9 +49,9 @@ export const CHATGPT_CODEX_UNSUPPORTED_MODELS = new Set<string>([
 // Ordered from newest to oldest within each tier.
 const OPENAI_OAUTH_MODEL_SEEDS: OAuthModelSeed[] = [
   // GPT-5.6 family (Sol / Terra / Luna)
-  { id: 'gpt-5.6-sol',          name: 'GPT-5.6 Sol',       contextWindow: GPT_5_6_CONTEXT_WINDOW, reasoning: true },
-  { id: 'gpt-5.6-terra',        name: 'GPT-5.6 Terra',     contextWindow: GPT_5_6_CONTEXT_WINDOW, reasoning: true },
-  { id: 'gpt-5.6-luna',         name: 'GPT-5.6 Luna',      contextWindow: GPT_5_6_CONTEXT_WINDOW, reasoning: true, useResponsesLite: true },
+  { id: 'gpt-5.6-sol',          name: 'GPT-5.6 Sol',       contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true },
+  { id: 'gpt-5.6-terra',        name: 'GPT-5.6 Terra',     contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true },
+  { id: 'gpt-5.6-luna',         name: 'GPT-5.6 Luna',      contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true, useResponsesLite: true },
   // GPT-5.5 family (Pro)
   { id: 'gpt-5.5',              name: 'GPT-5.5',           contextWindow: 272_000, reasoning: true },
   // GPT-5.4 family
@@ -62,9 +67,44 @@ const OPENAI_OAUTH_MODEL_SEEDS: OAuthModelSeed[] = [
   { id: 'o1-mini',              name: 'o1 Mini',           reasoning: true },
 ];
 
+export function openAiPricingMetadata(
+  id: string,
+): { pricingBoundary?: number; pricingBoundaryNote?: string } {
+  return /^gpt-5\.[56]/.test(id)
+    ? { pricingBoundary: 272_000, pricingBoundaryNote: GPT_5_6_PRICING_NOTE }
+    : {};
+}
+
+export function applyOAuthSeedContextMetadata(models: CachedModel[]): CachedModel[] {
+  const seeds = new Map(buildOpenAiOAuthModels().map(model => [model.id, model]));
+  return models.map(model => {
+    const seed = seeds.get(model.id);
+    const pricing = openAiPricingMetadata(model.id);
+    const legacyForcedOneM = model.contextWindow === 1_000_000
+      && seed?.maxContextWindow !== undefined
+      && model.maxContextWindow === undefined
+      && model.effectiveContextPercent === undefined
+      && model.pricingBoundary === undefined;
+    return {
+      ...model,
+      contextWindow: legacyForcedOneM ? seed.contextWindow : model.contextWindow,
+      maxContextWindow: model.maxContextWindow ?? seed?.maxContextWindow,
+      effectiveContextPercent: model.effectiveContextPercent
+        ?? seed?.effectiveContextPercent
+        ?? DEFAULT_EFFECTIVE_CONTEXT_PERCENT,
+      pricingBoundary: model.pricingBoundary ?? seed?.pricingBoundary ?? pricing.pricingBoundary,
+      pricingBoundaryNote: model.pricingBoundaryNote
+        ?? seed?.pricingBoundaryNote
+        ?? pricing.pricingBoundaryNote,
+      maxOutputTokens: model.maxOutputTokens ?? seed?.maxOutputTokens,
+    };
+  });
+}
+
 export function buildOpenAiOAuthModels(): CachedModel[] {
   return OPENAI_OAUTH_MODEL_SEEDS.map(seed => {
     const prefix = seed.id.split('-')[0] ?? seed.id;
+    const pricing = openAiPricingMetadata(seed.id);
     return {
       id: seed.id,
       name: seed.name,
@@ -72,6 +112,11 @@ export function buildOpenAiOAuthModels(): CachedModel[] {
       family: prefix,
       brand: deriveBrand(prefix),
       contextWindow: resolveContextWindow(seed.id, seed.contextWindow),
+      maxContextWindow: seed.maxContextWindow,
+      effectiveContextPercent: DEFAULT_EFFECTIVE_CONTEXT_PERCENT,
+      pricingBoundary: pricing.pricingBoundary,
+      pricingBoundaryNote: pricing.pricingBoundaryNote,
+      maxOutputTokens: seed.maxOutputTokens,
       modelFormat: 'openai' as const,
       npm: '@ai-sdk/openai',
       reasoning: seed.reasoning,

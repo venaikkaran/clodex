@@ -58,6 +58,7 @@ import {
   upstreamHttpStatus,
 } from '../transport/upstream-error.js';
 import { resolveContextWindow } from '../models/context-window.js';
+import { reportPricingBoundaryCrossing } from '../models/pricing-boundary.js';
 import {
   translateRequest as sdkTranslateRequest,
   streamAnthropicResponse,
@@ -515,6 +516,14 @@ async function handleAnthropicMessages(
     const forceCompaction = nativeContextOwner
       && openAiOAuth
       && isClaudeCodeCompactRequest(body);
+    const onPromptTokens = (total: number): void => {
+      reportPricingBoundaryCrossing({
+        modelKey: model.id,
+        modelLabel: model.name || model.id,
+        pricingBoundary: model.pricingBoundary,
+        inputTokens: total,
+      });
+    };
     let params: ReturnType<typeof sdkTranslateRequest>;
     try {
       params = sdkTranslateRequest(body, model.npm!, {
@@ -595,7 +604,7 @@ async function handleAnthropicMessages(
             languageModel,
             params,
             responseModelId,
-            { forceStream: openAiOAuth },
+            { forceStream: openAiOAuth, onPromptTokens },
           ),
         );
         sendJson(res, 200, anthropicResponse);
@@ -627,6 +636,7 @@ async function handleAnthropicMessages(
           plog,
           {
             initialInputTokens: estimatedInputTokens,
+            onPromptTokens,
           },
         ),
       );

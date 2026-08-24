@@ -138,6 +138,7 @@ export interface RequestContext {
   nextCompactionInputTokens?: number;
   pendingEvents: JsonValue[];
   emittedModelData: boolean;
+  emittedDownstreamData: boolean;
   transportRetryPending: boolean;
   overflowRecoveryPending: boolean;
   overflowRetried: boolean;

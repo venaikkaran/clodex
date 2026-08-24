@@ -6,6 +6,7 @@ import { applyBuiltinModelOverridesWithProvenance } from '../models/builtin-alia
 import {
   applyClaudeProxyReliabilityEnv,
   applyClodexClaudeFastModeEnv,
+  addGatewayNoProxyBypass,
   removeAnthropicProxyBypass,
 } from '../runtime/wrapper-env.js';
 import { networkEnvBaseline, recordNetworkEnvMutation } from './network-env.js';
@@ -52,6 +53,7 @@ export function buildChildEnv(
     ? `http://127.0.0.1:${proxyPort}`
     : baseUrl;
   env['ANTHROPIC_API_KEY'] = apiKey;
+  addGatewayNoProxyBypass(env, env['ANTHROPIC_BASE_URL']);
   const bareModel = stripOneMContextSuffix(model);
   env['ANTHROPIC_MODEL'] = claudeCodeClientModelId(model, contextWindow);
   // Claude Code defaults to 200K for non-api.anthropic.com base URLs; override with

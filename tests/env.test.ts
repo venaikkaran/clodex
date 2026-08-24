@@ -239,6 +239,29 @@ describe('buildChildEnv', () => {
     expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:12345');
   });
 
+  it('bypasses only a local proxy gateway without mutating the parent env', () => {
+    const previous = {
+      HTTP_PROXY: process.env['HTTP_PROXY'],
+      NO_PROXY: process.env['NO_PROXY'],
+      no_proxy: process.env['no_proxy'],
+    };
+    try {
+      process.env['HTTP_PROXY'] = 'http://corp:3128';
+      process.env['NO_PROXY'] = 'internal.corp';
+      delete process.env['no_proxy'];
+      const local = buildChildEnv(UPSTREAM_URL, 'gpt-5.5', 'key', 12345);
+      expect(local['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining(['internal.corp', '127.0.0.1']));
+      const remote = buildChildEnv(UPSTREAM_URL, 'gpt-5.5', 'key');
+      expect(remote['NO_PROXY']).toBe('internal.corp');
+      expect(process.env['NO_PROXY']).toBe('internal.corp');
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it('restores first-party-like Claude Code behavior for proxy/gateway routes', () => {
     const env = buildChildEnv(UPSTREAM_URL, 'gemini-3.5-flash', 'my-key', 12345);
     expect(env['ENABLE_TOOL_SEARCH']).toBe('true');

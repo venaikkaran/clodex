@@ -465,6 +465,7 @@ export async function runClaudeCommand(
           modelFormat: 'anthropic',
           anthropicAuthMode: selectedModel.anthropicAuthMode,
           headers: activeProvider.headers,
+          pricingBoundary: selectedModel.pricingBoundary,
         },
         launchApiKey ?? '',
         { effortPolicy: prefs.effortPolicy },
@@ -506,6 +507,7 @@ export async function runClaudeCommand(
             ? 'fast'
             : undefined,
           headers: activeProvider.headers,
+          pricingBoundary: selectedModel.pricingBoundary,
         },
         launchApiKey ?? '',
         { effortPolicy: prefs.effortPolicy },

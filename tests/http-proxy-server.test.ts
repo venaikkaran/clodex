@@ -17,6 +17,25 @@ import { requireTcpAddress, type JsonObject } from './test-helpers.js';
 const testHome = mkdtempSync(join(tmpdir(), 'clodex-http-proxy-'));
 const previousRelayHome = process.env['CLODEX_HOME'];
 const rawMitmSockets = new WeakMap<tls.TLSSocket, net.Socket>();
+const outboundProxyEnvNames = [
+  'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy',
+] as const;
+
+function replaceOutboundProxyEnv(httpsProxy?: string): () => void {
+  // SAFETY: Every key comes from outboundProxyEnvNames and every value from process.env.
+  const previous = Object.fromEntries(
+    outboundProxyEnvNames.map(name => [name, process.env[name]]),
+  ) as Record<typeof outboundProxyEnvNames[number], string | undefined>;
+  for (const name of outboundProxyEnvNames) delete process.env[name];
+  if (httpsProxy !== undefined) process.env['HTTPS_PROXY'] = httpsProxy;
+  return () => {
+    for (const name of outboundProxyEnvNames) {
+      const value = previous[name];
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+}
 
 async function readFlushedLog(path: string): Promise<string> {
   await flushTraceLogs(path);
@@ -767,6 +786,69 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       expect(receivedAuth).toBe('Bearer subscription-oauth-token');
     } finally {
       await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  });
+
+  it('streams raw passthrough through the configured CONNECT proxy', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let receivedBody = '';
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, async (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      await once(req, 'end');
+      receivedBody = Buffer.concat(chunks).toString();
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Connection': 'close' });
+      res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+    });
+    const originPort = await listen(origin);
+    let connectLine: string | undefined;
+    const tunnelSockets = new Set<net.Socket>();
+    const corporateProxy = net.createServer(client => {
+      tunnelSockets.add(client);
+      client.once('close', () => tunnelSockets.delete(client));
+      let buffered = Buffer.alloc(0);
+      const onData = (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        const boundary = buffered.indexOf('\r\n\r\n');
+        if (boundary < 0) return;
+        client.off('data', onData);
+        connectLine = buffered.subarray(0, boundary).toString('ascii').split('\r\n')[0];
+        const target = net.connect(originPort, '127.0.0.1');
+        tunnelSockets.add(target);
+        target.once('close', () => tunnelSockets.delete(target));
+        target.once('connect', () => {
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          const remainder = buffered.subarray(boundary + 4);
+          if (remainder.length) target.write(remainder);
+          client.pipe(target);
+          target.pipe(client);
+        });
+      };
+      client.on('data', onData);
+    });
+    const corporateProxyPort = await listen(corporateProxy);
+    const restore = replaceOutboundProxyEnv(`http://127.0.0.1:${corporateProxyPort}`);
+    let proxy: Awaited<ReturnType<typeof startHttpProxy>> | undefined;
+    try {
+      proxy = await startHttpProxy({
+        routes: [],
+        anthropicOrigin: `https://127.0.0.1:${originPort}`,
+        anthropicRejectUnauthorized: false,
+      });
+      const body = '{"model":"claude-test","stream":true}';
+      const response = await requestMitm(proxy.port, certificates.caCert, '/v1/messages', body);
+      expect(response).toContain('event: message_stop');
+      expect(connectLine).toBe(`CONNECT 127.0.0.1:${originPort} HTTP/1.1`);
+      expect(receivedBody).toBe(body);
+    } finally {
+      restore();
+      await proxy?.close();
+      for (const socket of tunnelSockets) socket.destroy();
+      await new Promise<void>(resolve => corporateProxy.close(() => resolve()));
       await new Promise<void>(resolve => origin.close(() => resolve()));
     }
   });

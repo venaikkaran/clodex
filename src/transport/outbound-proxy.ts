@@ -1,3 +1,6 @@
+import { networkInterfaces } from 'node:os';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+
 // src/transport/outbound-proxy.ts — make clodex's OWN outbound network calls honor
 // HTTP_PROXY / HTTPS_PROXY / NO_PROXY.
 //
@@ -64,6 +67,44 @@ export function outboundProxyUrlForTarget(
   return proxy.trim();
 }
 
+const normalizeListenerHost = (host: string): string =>
+  host.toLowerCase().replace(/^\[|\]$/g, '');
+const isLoopbackListenerHost = (host: string): boolean => host === 'localhost'
+  || host === '::1'
+  || /^127(?:\.\d{1,3}){3}$/.test(host);
+const isWildcardListenerHost = (host: string): boolean => host === '0.0.0.0' || host === '::';
+
+/** Whether a proxy URL points back at the local listener consuming CONNECT. */
+export function proxyUrlTargetsListener(
+  proxyUrl: string,
+  listenerHost: string,
+  listenerPort: number,
+  localAddresses: ReadonlySet<string> = new Set(
+    Object.values(networkInterfaces()).flatMap(entries =>
+      (entries ?? []).map(entry => entry.address.toLowerCase())),
+  ),
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(proxyUrl);
+  } catch {
+    return false;
+  }
+  const proxyPort = parsed.port
+    ? Number(parsed.port)
+    : parsed.protocol === 'https:' ? 443 : parsed.protocol === 'http:' ? 80 : undefined;
+  if (proxyPort !== listenerPort) return false;
+  const proxyHost = normalizeListenerHost(parsed.hostname);
+  const boundHost = normalizeListenerHost(listenerHost);
+  if (proxyHost === boundHost) return true;
+  if (
+    isLoopbackListenerHost(proxyHost)
+    && (isLoopbackListenerHost(boundHost) || isWildcardListenerHost(boundHost))
+  ) return true;
+  return isWildcardListenerHost(boundHost)
+    && (isWildcardListenerHost(proxyHost) || localAddresses.has(proxyHost));
+}
+
 let dispatcherInstalled = false;
 
 /**
@@ -85,5 +126,27 @@ export async function installOutboundProxyDispatcher(): Promise<boolean> {
       + `using direct connections (${err instanceof Error ? err.message : String(err)})`,
     );
     return false;
+  }
+}
+
+/** CONNECT tunnel for Node https.request passthrough, when proxy env applies. */
+export function outboundHttpProxyAgent(
+  targetUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): HttpsProxyAgent<string> | undefined {
+  const proxyUrl = outboundProxyUrlForTarget(targetUrl, env);
+  if (!proxyUrl) return undefined;
+  try {
+    const parsed = new URL(proxyUrl);
+    if (!parsed.hostname || !['http:', 'https:'].includes(parsed.protocol)) {
+      throw new TypeError('Invalid proxy URL');
+    }
+    return new HttpsProxyAgent(parsed, { keepAlive: true });
+  } catch (err) {
+    console.error(
+      'clodex: HTTP(S)_PROXY cannot be used for a CONNECT tunnel; '
+      + `using a direct connection (${err instanceof Error ? err.message : String(err)})`,
+    );
+    return undefined;
   }
 }

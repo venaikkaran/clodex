@@ -284,6 +284,13 @@ export function parseArgs(args: string[]): ParsedArgs {
       if (arg === '--help' || arg === '-h') parsed.showHelp = true;
       else if (arg === '--version' || arg === '-v') parsed.showVersion = true;
       else if (arg === '--list') parsed.favoritesList = true;
+      else if (arg === '--save') parsed.contextSave = true;
+      else if (arg === '--context' || arg.startsWith('--context=')) {
+        const consumed = consumeServerOptionValue(arg, rest, i, '--context', parsed);
+        if (!consumed) return parsed;
+        parsed.contextStop = consumed.value;
+        i = consumed.next;
+      }
       else if (arg === '--alias' || arg.startsWith('--alias=')) {
         const consumed = consumeServerOptionValue(arg, rest, i, '--alias', parsed);
         if (!consumed) return parsed;

@@ -61,6 +61,7 @@
     "@ai-sdk/xai": "4.0.40",
     "@clack/prompts": "1.7.0",
     "ai": "7.0.66",
+    "https-proxy-agent": "9.1.0",
     "ink": "7.1.1",
     "ipaddr.js": "2.5.0",
     "node-forge": "1.4.0",

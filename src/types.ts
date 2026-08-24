@@ -44,6 +44,10 @@ export interface LocalProviderModel {
   apiBaseUrl?: string;     // raw api.url, for openai-compatible/openrouter SDK base URL
   cost?: ModelCost;
   contextWindow?: number;
+  rawContextWindow?: number;
+  contextStop?: 'standard' | 'max' | number;
+  pricingBoundary?: number;
+  maxOutputTokens?: number;
   /** Provider-reported request parameters, e.g. OpenRouter supported_parameters. */
   supportedParameters?: string[];
   /** Broad model metadata: model can produce reasoning/thinking output. */
@@ -111,6 +115,8 @@ export interface UserPreferences {
   modelProfiles?: Record<string, ModelProfile>;
   activeModelProfile?: string;
   builtinModelOverrides?: BuiltinModelOverrides;
+  /** Saved context stop per `<provider-id>:<model-id>`. */
+  modelContextModes?: Record<string, 'standard' | 'max' | number>;
   /** Remembered `clodex claude` endpoint selection from older configurations. */
   claudeBridgeMode?: BridgeMode;
   /** Remembered bridge mode for `clodex server` (set by --endpoint / --proxy). */
@@ -180,6 +186,9 @@ export interface ParsedArgs {
   favoritesUnalias?: string;
   /** Save the global unsupported-effort fallback policy. */
   effortPolicy?: UnsupportedEffortPolicy;
+  /** Save a model context stop (`<model-ref>=standard|max|default|<tokens>`). */
+  contextStop?: string;
+  contextSave?: boolean;
   /** clodex patch: restore the pristine Claude Code binary. */
   patchRestore?: boolean;
   error?: string;

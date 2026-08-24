@@ -47,11 +47,12 @@ import {
 import { resolveUpstreamTools } from './tools/search.js';
 import type { AnthropicRequestMessage } from './proxy/types.js';
 import { anthropicErrorType, upstreamHttpStatus } from './transport/upstream-error.js';
+import { upstreamMaxRetries } from './transport/upstream-retry.js';
 import {
   MODEL_STREAM_IDLE_TIMEOUT_MS,
   MODEL_TOTAL_TIMEOUT_MS,
 } from './config/timeouts.js';
-import { isObject, isString } from './runtime/type-guards.js';
+import { isNumber, isObject, isString } from './runtime/type-guards.js';
 import { sanitizeToolInput } from './tool-input-sanitize.js';
 import type { ProviderDataValue } from './types.js';
 import type { JsonValue } from './oauth/responses-websocket/types.js';
@@ -379,10 +380,12 @@ function translateTopLevelSystemForOpenAi(
 ): ModelMessage[] {
   if (!system) return [];
   if (isString(system)) {
-    return system.trim() ? [{ role: 'system', content: system }] : [];
+    const stripped = stripClaudeCodeBillingHeader(system);
+    return stripped?.trim() ? [{ role: 'system', content: stripped }] : [];
   }
   return system.flatMap(block => {
-    const text = isString(block) ? block : block.text ?? '';
+    const raw = isString(block) ? block : block.text ?? '';
+    const text = stripClaudeCodeBillingHeader(raw) ?? '';
     if (!text.trim()) return [];
     const cacheControl = isString(block) ? undefined : block.cache_control;
     return [{
@@ -767,9 +770,9 @@ export function translateRequest(
 
   // Claude Code prepends an Anthropic-only billing attribution block whose
   // `cch` value changes every request. It is envelope metadata, not a model
-  // instruction, and forwarding it to OpenAI would invalidate the stable
-  // prompt prefix. Anthropic passthrough and non-OAuth providers are untouched.
-  const baseSystem = systemToString(body.system, options?.openAiOAuth === true);
+  // instruction, and forwarding it invalidates stable prompt prefixes on every
+  // translated provider. Raw Anthropic passthrough does not use this adapter.
+  const baseSystem = systemToString(body.system, true);
   // Claude can add and remove inline system reminders while MCP servers start.
   // The Codex Responses API accepts fresh instructions on every request, so
   // keep these current instructions out of replayed conversation history. This
@@ -952,6 +955,16 @@ function toAnthropicUsage(u?: LanguageModelUsage): AnthropicUsage {
   };
 }
 
+function reportPromptTokens(
+  observer: Pick<AnthropicStreamObserver, 'onPromptTokens'> | undefined,
+  usage: LanguageModelUsage | undefined,
+): void {
+  const total = usage?.inputTokens;
+  if (observer?.onPromptTokens && isNumber(total) && Number.isFinite(total)) {
+    observer.onPromptTokens(total);
+  }
+}
+
 // ── response: SDK fullStream → Anthropic SSE ─────────────────────────────────
 type WriteFn = (chunk: string) => void;
 
@@ -960,6 +973,8 @@ type LogFn = (msg: () => string) => void;
 export interface AnthropicStreamObserver {
   /** Called for every AI SDK fullStream part before Relay translates it. */
   onPart?: (partType: string) => void;
+  /** Total prompt tokens reported by the provider, including cached tokens. */
+  onPromptTokens?: (total: number) => void;
   /** Final Anthropic-shaped usage emitted in message_delta. */
   onUsage?: (usage: AnthropicUsage) => void;
   /** Local fallback used when the provider omits usage at stream completion. */
@@ -1239,6 +1254,7 @@ export async function writeAnthropicStream(
         break;
 
       case 'finish': {
+        reportPromptTokens(observer, part.totalUsage);
         const finalUsage = toAnthropicUsage(part.totalUsage);
         const hasFinalInputUsage = finalUsage.input_tokens
           + finalUsage.cache_creation_input_tokens
@@ -1293,6 +1309,7 @@ export async function streamAnthropicResponse(
   const providerStream = (dependencies.streamText ?? streamText)({
     model,
     ...params,
+    maxRetries: upstreamMaxRetries(),
     abortSignal: observer?.abortSignal,
     timeout: {
       totalMs: SDK_TOTAL_TIMEOUT_MS,
@@ -1312,6 +1329,7 @@ export async function generateAnthropicResponse(
     forceStream?: boolean;
     abortSignal?: AbortSignal;
     onPart?: (partType: string) => void;
+    onPromptTokens?: (total: number) => void;
     idleTimeoutMs?: number;
     streamText?: typeof streamText;
     generateText?: typeof generateText;
@@ -1331,6 +1349,7 @@ export async function generateAnthropicResponse(
     const r = (options.streamText ?? streamText)({
       model,
       ...params,
+      maxRetries: upstreamMaxRetries(),
       abortSignal: options.abortSignal,
       timeout: {
         totalMs: SDK_TOTAL_TIMEOUT_MS,
@@ -1375,6 +1394,7 @@ export async function generateAnthropicResponse(
     const r = await (options?.generateText ?? generateText)({
       model,
       ...params,
+      maxRetries: upstreamMaxRetries(),
       abortSignal: options?.abortSignal,
       timeout: { totalMs: SDK_TOTAL_TIMEOUT_MS },
     });
@@ -1383,6 +1403,7 @@ export async function generateAnthropicResponse(
   }
 
   const requiredProps = toolRequiredProps(params.tools);
+  reportPromptTokens(options, usage);
   const content: AnthropicResponse['content'] = [];
   if (text) content.push({ type: 'text', text });
   for (const toolCall of toolCalls) {

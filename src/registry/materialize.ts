@@ -14,6 +14,12 @@ import { getTemplateById } from '../providers/templates.js';
 import { applyTemplateModelMetadata } from './fetch-template-models.js';
 import { resolveAnthropicAuthMode } from '../anthropic-auth-mode.js';
 import { canonicalAnthropicBaseUrl, canonicalOpenAiBaseUrl } from './url-security.js';
+import {
+  contextLimitsFrom,
+  resolveContextStop,
+  selectedContextStop,
+} from '../models/context-modes.js';
+import { applyOAuthSeedContextMetadata } from '../data/openai-oauth-models.js';
 
 export type CredentialResolver = (provider: RegistryProvider) => string | null;
 
@@ -40,6 +46,39 @@ function resolveEndpoint(
 
 export interface MaterializeOptions {
   agent?: CompatibilityAgent;
+}
+
+function isChatGptOAuthProvider(provider: RegistryProvider): boolean {
+  const template = provider.templateId || provider.id;
+  return provider.authType === 'oauth'
+    && (template === 'openai' || template === 'openai-oauth' || provider.id === 'openai-oauth');
+}
+
+export function projectProviderCachedModels(provider: RegistryProvider): CachedModel[] {
+  const cached = provider.modelsCache?.models ?? [];
+  if (isChatGptOAuthProvider(provider)) return applyOAuthSeedContextMetadata(cached);
+  const retained = provider.id === OPENCODE_GO_PROVIDER_ID
+    || provider.templateId === OPENCODE_GO_PROVIDER_ID;
+  if (!retained) return cached;
+  const template = getTemplateById(OPENCODE_GO_PROVIDER_ID);
+  return template ? applyTemplateModelMetadata(template, cached) : [];
+}
+
+function projectContextStop(
+  cached: CachedModel,
+  providerId: string,
+  modelId: string,
+): Pick<LocalProviderModel, 'contextWindow' | 'rawContextWindow' | 'contextStop' | 'pricingBoundary'> {
+  const limits = contextLimitsFrom(cached, resolveContextWindow(modelId));
+  const stop = selectedContextStop(providerId, modelId);
+  const resolved = resolveContextStop(limits, stop);
+  const projected: ReturnType<typeof projectContextStop> = {
+    contextWindow: resolved.effective,
+  };
+  if (resolved.raw !== resolved.effective) projected.rawContextWindow = resolved.raw;
+  if (stop !== 'standard') projected.contextStop = stop;
+  if (limits.pricingBoundary !== undefined) projected.pricingBoundary = limits.pricingBoundary;
+  return projected;
 }
 
 export function cachedModelToLocal(
@@ -97,7 +136,8 @@ export function cachedModelToLocal(
     cost: cached.cost,
     isFree: isFreeStatus(freeStatus),
     freeStatus,
-    contextWindow: cached.contextWindow ?? resolveContextWindow(id),
+    ...projectContextStop(cached, provider.id, id),
+    maxOutputTokens: cached.maxOutputTokens,
     supportedParameters: cached.supportedParameters,
     reasoning: cached.reasoning ?? modelsDev?.reasoning,
     interleavedReasoningField: cached.interleavedReasoningField ?? modelsDev?.interleaved?.field,
@@ -140,14 +180,7 @@ function materializeOne(
   const anonymous = explicitAnonymous || legacyAnonymous;
   const apiKey = anonymous ? '' : credential ?? '';
   const models: LocalProviderModel[] = [];
-  const cachedModels = provider.modelsCache?.models ?? [];
-  const retainedTemplate = provider.id === OPENCODE_GO_PROVIDER_ID
-    || provider.templateId === OPENCODE_GO_PROVIDER_ID
-    ? getTemplateById(OPENCODE_GO_PROVIDER_ID)
-    : undefined;
-  const materializedModels = retainedTemplate
-    ? applyTemplateModelMetadata(retainedTemplate, cachedModels)
-    : cachedModels;
+  const materializedModels = projectProviderCachedModels(provider);
   for (const cached of materializedModels) {
     const freeStatus = classifyFreeStatus({
       model: cached,

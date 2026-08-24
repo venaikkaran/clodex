@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { isFunction, isObject, isString } from '../../runtime/type-guards.js';
-import { anthropicErrorType, clampRetryAfterSeconds } from '../../transport/upstream-error.js';
+import {
+  anthropicErrorType,
+  clampRetryAfterSeconds,
+  frameStatusCode,
+} from '../../transport/upstream-error.js';
 import { deleteStoredResponsesCheckpoint } from '../responses-checkpoint-store.js';
 import { resolveOpenAiCompactionRearmThreshold } from '../responses-compaction.js';
 import {
@@ -158,15 +162,14 @@ function retryTransportFailure(
     ctx.closed
     || entry.current !== ctx
     || ctx.retried
-    || ctx.frameCount !== 0
-    || ctx.emittedModelData
+    || !transportReplaySafe(ctx)
   ) {
     return false;
   }
 
   ctx.retried = true;
   ctx.transportRetryPending = true;
-  entry.debug('transport failed before any response frame; retrying once with full context');
+  entry.debug('transport failed before downstream output; retrying once with full context');
   emitContextDiagnostic(entry, ctx, {
     event: 'ws_transport_retry',
     outcome: 'started',
@@ -214,9 +217,9 @@ function handleTransportFailure(
   }
   if (retryTransportFailure(entry, ctx, diagnosticDetails)) return;
   if (ctx.closed || entry.current !== ctx) return;
-  if (ctx.retried && ctx.frameCount === 0 && !ctx.emittedModelData) {
+  if (ctx.retried && ctx.transportRetryPending && transportReplaySafe(ctx)) {
     ctx.transportRetryPending = false;
-    entry.debug('transport retry exhausted before any response frame');
+    entry.debug('transport retry exhausted before downstream output');
     emitContextDiagnostic(entry, ctx, {
       event: 'ws_transport_retry',
       outcome: 'exhausted',
@@ -411,6 +414,12 @@ export function resetContextForRetry(ctx: RequestContext): void {
   ctx.outputIndexByItemId.clear();
 }
 
+function transportReplaySafe(ctx: RequestContext): boolean {
+  return !ctx.emittedDownstreamData
+    && !ctx.emittedModelData
+    && ctx.outputByIndex.size === 0;
+}
+
 function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
   const ctx = entry.current;
   if (!ctx || ctx.closed) return;
@@ -496,12 +505,18 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
   const errorStatus = type === 'error' && !ctx.emittedModelData
     ? responseErrorStatus(event)
     : undefined;
+  const emptyFailureTerminal = FAILURE_EVENT_TYPES.has(type ?? '')
+    && errorStatus === undefined
+    && !willRetry
+    && !willRecoverOverflow
+    && !ctx.emittedModelData;
   // One rejection, one diagnostic record. Without this gate a rejected request
   // emits both this record and `failContext`'s, under different `source` values
   // with disjoint fields, reading as two failures of one request.
   if (
     FAILURE_EVENT_TYPES.has(type ?? '')
     && (errorStatus === undefined || willRetry || willRecoverOverflow)
+    && !emptyFailureTerminal
   ) {
     emitResponseErrorDiagnostic(entry, ctx, {
       source: 'response_event',
@@ -563,6 +578,47 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
         retryAfterSeconds,
       },
       errorStatus,
+      retryAfterSeconds,
+    );
+    return;
+  }
+
+  if (emptyFailureTerminal) {
+    const details = responseFailureDetails(event);
+    const named = [details.errorType, details.errorCode, details.incompleteReason]
+      .filter(isString);
+    const summary = 'OpenAI ended the response with no output'
+      + (named.length ? ` (${named.join(' / ')})` : ` (${type})`);
+    const discriminator = [details.errorType, details.errorCode]
+      .filter(isString)
+      .join(' ')
+      .toLowerCase();
+    const settledReason = details.incompleteReason === 'content_filter'
+      || details.incompleteReason === 'max_output_tokens';
+    const classifiedCode = isString(details.errorCode) ? details.errorCode : undefined;
+    const classified = classifiedCode !== undefined || discriminator
+      ? frameStatusCode(classifiedCode, discriminator)
+      : 500;
+    const statusCode = classified !== 500
+      ? classified
+      : settledReason ? 400 : 502;
+    const statedRetryAfter = statusCode === 429
+      ? responseRetryAfterSeconds(event)
+      : undefined;
+    const retryAfterSeconds = statedRetryAfter === undefined
+      ? undefined
+      : clampRetryAfterSeconds(statedRetryAfter);
+    failContext(
+      entry,
+      ctx,
+      retryAfterSeconds === undefined ? summary : `${summary}; retry after ${retryAfterSeconds}s`,
+      {
+        source: 'empty_failure_terminal',
+        upstreamEventType: type,
+        ...details,
+        ...diagnosticTextFingerprint('upstreamMessage', responseErrorMessage(event)),
+      },
+      statusCode,
       retryAfterSeconds,
     );
     return;

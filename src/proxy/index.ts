@@ -12,6 +12,7 @@ import {
   stripOneMContextSuffix,
 } from '../models/context-model-id.js';
 import { routeUnavailableMessage } from './route-unavailable.js';
+import { reportPricingBoundaryCrossing } from '../models/pricing-boundary.js';
 import {
   getProxyDebugLogPath,
   INFERENCE_PROGRESS_INTERVAL_MS,
@@ -390,6 +391,7 @@ export interface ProxyRoute {
   apiKey: string;
   modelFormat: 'anthropic' | 'openai';
   contextWindow?: number;
+  pricingBoundary?: number;
   npm?: string;      // OpenCode api.npm — when SDK-migrated, routes via the adapter
   baseURL?: string;  // base URL for openai-compatible / openrouter SDK providers
   providerId?: string;
@@ -465,6 +467,15 @@ function setEffortDiagnosticHeader(
 ): void {
   const reported = report(diagnostic);
   if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+}
+
+function reportRoutePricingBoundary(route: ProxyRoute, inputTokens: number): void {
+  reportPricingBoundaryCrossing({
+    modelKey: route.aliasId,
+    modelLabel: route.displayName || route.aliasId,
+    pricingBoundary: route.pricingBoundary,
+    inputTokens,
+  });
 }
 
 /**
@@ -1038,8 +1049,8 @@ export async function startProxyCatalog(
           );
         const runSdkRequest = async (): Promise<void> => {
           const estimatedInputTokens = estimateAnthropicInputTokens(anthropicBody);
-          const forceCompaction = openAiOAuth
-            && isClaudeCodeCompactRequest(anthropicBody);
+          const onPromptTokens = (total: number): void => reportRoutePricingBoundary(route, total);
+          const forceCompaction = openAiOAuth && isClaudeCodeCompactRequest(anthropicBody);
           const params = sdkTranslateRequest(anthropicBody, route.npm!, {
             effortPolicy,
             onEffortResolution: diagnostic => setEffortDiagnosticHeader(res, reportEffortDiagnostic, diagnostic),
@@ -1138,6 +1149,7 @@ export async function startProxyCatalog(
                       commitProviderStreamLive(streamTransaction, route.providerId, partType);
                     },
                     onUsage: usage => { finalUsage = usage; },
+                    onPromptTokens,
                     initialInputTokens: estimatedInputTokens, abortSignal: clientAbort.signal,
                   },
                 ),
@@ -1170,6 +1182,7 @@ export async function startProxyCatalog(
                   forceStream: openAiOAuth,
                   abortSignal: clientAbort.signal,
                   onPart: partType => translationLifecycle?.onPart(partType),
+                  onPromptTokens,
                 },
               ),
             );
@@ -1373,6 +1386,7 @@ export function startProxy(
     anthropicAuthMode?: AnthropicAuthMode;
     processingMode?: ApiProcessingMode;
     headers?: Record<string, string>;
+    pricingBoundary?: number;
   },
   apiKey?: string,
   options: { effortPolicy?: UnsupportedEffortPolicy } = {},
@@ -1387,6 +1401,7 @@ export function startProxy(
     apiKey: apiKey ?? '',
     modelFormat: sdk?.modelFormat ?? 'openai',
     contextWindow,
+    pricingBoundary: sdk?.pricingBoundary,
     npm: sdk?.npm,
     baseURL: sdk?.baseURL,
     providerId: sdk?.providerId,

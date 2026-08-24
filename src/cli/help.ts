@@ -192,6 +192,7 @@ ${pc.bold('Usage:')}
   clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
   clodex models --unalias sol
   clodex models --effort-policy provider-default
+  clodex models --context sol=max --save
   clodex models
   clodex favorites --help
   clodex favorites --version
@@ -207,6 +208,14 @@ ${pc.bold('Behavior:')}
   Alias names are stored lowercase and cannot use client-reserved model names.
   --unalias <name> removes a saved short name.
   --effort-policy <provider-default|up|down|exact> controls unsupported effort.
+  --context <model=stop> previews standard, max, default, or a token count.
+  Add --save to restart a running daemon with the stop and use it on future
+  launches. The model is a saved alias or the full
+  clodex:<provider-id>:<model-id> form.
+
+${pc.bold('Context cost:')}
+  GPT-5.6 uses a standard stop below the 272,000-token higher-price boundary.
+  The max stop is opt-in and prints the provider pricing warning before it is saved.
 
 ${pc.bold('How it works:')}
   claude and server use the global favorites list.
@@ -217,6 +226,7 @@ ${pc.bold('How it works:')}
 ${pc.bold('Examples:')}
   clodex favorites
   clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
+  clodex models --context sol=max --save
   clodex claude    # switch menu active when favorites are set`;
 }
 

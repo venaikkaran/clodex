@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   computeWrapperEnv,
+  addGatewayNoProxyBypass,
   applyClaudeStreamIdleTimeout,
   CLAUDE_STREAM_IDLE_TIMEOUT_MS,
   LAUNCH_TICKET_HEADER,
@@ -89,7 +90,7 @@ describe('computeWrapperEnv', () => {
     expect(env['no_proxy']).toBe('localhost,corp.internal');
   });
 
-  it('endpoint-mode server: points ANTHROPIC_BASE_URL at the gateway and clears proxy vars', () => {
+  it('endpoint-mode server preserves corporate proxy traffic but bypasses its local gateway', () => {
     const state: ServerRuntimeState = {
       mode: 'endpoint',
       port: 4242,
@@ -106,9 +107,10 @@ describe('computeWrapperEnv', () => {
     expect(env['CLODEX_CLAUDE_FAST_MODE']).toBe('1');
     expect(env['CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK']).toBe('1');
     expect(LOCAL_GATEWAY_API_KEY.length).toBeGreaterThan(0);
-    for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
-      expect(env[name]).toBeUndefined();
-    }
+    expect(env['HTTPS_PROXY']).toBe('http://corp-proxy:8080');
+    expect(env['https_proxy']).toBe('http://corp-proxy:8080');
+    expect(env['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining(['localhost', '127.0.0.1', '::1']));
+    expect(env['no_proxy']).toBe(env['NO_PROXY']);
   });
 
   it('applies the server remap snapshot while explicit user values win', () => {
@@ -294,6 +296,31 @@ describe('computeWrapperEnv', () => {
     expect(wrapperRequiresServer({})).toBe(false);
     expect(wrapperRequiresServer({ CLODEX_REQUIRE_SERVER: '0' })).toBe(false);
     expect(wrapperRequiresServer({ CLODEX_REQUIRE_SERVER: '1' })).toBe(true);
+  });
+});
+
+describe('addGatewayNoProxyBypass', () => {
+  it('preserves effective entries, supports all loopback addresses, and sets both casings', () => {
+    const env: NodeJS.ProcessEnv = {
+      HTTP_PROXY: 'http://corp:3128',
+      NO_PROXY: 'ignored.upper',
+      no_proxy: 'internal.corp,*',
+    };
+    addGatewayNoProxyBypass(env, 'http://127.1.2.3:17645');
+    expect(env['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining([
+      'internal.corp', '*', 'localhost', '127.0.0.1', '::1', '127.1.2.3',
+    ]));
+    expect(env['NO_PROXY']).not.toContain('ignored.upper');
+    expect(env['no_proxy']).toBe(env['NO_PROXY']);
+  });
+
+  it('does not bypass remote gateways and preserves a sole wildcard', () => {
+    const remote: NodeJS.ProcessEnv = { HTTPS_PROXY: 'http://corp:3128' };
+    addGatewayNoProxyBypass(remote, 'https://api.anthropic.com');
+    expect(remote['NO_PROXY']).toBeUndefined();
+    const wildcard: NodeJS.ProcessEnv = { HTTPS_PROXY: 'http://corp:3128', NO_PROXY: '*' };
+    addGatewayNoProxyBypass(wildcard, 'http://localhost:17645');
+    expect(wildcard['NO_PROXY']).toBe('*');
   });
 });
 

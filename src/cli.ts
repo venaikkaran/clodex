@@ -2,7 +2,7 @@ import pc from 'picocolors';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runServerCommand } from './server/index.js';
-import { resolveBridgeMode } from './config/config.js';
+import { loadPreferences, resolveBridgeMode } from './config/config.js';
 import { VERSION } from './constants.js';
 import { runProvidersCommand, providersHelpText } from './cli/providers-command.js';
 import { refreshModelsDevCacheAsync } from './registry/models-dev.js';
@@ -16,6 +16,7 @@ import { runModelsCommand } from './cli/models-command.js';
 import { runClaudeCommand } from './cli/claude-command.js';
 import { resolveCliRuntimePaths } from './cli/runtime-paths.js';
 import { runProfilesCommand } from './cli/profiles-command.js';
+import { primeSavedContextStops } from './models/context-modes.js';
 
 export { parseArgs } from './cli/args.js';
 export { claudeHelpText, modelsHelpText, patchHelpText, rootHelpText, serverHelpText } from './cli/help.js';
@@ -36,6 +37,8 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
     printHelp(rootHelpText());
     return 1;
   }
+
+  primeSavedContextStops(loadPreferences().modelContextModes);
 
   if (!parsed.showVersion) {
     refreshModelsDevCacheAsync();
@@ -156,6 +159,8 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
       alias: parsed.favoritesAlias,
       unalias: parsed.favoritesUnalias,
       effortPolicy: parsed.effortPolicy,
+      context: parsed.contextStop,
+      saveContext: parsed.contextSave,
     }), runtimePaths.cliPath);
   }
 
