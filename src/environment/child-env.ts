@@ -45,7 +45,7 @@ export function buildChildEnv(
   builtinOverrides?: BuiltinModelOverrides,
 ): NodeJS.ProcessEnv {
   const baseEnv = process.env;
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  const env = networkEnvBaseline(baseEnv);
   for (const name of CONFLICTING_ENV_VARS) {
     delete env[name];
   }
