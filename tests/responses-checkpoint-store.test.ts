@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import {
   deleteStoredResponsesCheckpoint,
+  listStoredResponsesCheckpointFiles,
   loadStoredResponsesCheckpoint,
   loadStoredResponsesCheckpoints,
   saveStoredResponsesCheckpoint,
@@ -23,20 +24,53 @@ function checkpoint(
   checkpointKey: string,
   lineageKey = randomUUID(),
   lastUsedAt = Date.now(),
+  retention: StoredResponsesCheckpoint['retention'] = 'cache',
 ): StoredResponsesCheckpoint {
-  return {
-    version: 3,
+  const markerId = retention === 'locked' ? randomUUID() : undefined;
+  const markerText = markerId
+    ? `Context compacted natively by OpenAI and retained in Clodex checkpoint ${markerId}. Continue from the attached native context.`
+    : undefined;
+  const value: StoredResponsesCheckpoint = {
+    version: 4,
+    retention,
     checkpointKey,
     lineageKey,
     requestInputHashes: ['1'.repeat(16)],
     requestInputKinds: ['user'],
     expectedAssistantHashes: ['2'.repeat(16)],
     expectedAssistantKinds: ['assistant'],
-    compactedInput: [{ type: 'compaction', encrypted_content: 'opaque-state' }],
+    compactedInput: [
+      { type: 'compaction', encrypted_content: 'opaque-state' },
+      ...(markerText ? [{ role: 'assistant', content: [{ type: 'output_text', text: markerText }] }] : []),
+    ],
     lastInputTokens: 42,
     postCompactionInputTokens: 40,
     nextCompactionInputTokens: 16_040,
     lastUsedAt,
+  };
+  if (markerId) {
+    value.markerId = markerId;
+    value.claudeCompactionSummaryHash = '3'.repeat(64);
+  }
+  return value;
+}
+
+function version3Checkpoint(value: StoredResponsesCheckpoint) {
+  return {
+    version: 3,
+    checkpointKey: value.checkpointKey,
+    lineageKey: value.lineageKey,
+    requestInputHashes: value.requestInputHashes,
+    requestInputKinds: value.requestInputKinds,
+    expectedAssistantHashes: value.expectedAssistantHashes,
+    expectedAssistantKinds: value.expectedAssistantKinds,
+    compactedInput: value.compactedInput,
+    lastInputTokens: value.lastInputTokens,
+    postCompactionInputTokens: value.postCompactionInputTokens,
+    nextCompactionInputTokens: value.nextCompactionInputTokens,
+    claudeCompactionSummaryHash: value.claudeCompactionSummaryHash,
+    promptFieldHashes: value.promptFieldHashes,
+    lastUsedAt: value.lastUsedAt,
   };
 }
 
@@ -49,7 +83,8 @@ describe('Responses checkpoint store', () => {
   it('round-trips a checkpoint with owner-only permissions', () => {
     const directory = storeDirectory('checkpoint-roundtrip');
     const value = checkpoint('a'.repeat(64));
-    expect(saveStoredResponsesCheckpoint(directory, value, 8, 32)).toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, value, 8, 32))
+      .toEqual({ ok: true, retention: 'cache', evicted: 0 });
 
     const files = readdirSync(directory);
     expect(files).toHaveLength(1);
@@ -71,7 +106,8 @@ describe('Responses checkpoint store', () => {
       output: 'x'.repeat(9 * 1024 * 1024),
     }];
 
-    expect(saveStoredResponsesCheckpoint(directory, value, 16, 256)).toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, value, 16, 256))
+      .toEqual({ ok: true, retention: 'cache', evicted: 0 });
     const loaded = loadStoredResponsesCheckpoints(directory, value.lastUsedAt + 1, 10_000);
     expect(loaded).toHaveLength(1);
     expect(loaded[0]?.compactedInput).toEqual(value.compactedInput);
@@ -113,12 +149,13 @@ describe('Responses checkpoint store', () => {
     for (const [index, change] of invalid.entries()) {
       const value = { ...checkpoint(index.toString(16).padStart(64, '0'), randomUUID(), now), ...change };
       // SAFETY: Runtime validation is the behavior under test.
-      expect(saveStoredResponsesCheckpoint(directory, value as StoredResponsesCheckpoint, 8, 32)).toBe(false);
+      expect(saveStoredResponsesCheckpoint(directory, value as StoredResponsesCheckpoint, 8, 32))
+        .toEqual({ ok: false, reason: 'invalid' });
     }
     expect(readdirSync(directory)).toEqual([]);
 
     const future = checkpoint('f'.repeat(64), randomUUID(), now + 60_000);
-    const name = `v3-${future.checkpointKey}-${future.lineageKey}.json`;
+    const name = `v4-c-${future.checkpointKey}-${future.lineageKey}.json`;
     writeFileSync(join(directory, name), JSON.stringify(future), { mode: 0o600 });
     expect(loadStoredResponsesCheckpoints(directory, now, 10_000)).toEqual([]);
     expect(readdirSync(directory)).toEqual([]);
@@ -134,12 +171,92 @@ describe('Responses checkpoint store', () => {
     expect(readdirSync(directory)).toEqual([]);
   });
 
+  it('migrates version 3 cache and marker-backed checkpoints without losing locks', () => {
+    const directory = storeDirectory('checkpoint-v3-migration');
+    const cache = checkpoint('4'.repeat(64), randomUUID(), 10);
+    const locked = checkpoint('5'.repeat(64), randomUUID(), 0, 'locked');
+    writeFileSync(
+      join(directory, `v3-${cache.checkpointKey}-${cache.lineageKey}.json`),
+      JSON.stringify(version3Checkpoint(cache)),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(directory, `v3-${locked.checkpointKey}-${locked.lineageKey}.json`),
+      JSON.stringify(version3Checkpoint(locked)),
+      { mode: 0o600 },
+    );
+
+    const loaded = loadStoredResponsesCheckpoints(directory, 11, 2);
+    expect(loaded).toHaveLength(2);
+    expect(loaded.find(value => value.checkpointKey === cache.checkpointKey)?.retention)
+      .toBe('cache');
+    expect(loaded.find(value => value.checkpointKey === locked.checkpointKey)).toMatchObject({
+      retention: 'locked',
+      markerId: locked.markerId,
+    });
+    expect(readdirSync(directory).toSorted()).toEqual([
+      `v4-c-${cache.checkpointKey}-${cache.lineageKey}.json`,
+      `v4-l-${locked.checkpointKey}-${locked.lineageKey}.json`,
+    ]);
+  });
+
+  it('keeps locked checkpoints past cache TTL and deletes both retention kinds explicitly', () => {
+    const directory = storeDirectory('checkpoint-locked-ttl');
+    const value = checkpoint('2'.repeat(64), randomUUID(), 10, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, value, 8, 32))
+      .toEqual({ ok: true, retention: 'locked', evicted: 0 });
+
+    expect(loadStoredResponsesCheckpoints(directory, 10_000, 1)).toEqual([value]);
+    expect(listStoredResponsesCheckpointFiles(directory, 10_000, 1)[0]?.retention)
+      .toBe('locked');
+    deleteStoredResponsesCheckpoint(directory, value.checkpointKey, value.lineageKey);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('enforces the locked marker invariant', () => {
+    const directory = storeDirectory('checkpoint-marker-invariant');
+    const cache = checkpoint('3'.repeat(64));
+    const locked = checkpoint('4'.repeat(64), randomUUID(), Date.now(), 'locked');
+    const invalid = [
+      { ...cache, markerId: randomUUID() },
+      { ...locked, markerId: randomUUID() },
+      { ...locked, claudeCompactionSummaryHash: undefined },
+    ];
+    for (const value of invalid) {
+      expect(saveStoredResponsesCheckpoint(directory, value, 8, 32))
+        .toEqual({ ok: false, reason: 'invalid' });
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('evicts cache entries before locks and refuses a new lock when locked quota is full', () => {
+    const directory = storeDirectory('checkpoint-locked-quota');
+    const key = 'a'.repeat(64);
+    const firstLock = checkpoint(key, randomUUID(), 1, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, firstLock, 2, 2).ok).toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, checkpoint(key, randomUUID(), 2), 2, 2).ok)
+      .toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, checkpoint(key, randomUUID(), 3), 2, 2))
+      .toEqual({ ok: true, retention: 'cache', evicted: 1 });
+
+    const secondLock = checkpoint(key, randomUUID(), 4, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, secondLock, 2, 2))
+      .toEqual({ ok: true, retention: 'locked', evicted: 1 });
+    const refused = checkpoint(key, randomUUID(), 5, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, refused, 2, 2))
+      .toEqual({ ok: false, reason: 'quota-full' });
+    expect(loadStoredResponsesCheckpoint(directory, firstLock.checkpointKey, firstLock.lineageKey))
+      .toMatchObject({ markerId: firstLock.markerId });
+    expect(loadStoredResponsesCheckpoint(directory, refused.checkpointKey, refused.lineageKey))
+      .toBeUndefined();
+  });
+
   it('rejects checkpoints whose embedded identity differs from the filename', () => {
     const directory = storeDirectory('checkpoint-renamed');
     const value = checkpoint('6'.repeat(64));
     const copiedKey = '7'.repeat(64);
     const copiedLineage = randomUUID();
-    const name = `v3-${copiedKey}-${copiedLineage}.json`;
+    const name = `v4-c-${copiedKey}-${copiedLineage}.json`;
     writeFileSync(join(directory, name), JSON.stringify(value), { mode: 0o600 });
 
     expect(loadStoredResponsesCheckpoint(directory, copiedKey, copiedLineage)).toBeUndefined();
@@ -191,7 +308,7 @@ describe('Responses checkpoint store', () => {
     }
     expect(readdirSync(directory)).toHaveLength(5);
     for (const name of readdirSync(directory)) {
-      expect(readFileSync(join(directory, name), 'utf8')).toContain('"version":3');
+      expect(readFileSync(join(directory, name), 'utf8')).toContain('"version":4');
     }
   });
 });
