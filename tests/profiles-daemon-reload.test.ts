@@ -54,13 +54,21 @@ describe('profile daemon reload', () => {
       expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
       return true;
     });
+    const warning = vi.spyOn(p.log, 'warn').mockImplementation(() => {});
 
-    expect(await runCatalogCommand(
-      () => runProfilesCommand(['use', 'work']),
-      '/tmp/clodex-cli.js',
-    )).toBe(0);
-    expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
-    expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
+    try {
+      expect(await runCatalogCommand(
+        () => runProfilesCommand(['use', 'work']),
+        '/tmp/clodex-cli.js',
+      )).toBe(0);
+      expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
+      expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
+      expect(warning).toHaveBeenCalledWith(
+        'Applying a profile reloads a running persistent daemon and can change the next request in its existing Claude sessions. Standalone servers keep their startup snapshot.',
+      );
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it('does not start a daemon when none is running', async () => {

@@ -27,8 +27,9 @@ Clodex applies these through Claude Code's supported
 always wins over the saved value.
 
 Clodex validates remaps against the route table a daemon or server loaded at
-startup. A stale target is skipped. Running processes keep their startup
-snapshot; restart a standalone server after changing profiles. Profile changes
-made through the command restart a running persistent daemon and wait for its
-replacement. If that reload fails, the command reports failure but leaves the
-profile applied; restart the daemon before the next launch.
+startup. A stale target is skipped. Applying a profile restarts a running
+persistent daemon and waits for its replacement. Existing daemon-backed Claude
+sessions reconnect to that replacement, so their next request can use the new
+routing. A standalone server keeps its startup snapshot until restarted. If a
+daemon reload fails, the command reports failure but leaves the profile applied;
+restart the daemon before the next launch.
