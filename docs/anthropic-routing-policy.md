@@ -15,12 +15,18 @@ Code remains the owner of that native request and identity.
 Configured provider `anthropic-beta` values are operator authority. Clodex normalizes
 and sends those values exactly. Client values are not forwarded by default.
 
-Two request capabilities can preserve an exact client beta:
+Five request capabilities can preserve an exact client beta:
 
 - `context-1m-2025-08-07` requires the exact token, a requested `[1m]` model id,
   and a route that advertises at least one million context tokens.
 - `advanced-tool-use-2025-11-20` and `tool-search-tool-2025-10-19` require the
   exact token and a forwarded tool-search or `defer_loading` tool.
+- `context-management-2025-06-27` requires the exact token and a strictly
+  validated `clear_thinking_20251015` or `clear_tool_uses_20250919` edit.
+- `interleaved-thinking-2025-05-14` requires the exact token, enabled thinking
+  with a positive finite budget, and at least one tool.
+- `thinking-token-count-2026-05-13` requires the exact token on a streamed
+  Messages request with enabled or adaptive thinking whose display is omitted.
 
 The destination path must be `/v1/messages` or `/v1/messages/count_tokens`.
 The relay recomputes the result from the final URL and body on every send, including
@@ -36,4 +42,11 @@ dual header envelope unless their template gains explicit provenance.
 Before a configured route can send a credential, Clodex rejects ambiguous URLs,
 embedded user information, query strings, fragments, unsafe schemes, and redirects.
 HTTPS is required except for literal loopback development endpoints. Provider-owned
-custom endpoint URLs cannot be replaced by cached per-model metadata.
+custom endpoint URLs cannot be replaced by cached per-model metadata. Model discovery
+also removes every credential-bearing configured header before applying the selected
+canonical authentication header.
+
+When a native Anthropic alias maps to another upstream model id, Clodex rewrites only
+the response model in JSON or the SSE `message_start` event. This preserves the exact
+requested alias for Claude Code context-window lookup while leaving unmatched native
+passthrough responses unchanged.

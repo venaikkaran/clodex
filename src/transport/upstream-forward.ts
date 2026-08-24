@@ -1,5 +1,6 @@
 import type { HttpResponseWriter } from './http-utils.js';
 import { sanitizeCredential } from '../server/auth.js';
+import { isObject, isString } from '../runtime/type-guards.js';
 import { isCredentialBearingHeader } from '../credentials/headers.js';
 import {
   ANTHROPIC_BETA_HEADER,
@@ -121,6 +122,49 @@ export interface RelayAnthropicOptions {
   onTokenRefreshed?: (token: string) => void;
   onUpstreamError?: (statusCode: number, body: string) => void;
   signal?: AbortSignal;
+  /** Echo the exact requested model id for alias context-window lookup. */
+  responseModelOverride?: string;
+}
+
+/** Rewrite only an Anthropic SSE message_start model, preserving other lines. */
+export function anthropicSseModelRewrite(
+  override: string,
+): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let tail = '';
+  const rewriteLine = (line: string): string => {
+    if (!line.startsWith('data:') || !line.includes('"message_start"')) return line;
+    try {
+      const parsed: unknown = JSON.parse(line.slice(5));
+      if (
+        isObject(parsed) && !Array.isArray(parsed)
+        && 'type' in parsed && parsed.type === 'message_start'
+        && 'message' in parsed && isObject(parsed.message) && !Array.isArray(parsed.message)
+        && 'model' in parsed.message && isString(parsed.message.model)
+      ) {
+        return `data: ${JSON.stringify({
+          ...parsed,
+          message: { ...parsed.message, model: override },
+        })}`;
+      }
+    } catch {
+      // Malformed or multi-line data is relayed untouched.
+    }
+    return line;
+  };
+  return new TransformStream({
+    transform(chunk, controller) {
+      const lines = (tail + decoder.decode(chunk, { stream: true })).split('\n');
+      tail = lines.pop() ?? '';
+      const rewritten = lines.map(rewriteLine);
+      if (rewritten.length > 0) controller.enqueue(encoder.encode(`${rewritten.join('\n')}\n`));
+    },
+    flush(controller) {
+      const rest = tail + decoder.decode();
+      if (rest) controller.enqueue(encoder.encode(rewriteLine(rest)));
+    },
+  });
 }
 
 export async function relayAnthropicMessages(
@@ -175,8 +219,11 @@ export async function relayAnthropicMessages(
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
     });
+    const stream = options.responseModelOverride
+      ? upstreamRes.body.pipeThrough(anthropicSseModelRewrite(options.responseModelOverride))
+      : upstreamRes.body;
     try {
-      for await (const chunk of upstreamRes.body) {
+      for await (const chunk of stream) {
         if (!res.write(chunk)) {
           await new Promise<void>(resolve => res.once('drain', resolve));
         }
@@ -194,13 +241,21 @@ export async function relayAnthropicMessages(
     return;
   }
 
-  const text = await upstreamRes.text();
+  let text = await upstreamRes.text();
+  let parsed: unknown;
   try {
-    JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch {
     res.writeHead(502, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream response was not valid JSON' } }));
     return;
+  }
+  if (
+    options.responseModelOverride
+    && isObject(parsed) && !Array.isArray(parsed)
+    && 'model' in parsed && isString(parsed.model)
+  ) {
+    text = JSON.stringify({ ...parsed, model: options.responseModelOverride });
   }
   res.writeHead(200, {
     'Content-Type': 'application/json',

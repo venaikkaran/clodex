@@ -33,6 +33,10 @@ async function expectCredentialHeadersStripped(
         'X-Auth-Token': 'configured-value',
         'X-Client-Secret': 'configured-value',
         'X-Credential-Id': 'configured-value',
+        'X-Auth': 'configured-value',
+        Authentication: 'configured-value',
+        'X-Auth-Key': 'configured-value',
+        XApiKey: 'configured-value',
         'Content-Type': 'application/json',
         'X-Custom': 'preserved',
         ...extraHeaders,
@@ -50,6 +54,10 @@ async function expectCredentialHeadersStripped(
       'x-auth-token',
       'x-client-secret',
       'x-credential-id',
+      'x-auth',
+      'authentication',
+      'x-auth-key',
+      'xapikey',
     ]) {
       expect(headers.has(name)).toBe(false);
     }
@@ -64,6 +72,10 @@ async function expectCredentialHeadersStripped(
         'x-auth-token',
         'x-client-secret',
         'x-credential-id',
+        'x-auth',
+        'authentication',
+        'x-auth-key',
+        'xapikey',
       ].includes(name.toLowerCase())) {
         expect(headers.get(name)).toBe(value);
       }

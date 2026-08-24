@@ -94,6 +94,62 @@ describe('fetchTemplateModels', () => {
     );
   });
 
+  it('filters credential aliases and makes canonical template auth win', async () => {
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    asMocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ data: [{ id: 'model-a' }] }),
+    } as Response);
+    const configured = {
+      Authorization: 'Bearer spoofed',
+      'X-Auth': 'alias-secret',
+      Authentication: 'alias-secret',
+      'X-Auth-Key': 'alias-secret',
+      XApiKey: 'alias-secret',
+      'X-Plan': 'coding',
+    };
+
+    await fetchTemplateModels(
+      { ...openaiCompatTemplate, headers: configured },
+      'canonical-key',
+      undefined,
+      configured,
+    );
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const requestInit = asMocked(fetch).mock.calls[0]?.[1] as RequestInit;
+    const headers = new Headers(requestInit.headers);
+    expect(headers.get('authorization')).toBe('Bearer canonical-key');
+    expect(headers.get('x-plan')).toBe('coding');
+    expect(JSON.stringify([...headers])).not.toContain('alias-secret');
+    expect(JSON.stringify([...headers])).not.toContain('spoofed');
+  });
+
+  it('strips credential aliases from anonymous template discovery', async () => {
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    asMocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ data: [{ id: 'model-a' }] }),
+    } as Response);
+
+    await fetchTemplateModels(openaiCompatTemplate, '', undefined, {
+      'X-Auth': 'alias-secret',
+      Authentication: 'alias-secret',
+      'X-Auth-Key': 'alias-secret',
+      XApiKey: 'alias-secret',
+      'X-Plan': 'free',
+    });
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const requestInit = asMocked(fetch).mock.calls[0]?.[1] as RequestInit;
+    const headers = new Headers(requestInit.headers);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.get('x-plan')).toBe('free');
+    expect(JSON.stringify([...headers])).not.toContain('alias-secret');
+  });
+
   it('redacts an opaque API key echoed in a traced response body', async () => {
     const home = mkdtempSync(join(tmpdir(), 'clodex-trace-redaction-'));
     const previousHome = process.env.CLODEX_HOME;

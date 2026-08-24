@@ -1,6 +1,7 @@
 // tests/upstream-forward.test.ts
 import { afterEach, describe, it, expect, vi } from 'bun:test';
 import {
+  anthropicSseModelRewrite,
   anthropicUpstreamHeaders,
   fetchWithOAuthRetry,
   relayAnthropicMessages,
@@ -9,6 +10,17 @@ import { ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE } from '../src/anthropic-auth-mode.j
 import { restoreTestGlobals, stubTestGlobal } from './test-helpers.js';
 
 afterEach(() => restoreTestGlobals());
+
+async function collectTransform(
+  transform: TransformStream<Uint8Array, Uint8Array>,
+  chunks: string[],
+): Promise<string> {
+  const output = new Response(transform.readable).text();
+  const writer = transform.writable.getWriter();
+  for (const chunk of chunks) await writer.write(Buffer.from(chunk));
+  await writer.close();
+  return output;
+}
 
 describe('anthropicUpstreamHeaders', () => {
   it('includes bearer and x-api-key', () => {
@@ -44,6 +56,14 @@ describe('anthropicUpstreamHeaders', () => {
       'X-Auth-Token': 'configured-secret',
       'X-Client-Secret': 'configured-secret',
       'X-Credential-Id': 'configured-secret',
+      'X-Auth': 'configured-secret',
+      Authentication: 'configured-secret',
+      'X-Auth-Key': 'configured-secret',
+      XApiKey: 'configured-secret',
+      ' X-Auth ': 'configured-secret',
+      ' Authentication ': 'configured-secret',
+      ' X-Auth-Key ': 'configured-secret',
+      ' XApiKey ': 'configured-secret',
       'X-Custom': 'preserved',
     });
 
@@ -57,6 +77,14 @@ describe('anthropicUpstreamHeaders', () => {
       'X-Auth-Token',
       'X-Client-Secret',
       'X-Credential-Id',
+      'X-Auth',
+      'Authentication',
+      'X-Auth-Key',
+      'XApiKey',
+      ' X-Auth ',
+      ' Authentication ',
+      ' X-Auth-Key ',
+      ' XApiKey ',
     ]) {
       expect(headers).not.toHaveProperty(name);
     }
@@ -106,6 +134,30 @@ describe('anthropicUpstreamHeaders', () => {
       },
     );
     expect(headers['anthropic-beta']).toBe('Cfg-A');
+  });
+});
+
+describe('anthropicSseModelRewrite', () => {
+  const messageStart = 'event: message_start\n'
+    + 'data: {"type":"message_start","message":{"model":"claude-real"}}\n\n';
+  const textDelta = 'event: content_block_delta\n'
+    + 'data: {"type":"content_block_delta","delta":{"text":"claude-real"}}\n\n';
+
+  it('rewrites only message_start across chunk boundaries', async () => {
+    const input = messageStart + textDelta;
+    const split = input.indexOf('claude-real') + 5;
+    const output = await collectTransform(
+      anthropicSseModelRewrite('clodex:test:alias[1m]'),
+      [input.slice(0, split), input.slice(split)],
+    );
+    expect(output).toContain('"model":"clodex:test:alias[1m]"');
+    expect(output).toContain('"text":"claude-real"');
+    expect(output.endsWith('\n\n')).toBe(true);
+  });
+
+  it('relays malformed message_start data unchanged', async () => {
+    const malformed = 'data: {"type":"message_start","message":{oops\n\n';
+    expect(await collectTransform(anthropicSseModelRewrite('alias'), [malformed])).toBe(malformed);
   });
 });
 

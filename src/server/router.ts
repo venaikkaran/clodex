@@ -331,12 +331,16 @@ async function handleAnthropicMessages(
     plog(`model not found: ${body.model}`);
     return;
   }
-  if (endpoint === 'count_tokens'
-    && (model.modelFormat !== 'anthropic' || model.compatibility?.supportsCountTokens === false)) {
+  if (endpoint === 'count_tokens' && (model.modelFormat === 'openai'
+    || (model.modelFormat === 'anthropic' && model.compatibility?.supportsCountTokens === false))) {
     const inputTokens = estimateAnthropicInputTokens(body);
     plog(() => `token-count: local estimate model=${body.model} input_tokens=${inputTokens}`);
     res.setHeader('x-relay-token-count-source', 'local-estimate');
     sendJson(res, 200, { input_tokens: inputTokens });
+    return;
+  }
+  if (endpoint === 'count_tokens' && model.modelFormat !== 'anthropic') {
+    sendJson(res, 400, { error: { message: `Unsupported model format: ${model.modelFormat}` } });
     return;
   }
   const requestId = randomUUID();
@@ -456,6 +460,9 @@ async function handleAnthropicMessages(
       capability,
       refreshToken,
       onTokenRefreshed: refreshed => { model.apiKey = refreshed; },
+      responseModelOverride: endpoint === 'messages' && body.model !== upstreamModelId(model)
+        ? body.model
+        : undefined,
       onUpstreamError: endpoint === 'messages' && options.inferenceLogPath
         ? (statusCode, errorContent) => writeInferenceResponseErrorLog(options.inferenceLogPath!, {
             requestId,

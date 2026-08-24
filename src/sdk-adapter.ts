@@ -176,7 +176,8 @@ export interface AnthropicRequest {
   max_tokens?: number;
   temperature?: number;
   stream?: boolean;
-  thinking?: { type?: string; budget_tokens?: number };
+  thinking?: { type?: string; budget_tokens?: number; display?: string };
+  context_management?: ProviderDataValue;
   output_config?: { effort?: string };
   metadata?: { user_id?: unknown };
   diagnostics?: unknown;

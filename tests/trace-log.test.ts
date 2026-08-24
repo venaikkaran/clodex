@@ -58,6 +58,29 @@ describe('trace log redaction', () => {
     const log = redactTraceLog('line1\nBearer sk-test123456789012345678901234\nline3');
     expect(log).not.toContain('sk-test123456789012345678901234');
   });
+
+  it.each([
+    ['x-auth', 'x-auth-secret'],
+    ['authentication', 'authentication-secret'],
+    ['x-auth-key', 'x-auth-key-secret'],
+    ['xapikey', 'xapikey-secret'],
+    [' X-Auth ', 'spaced-x-auth-secret'],
+    [' Authentication ', 'spaced-authentication-secret'],
+    [' X-Auth-Key ', 'spaced-x-auth-key-secret'],
+    [' XApiKey ', 'spaced-xapikey-secret'],
+  ])('redacts the %s alias in JSON diagnostics', (name, value) => {
+    const line = JSON.stringify({ [name]: value });
+    expect(redactTraceLine(line)).not.toContain(value);
+    expect(redactTraceLine(line)).toContain('[REDACTED]');
+  });
+
+  it.each(['x-auth-tracking', 'authentication-info'])(
+    'preserves the non-credential header %s',
+    name => {
+      const line = JSON.stringify({ [name]: 'visible-value' });
+      expect(redactTraceLine(line)).toBe(line);
+    },
+  );
 });
 
 describe('inference request log', () => {
@@ -108,6 +131,14 @@ describe('inference request log', () => {
           authorization: 'Bearer private-token',
           'x-api-key': 'private-api-key',
           cookie: 'private-cookie',
+          'x-auth': 'private-x-auth',
+          authentication: 'private-authentication',
+          'x-auth-key': 'private-x-auth-key',
+          xapikey: 'private-xapikey',
+          ' X-Auth ': 'private-spaced-x-auth',
+          ' Authentication ': 'private-spaced-authentication',
+          ' X-Auth-Key ': 'private-spaced-x-auth-key',
+          ' XApiKey ': 'private-spaced-xapikey',
           'x-claude-code-session-id': '927b8642-15d2-4535-ab27-1430ae54c4aa',
           'user-agent': 'claude-cli/1.2.3',
         },
@@ -131,6 +162,14 @@ describe('inference request log', () => {
           authorization: '[REDACTED]',
           'x-api-key': '[REDACTED]',
           cookie: '[REDACTED]',
+          'x-auth': '[REDACTED]',
+          authentication: '[REDACTED]',
+          'x-auth-key': '[REDACTED]',
+          xapikey: '[REDACTED]',
+          ' x-auth ': '[REDACTED]',
+          ' authentication ': '[REDACTED]',
+          ' x-auth-key ': '[REDACTED]',
+          ' xapikey ': '[REDACTED]',
           'x-claude-code-session-id': '927b8642-15d2-4535-ab27-1430ae54c4aa',
           'user-agent': 'claude-cli/1.2.3',
         },
@@ -147,6 +186,11 @@ describe('inference request log', () => {
       expect(raw).not.toContain('private-token');
       expect(raw).not.toContain('private-api-key');
       expect(raw).not.toContain('private-cookie');
+      expect(raw).not.toContain('private-x-auth');
+      expect(raw).not.toContain('private-authentication');
+      expect(raw).not.toContain('private-x-auth-key');
+      expect(raw).not.toContain('private-xapikey');
+      expect(raw).not.toContain('private-spaced');
       expect(raw).not.toContain('private system prompt');
       expect(raw).not.toContain('private conversation');
       expect(raw).not.toContain('private tool description');

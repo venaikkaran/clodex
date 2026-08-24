@@ -19,7 +19,8 @@ import {
 } from './lock.js';
 import type { CachedModel, RegistryProvider } from './types.js';
 import { customProviderId, isValidProviderId, slugifyProviderId } from './validate.js';
-import { validateCustomEndpointUrl } from './url-security.js';
+import { canonicalAnthropicBaseUrl, validateCustomEndpointUrl } from './url-security.js';
+import { isCredentialBearingHeader } from '../credentials/headers.js';
 import {
   getProviderDebugLogPath,
   makeTraceLogger,
@@ -70,16 +71,27 @@ export async function fetchAnthropicModels(
   apiKey: string,
   extraHeaders?: Record<string, string>,
 ): Promise<{ models: CachedModel[]; baseUrl: string; error?: string; hint?: string }> {
-  const root = baseUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  const root = canonicalAnthropicBaseUrl(baseUrl);
+  if (root === null) {
+    return {
+      models: [],
+      baseUrl: '',
+      error: 'Anthropic-compatible discovery requires a safe credential URL.',
+      hint: 'Remove query, fragment, user information, or malformed authority text.',
+    };
+  }
   const modelsUrl = `${root}/v1/models`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROVIDER_METADATA_TIMEOUT_MS);
 
   try {
+    const forwardedHeaders = Object.fromEntries(
+      Object.entries(extraHeaders ?? {}).filter(([name]) => !isCredentialBearingHeader(name)),
+    );
     const requestHeaders: AnthropicRequestHeaders = {
+      ...forwardedHeaders,
       'anthropic-version': '2023-06-01',
       Accept: 'application/json',
-      ...extraHeaders,
     };
     if (apiKey) requestHeaders['x-api-key'] = apiKey;
     const response = await fetch(modelsUrl, {
@@ -167,7 +179,17 @@ function uniqueProviderId(displayName: string, registry: { providers: RegistryPr
 }
 
 export async function addCustomEndpointProvider(input: AddCustomEndpointInput): Promise<AddCustomEndpointResult> {
-  const urlCheck = await validateCustomEndpointUrl(input.baseUrl, {
+  const destination = input.kind === 'anthropic'
+    ? canonicalAnthropicBaseUrl(input.baseUrl)
+    : input.baseUrl;
+  if (destination === null) {
+    return {
+      added: false,
+      error: 'Anthropic-compatible endpoints require a safe credential URL.',
+      hint: 'Remove query, fragment, user information, or malformed authority text.',
+    };
+  }
+  const urlCheck = await validateCustomEndpointUrl(destination, {
     allowInsecureLocal: input.allowInsecureLocal,
   });
   if (!urlCheck.ok || !urlCheck.normalizedUrl) {

@@ -954,6 +954,58 @@ describe('catalog model aliases', () => {
   });
 });
 
+describe('native Anthropic response model echo', () => {
+  it('echoes the exact alias in JSON and SSE responses', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'clodex:test:sonnet[1m]',
+      realModelId: 'claude-sonnet-real',
+      displayName: 'Claude Sonnet',
+      upstreamUrl: 'https://api.anthropic.com',
+      apiKey: 'provider-key',
+      modelFormat: 'anthropic',
+      providerId: 'anthropic',
+    };
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      // SAFETY: The proxy serializes the known test request object as JSON.
+      const request = JSON.parse(String(init?.body)) as { stream?: boolean };
+      if (request.stream) {
+        return new Response(
+          'event: message_start\n'
+          + 'data: {"type":"message_start","message":{"model":"claude-sonnet-real"}}\n\n'
+          + 'event: content_block_delta\n'
+          + 'data: {"type":"content_block_delta","delta":{"text":"claude-sonnet-real"}}\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      return new Response(
+        '{"id":"msg_alias","type":"message","model":"claude-sonnet-real","content":[]}',
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    stubTestGlobal('fetch', fetchMock);
+    const handle = await startProxyCatalog([route], route.aliasId, false);
+
+    try {
+      const json = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        messages: [{ role: 'user', content: 'json' }],
+      });
+      const sse = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        messages: [{ role: 'user', content: 'stream' }],
+        stream: true,
+      });
+
+      expect(JSON.parse(json.body)).toMatchObject({ model: route.aliasId });
+      expect(sse.body).toContain(`"model":"${route.aliasId}"`);
+      expect(sse.body).toContain('"text":"claude-sonnet-real"');
+    } finally {
+      await handle.close();
+      restoreTestGlobals();
+    }
+  });
+});
+
 describe('token counting', () => {
   it('returns a local estimate for translated OAuth routes before resolving credentials', async () => {
     const refreshToken = vi.fn(async () => {

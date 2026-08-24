@@ -80,6 +80,149 @@ describe('negative-only Anthropic policy', () => {
     })).toEqual([]);
   });
 
+  it.each([
+    [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: 2 } }],
+    [{ type: 'clear_thinking_20251015', keep: 'all' }],
+    [{
+      type: 'clear_tool_uses_20250919',
+      trigger: { type: 'input_tokens', value: 100_000 },
+      keep: { type: 'tool_uses', value: 3 },
+      clear_at_least: { type: 'input_tokens', value: 5_000 },
+      clear_tool_inputs: true,
+      exclude_tools: ['important'],
+    }],
+  ])('admits context management for a strictly valid %j edit', edit => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/messages/count_tokens',
+      clientBeta: ['context-management-2025-06-27'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        context_management: { edits: [edit] },
+      },
+    })).toEqual(['context-management-2025-06-27']);
+  });
+
+  it.each([
+    undefined,
+    { edits: [] },
+    { edits: [{ type: 'compact_20260112' }] },
+    { edits: [{ type: 'clear_thinking_20251015' }, { type: 'compact_20260112' }] },
+    { edits: [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: Infinity } }] },
+    { edits: [{ type: 'clear_thinking_20251015', keep: { type: 'thinking_turns', value: 1.5 } }] },
+    { edits: [{ type: 'clear_tool_uses_20250919', trigger: { type: 'input_tokens', value: 'many' } }] },
+    { edits: [{ type: 'clear_tool_uses_20250919', authorization: 'unexpected' }] },
+  ])('drops context management for the unsupported shape %j', contextManagement => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/messages',
+      clientBeta: ['context-management-2025-06-27'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        context_management: contextManagement,
+      },
+    })).toEqual([]);
+  });
+
+  it('admits interleaved thinking only for enabled positive-budget thinking with tools', () => {
+    const base = {
+      url: 'https://example.test/v1/messages',
+      clientBeta: ['interleaved-thinking-2025-05-14'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        thinking: { type: 'enabled', budget_tokens: 8_000 },
+        tools: [{ name: 'Read', input_schema: {} }],
+      },
+    };
+    expect(resolveCapabilityBetaTokens(base)).toEqual(['interleaved-thinking-2025-05-14']);
+    expect(resolveCapabilityBetaTokens({ ...base, body: { ...base.body, tools: [] } })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: { ...base.body, thinking: { type: 'enabled', budget_tokens: 0 } },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: { ...base.body, thinking: { type: 'enabled', budget_tokens: Infinity } },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: { ...base.body, thinking: { type: 'disabled', budget_tokens: 8_000 } },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      clientBeta: ['Interleaved-Thinking-2025-05-14'],
+    })).toEqual([]);
+  });
+
+  it('keeps the new request betas on Anthropic endpoints only', () => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/chat/completions',
+      clientBeta: [
+        'context-management-2025-06-27',
+        'interleaved-thinking-2025-05-14',
+      ],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        context_management: { edits: [{ type: 'clear_thinking_20251015' }] },
+        thinking: { type: 'enabled', budget_tokens: 8_000 },
+        tools: [{ name: 'Read', input_schema: {} }],
+      },
+    })).toEqual([]);
+  });
+
+  it.each(['enabled', 'adaptive'])('admits thinking token counts for streamed %s thinking', type => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/messages',
+      clientBeta: ['thinking-token-count-2026-05-13'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        stream: true,
+        thinking: { type, display: 'omitted' },
+      },
+    })).toEqual(['thinking-token-count-2026-05-13']);
+  });
+
+  it.each([
+    ['count_tokens endpoint', 'https://example.test/v1/messages/count_tokens', true, 'enabled', 'omitted'],
+    ['non-streaming body', 'https://example.test/v1/messages', false, 'enabled', 'omitted'],
+    ['disabled thinking', 'https://example.test/v1/messages', true, 'disabled', 'omitted'],
+    ['visible thinking', 'https://example.test/v1/messages', true, 'enabled', 'visible'],
+  ])('drops thinking token counts for a %s', (_label, url, stream, type, display) => {
+    expect(resolveCapabilityBetaTokens({
+      url,
+      clientBeta: ['thinking-token-count-2026-05-13'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        stream,
+        thinking: { type, display },
+      },
+    })).toEqual([]);
+  });
+
+  it('requires the exact thinking token count beta', () => {
+    expect(resolveCapabilityBetaTokens({
+      url: 'https://example.test/v1/messages',
+      clientBeta: ['Thinking-Token-Count-2026-05-13'],
+      advertisedModelId: 'claude-sonnet-4-6',
+      body: {
+        model: 'claude-sonnet-4-6',
+        messages: [],
+        stream: true,
+        thinking: { type: 'enabled', display: 'omitted' },
+      },
+    })).toEqual([]);
+  });
+
   it('keeps configured tokens first and appends only proven capability tokens', () => {
     expect(resolveOutboundBeta(
       { 'anthropic-beta': 'configured-beta' },

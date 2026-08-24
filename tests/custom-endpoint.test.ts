@@ -103,6 +103,10 @@ vi.mock('../src/registry/lock.js', () => ({
   ),
 }));
 vi.mock('../src/registry/url-security.js', () => ({
+  ...importActual<typeof import('../src/registry/url-security.js')>(
+    '../src/registry/url-security.js',
+    import.meta.url,
+  ),
   validateCustomEndpointUrl: vi.fn(),
 }));
 
@@ -257,6 +261,65 @@ describe('custom endpoint credential lifecycle', () => {
     // SAFETY: The test fixture defines the asserted runtime shape.
     const requestInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(new Headers(requestInit.headers).has('x-api-key')).toBe(false);
+  });
+
+  it('strips credential aliases from anonymous Anthropic discovery', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ id: 'local-model', name: 'Local Model' }],
+    }), { status: 200 }));
+    stubTestGlobal('fetch', fetchMock);
+
+    await fetchAnthropicModels('https://local.example/v1', '', {
+      'X-Auth': 'alias-secret',
+      Authentication: 'alias-secret',
+      'X-Auth-Key': 'alias-secret',
+      XApiKey: 'alias-secret',
+      'X-Plan': 'free',
+    });
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const requestInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const headers = new Headers(requestInit.headers);
+    expect(headers.get('x-plan')).toBe('free');
+    expect(JSON.stringify([...headers])).not.toContain('alias-secret');
+  });
+
+  it('makes canonical auth win after filtering Anthropic discovery headers', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ id: 'local-model', name: 'Local Model' }],
+    }), { status: 200 }));
+    stubTestGlobal('fetch', fetchMock);
+
+    await fetchAnthropicModels('https://local.example/v1', 'canonical-key', {
+      'x-api-key': 'spoofed-key',
+      'X-Auth': 'alias-secret',
+      Authentication: 'alias-secret',
+      'X-Auth-Key': 'alias-secret',
+      XApiKey: 'alias-secret',
+      'X-Plan': 'paid',
+    });
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const requestInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const headers = new Headers(requestInit.headers);
+    expect(headers.get('x-api-key')).toBe('canonical-key');
+    expect(headers.get('x-plan')).toBe('paid');
+    expect(JSON.stringify([...headers])).not.toContain('alias-secret');
+    expect(JSON.stringify([...headers])).not.toContain('spoofed-key');
+  });
+
+  it('rejects an ambiguous Anthropic discovery URL before fetch', async () => {
+    const fetchMock = vi.fn();
+    stubTestGlobal('fetch', fetchMock);
+
+    const result = await fetchAnthropicModels(
+      'https://local.example/v1?destination=other',
+      'credential-sentinel',
+    );
+
+    expect(result.models).toEqual([]);
+    expect(result.error).toMatch(/credential URL/i);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('allocates the provider id from state reloaded after discovery', async () => {

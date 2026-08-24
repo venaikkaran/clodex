@@ -579,6 +579,8 @@ it('logs inference routing metadata without request content', async () => {
         'Anthropic-Beta': [
           'context-1m-2025-08-07',
           'advanced-tool-use-2025-11-20',
+          'context-management-2025-06-27',
+          'interleaved-thinking-2025-05-14',
           'untrusted-beta',
         ].join(','),
       },
@@ -586,6 +588,8 @@ it('logs inference routing metadata without request content', async () => {
         model: 'claude-native[1m]',
         messages: [{ role: 'user', content: 'hi' }],
         tools: [{ name: 'later', defer_loading: true, input_schema: {} }],
+        context_management: { edits: [{ type: 'clear_thinking_20251015' }] },
+        thinking: { type: 'enabled', budget_tokens: 8_000 },
       }),
     });
 
@@ -595,7 +599,13 @@ it('logs inference routing metadata without request content', async () => {
       url: '/v1/messages/count_tokens',
       authorization: undefined,
       xApiKey: 'real-opencode-key',
-      anthropicBeta: 'configured-beta,context-1m-2025-08-07,advanced-tool-use-2025-11-20',
+      anthropicBeta: [
+        'configured-beta',
+        'context-1m-2025-08-07',
+        'advanced-tool-use-2025-11-20',
+        'context-management-2025-06-27',
+        'interleaved-thinking-2025-05-14',
+      ].join(','),
       body: { model: 'claude-native' },
     });
   });
@@ -1249,6 +1259,78 @@ it('logs inference routing metadata without request content', async () => {
     expect(await response.json()).toMatchObject({
       error: { message: expect.stringContaining('Unsupported model format') },
     });
+  });
+
+  it('rejects unsupported model formats for count_tokens too', async () => {
+    const server = await startTestServer();
+
+    const response = await fetch(`${server.url}/anthropic/v1/messages/count_tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'bad-format', messages: [] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { message: expect.stringContaining('Unsupported model format') },
+    });
+  });
+
+  it('echoes an Anthropic route alias in JSON and SSE responses', async () => {
+    const upstream = createServer(async (req, res) => {
+      // SAFETY: This test sends the fixture request body directly to this server.
+      const request = await readRequestBody(req) as { stream?: boolean };
+      if (request.stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(
+          'event: message_start\n'
+          + 'data: {"type":"message_start","message":{"model":"claude-sonnet-real"}}\n\n'
+          + 'event: content_block_delta\n'
+          + 'data: {"type":"content_block_delta","delta":{"text":"claude-sonnet-real"}}\n\n',
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"id":"msg_alias","type":"message","model":"claude-sonnet-real","content":[]}');
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const address = requireTcpAddress(upstream.address(), 'missing alias upstream address');
+    handles.push({
+      close: () => new Promise<void>((resolve, reject) =>
+        upstream.close(error => error ? reject(error) : resolve())),
+    });
+    const requestedModel = 'claude-sonnet-alias[1m]';
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([{
+        ...model(requestedModel, 'anthropic', 'anthropic', {
+          baseUrl: `http://127.0.0.1:${address.port}`,
+        }),
+        upstreamModelId: 'claude-sonnet-real',
+      }]),
+    });
+
+    const json = await fetch(`${server.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: requestedModel,
+        messages: [{ role: 'user', content: 'json' }],
+      }),
+    });
+    const sse = await fetch(`${server.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: requestedModel,
+        messages: [{ role: 'user', content: 'stream' }],
+        stream: true,
+      }),
+    });
+    const sseBody = await sse.text();
+
+    expect(await json.json()).toMatchObject({ model: requestedModel });
+    expect(sseBody).toContain(`"model":"${requestedModel}"`);
+    expect(sseBody).toContain('"text":"claude-sonnet-real"');
   });
 
   describe('saved alias and masked-id request resolution', () => {

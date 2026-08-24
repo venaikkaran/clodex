@@ -819,6 +819,9 @@ const REDACTION_PATTERNS: Array<(line: string) => string> = [
   line => line.replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]'),
   line => line.replace(/("authorization"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),
   line => line.replace(/(x-api-key"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),
+  // Exact aliases recognized by the shared classifier. Keep longer diagnostic
+  // names such as x-auth-tracking and authentication-info readable.
+  line => line.replace(/("\s*(?:x-auth|authentication|x-auth-key|xapikey)\s*"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),
   // Common API key prefixes
   line => line.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-[REDACTED]'),
   line => line.replace(/\bsk-ant-[A-Za-z0-9_-]{8,}\b/g, 'sk-ant-[REDACTED]'),

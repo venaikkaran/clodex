@@ -27,8 +27,9 @@ import {
 } from './models/context-model-id.js';
 import { resolveContextWindow } from './models/context-window.js';
 import { TOOL_SEARCH_TYPE_PREFIX } from './tools/search.js';
-import { isString } from './runtime/type-guards.js';
+import { isBoolean, isNumber, isObject, isString } from './runtime/type-guards.js';
 import type { AnthropicRequest } from './sdk-adapter.js';
+import type { ProviderDataValue } from './types.js';
 
 /** Canonical outbound header name. Configured spellings are matched case-insensitively. */
 export const ANTHROPIC_BETA_HEADER = 'anthropic-beta';
@@ -216,6 +217,18 @@ const TOOL_SEARCH_BETAS: readonly string[] = [
   'tool-search-tool-2025-10-19',
 ];
 
+const CONTEXT_MANAGEMENT_BETA = 'context-management-2025-06-27';
+const INTERLEAVED_THINKING_BETA = 'interleaved-thinking-2025-05-14';
+const THINKING_TOKEN_COUNT_BETA = 'thinking-token-count-2026-05-13';
+const CLEAR_TOOL_USES_KEYS = new Set([
+  'type',
+  'trigger',
+  'keep',
+  'clear_at_least',
+  'clear_tool_inputs',
+  'exclude_tools',
+]);
+
 /** The Anthropic-protocol endpoint paths a capability beta may ride on. */
 export type AnthropicCapabilityEndpoint = 'messages' | 'count_tokens';
 
@@ -310,6 +323,85 @@ function requestUsesToolSearch(body: AnthropicRequest): boolean {
   ) ?? false;
 }
 
+function safeNonNegativeInteger(value: ProviderDataValue | undefined): boolean {
+  return isNumber(value) && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validCount(
+  value: ProviderDataValue | undefined,
+  type: 'input_tokens' | 'tool_uses' | 'thinking_turns',
+): boolean {
+  return isObject(value) && !Array.isArray(value)
+    && Object.keys(value).every(key => key === 'type' || key === 'value')
+    && 'type' in value && value.type === type
+    && 'value' in value && safeNonNegativeInteger(value.value);
+}
+
+function validClearThinkingEdit(value: ProviderDataValue): boolean {
+  if (!isObject(value) || Array.isArray(value)) return false;
+  if (!Object.keys(value).every(key => key === 'type' || key === 'keep')) return false;
+  if (!('keep' in value)) return true;
+  return value.keep === 'all' || validCount(value.keep, 'thinking_turns');
+}
+
+function validClearToolUsesEdit(value: ProviderDataValue): boolean {
+  if (!isObject(value) || Array.isArray(value)) return false;
+  if (!Object.keys(value).every(key => CLEAR_TOOL_USES_KEYS.has(key))) return false;
+  if ('trigger' in value) {
+    if (!isObject(value.trigger) || Array.isArray(value.trigger) || !('type' in value.trigger)) {
+      return false;
+    }
+    if (
+      value.trigger.type !== 'input_tokens' && value.trigger.type !== 'tool_uses'
+      || !validCount(value.trigger, value.trigger.type)
+    ) return false;
+  }
+  if ('keep' in value && !validCount(value.keep, 'tool_uses')) {
+    return false;
+  }
+  if (
+    'clear_at_least' in value
+    && !validCount(value.clear_at_least, 'input_tokens')
+  ) return false;
+  if (
+    'clear_tool_inputs' in value
+    && !isBoolean(value.clear_tool_inputs)
+  ) return false;
+  return !('exclude_tools' in value)
+    || Array.isArray(value.exclude_tools) && value.exclude_tools.every(isString);
+}
+
+function requestUsesSupportedContextManagement(body: AnthropicRequest): boolean {
+  const context = body.context_management;
+  if (
+    !isObject(context) || Array.isArray(context)
+    || !Object.keys(context).every(key => key === 'edits')
+    || !('edits' in context) || !Array.isArray(context.edits)
+  ) return false;
+  return context.edits.length > 0 && context.edits.every(edit => {
+    if (!isObject(edit) || Array.isArray(edit) || !('type' in edit)) return false;
+    if (edit.type === 'clear_thinking_20251015') return validClearThinkingEdit(edit);
+    if (edit.type === 'clear_tool_uses_20250919') return validClearToolUsesEdit(edit);
+    return false;
+  });
+}
+
+function requestUsesInterleavedThinking(body: AnthropicRequest): boolean {
+  const thinking = body.thinking;
+  return thinking?.type === 'enabled'
+    && isNumber(thinking.budget_tokens)
+    && Number.isFinite(thinking.budget_tokens)
+    && thinking.budget_tokens > 0
+    && Array.isArray(body.tools)
+    && body.tools.length > 0;
+}
+
+function requestUsesThinkingTokenCount(body: AnthropicRequest): boolean {
+  return body.stream === true
+    && (body.thinking?.type === 'enabled' || body.thinking?.type === 'adaptive')
+    && body.thinking.display === 'omitted';
+}
+
 /**
  * The capability tokens this exact request has earned, in fixed policy order.
  *
@@ -321,7 +413,8 @@ function requestUsesToolSearch(body: AnthropicRequest): boolean {
 export function resolveCapabilityBetaTokens(
   capability: AnthropicCapabilityRequest,
 ): string[] {
-  if (classifyAnthropicCapabilityEndpoint(capability.url) === undefined) return [];
+  const endpoint = classifyAnthropicCapabilityEndpoint(capability.url);
+  if (endpoint === undefined) return [];
   const inbound = new Set(capability.clientBeta);
   const admitted: string[] = [];
   if (inbound.has(CONTEXT_1M_BETA) && requestUsesOneMContext(capability)) {
@@ -332,6 +425,19 @@ export function resolveCapabilityBetaTokens(
       if (inbound.has(token)) admitted.push(token);
     }
   }
+  if (
+    inbound.has(CONTEXT_MANAGEMENT_BETA)
+    && requestUsesSupportedContextManagement(capability.body)
+  ) admitted.push(CONTEXT_MANAGEMENT_BETA);
+  if (
+    inbound.has(INTERLEAVED_THINKING_BETA)
+    && requestUsesInterleavedThinking(capability.body)
+  ) admitted.push(INTERLEAVED_THINKING_BETA);
+  if (
+    endpoint === 'messages'
+    && inbound.has(THINKING_TOKEN_COUNT_BETA)
+    && requestUsesThinkingTokenCount(capability.body)
+  ) admitted.push(THINKING_TOKEN_COUNT_BETA);
   return admitted;
 }
 

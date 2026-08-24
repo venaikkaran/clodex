@@ -495,6 +495,15 @@ function anthropicRouteCapability(
   };
 }
 
+function responseModelOverride(
+  requestedModelId: string | undefined,
+  realModelId: string,
+): string | undefined {
+  return requestedModelId !== undefined && requestedModelId !== realModelId
+    ? requestedModelId
+    : undefined;
+}
+
 /** Short alias name → route id, resolvable in request bodies alongside route aliasIds. */
 export interface ProxyModelAlias {
   name: string;
@@ -909,7 +918,8 @@ export async function startProxyCatalog(
         const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
         if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages`;
-        const capability = anthropicRouteCapability(req, isString(originalModel) ? originalModel : undefined, route);
+        const requestedModelId = isString(originalModel) ? originalModel : undefined;
+        const capability = anthropicRouteCapability(req, requestedModelId, route);
         const suppression = resolveNativeIdentitySuppression(upstreamUrl);
         plog(() =>
           `anthropic-passthrough: model=${route.realModelId}, stream=${clientWantsStream}, `
@@ -927,6 +937,7 @@ export async function startProxyCatalog(
             refreshToken: route.refreshToken,
             onTokenRefreshed: refreshed => { route.apiKey = refreshed; },
             signal: clientAbort.signal,
+            responseModelOverride: responseModelOverride(requestedModelId, route.realModelId),
             onUpstreamError: inferenceLogPath
               ? (statusCode, errorContent) => writeInferenceResponseErrorLog(inferenceLogPath, {
                   modelId: originalModel,
