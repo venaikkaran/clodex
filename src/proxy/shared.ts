@@ -1,5 +1,6 @@
 // Shared helpers for Anthropic ↔ upstream translation proxies.
-import { isString } from '../runtime/type-guards.js';
+import { createHash } from 'node:crypto';
+import { isObject, isString } from '../runtime/type-guards.js';
 import type { ProviderMetadata } from 'ai';
 import type { DiagnosticRecord } from '../observability/trace-log.js';
 
@@ -7,13 +8,84 @@ interface ProxyPayload {
   value: unknown;
 }
 
+export interface OpenAiPrivateStateTarget {
+  /** OAuth account id, or a stable non-secret credential fingerprint for API keys. */
+  accountId: string;
+  modelId: string;
+  effort: string;
+}
+
+const OPENAI_PRIVATE_STATE_PREFIX = 'clodex:openai-private:v1:';
+
+interface OpenAiPrivateStateEnvelope {
+  accountHash: string;
+  modelId: string;
+  effort: string;
+  value: string;
+}
+
+function privateStateAccountHash(accountId: string): string {
+  return createHash('sha256').update(accountId).digest('base64url');
+}
+
+/** Keep OpenAI opaque state typed and bound to the exact route that produced it. */
+export function wrapOpenAiPrivateState(
+  value: string,
+  target: OpenAiPrivateStateTarget,
+): string {
+  const envelope: OpenAiPrivateStateEnvelope = {
+    accountHash: privateStateAccountHash(target.accountId),
+    modelId: target.modelId,
+    effort: target.effort,
+    value,
+  };
+  return OPENAI_PRIVATE_STATE_PREFIX
+    + Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url');
+}
+
+export function isOpenAiPrivateStateEnvelope(value: string): boolean {
+  return value.startsWith(OPENAI_PRIVATE_STATE_PREFIX);
+}
+
+/** Return opaque state only when every compatibility field matches exactly. */
+export function unwrapOpenAiPrivateState(
+  value: string,
+  target: OpenAiPrivateStateTarget,
+): string | undefined {
+  if (!isOpenAiPrivateStateEnvelope(value)) return undefined;
+  try {
+    const encoded = value.slice(OPENAI_PRIVATE_STATE_PREFIX.length);
+    const parsed: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!isObject(parsed)
+      || Array.isArray(parsed)
+      || !('value' in parsed)
+      || !('modelId' in parsed)
+      || !('accountHash' in parsed)
+      || !('effort' in parsed)
+      || !isString(parsed.value)
+      || !isString(parsed.modelId)
+      || !isString(parsed.accountHash)
+      || !isString(parsed.effort)
+      || parsed.modelId !== target.modelId
+      || parsed.accountHash !== privateStateAccountHash(target.accountId)
+      || parsed.effort !== target.effort) return undefined;
+    return parsed.value;
+  } catch {
+    return undefined;
+  }
+}
+
 export function grabRoundTripSignature(
   providerMetadata: ProviderMetadata | undefined,
+  openAiTarget?: OpenAiPrivateStateTarget,
 ): string | undefined {
-  const thoughtSignature = providerMetadata?.google?.thoughtSignature
-    ?? providerMetadata?.google?.thought_signature
-    ?? providerMetadata?.openai?.reasoningEncryptedContent;
-  return isString(thoughtSignature) ? thoughtSignature : undefined;
+  const googleSignature = providerMetadata?.google?.thoughtSignature
+    ?? providerMetadata?.google?.thought_signature;
+  if (isString(googleSignature)) return googleSignature;
+  const openAiState = providerMetadata?.openai?.reasoningEncryptedContent;
+  return isString(openAiState) && openAiTarget
+    ? wrapOpenAiPrivateState(openAiState, openAiTarget)
+    : undefined;
 }
 
 let sdkWarningsSilenced = false;

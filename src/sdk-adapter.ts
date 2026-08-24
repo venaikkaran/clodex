@@ -29,6 +29,9 @@ import {
   serializeToolResultContent,
   silenceSdkWarnings,
   grabRoundTripSignature,
+  isOpenAiPrivateStateEnvelope,
+  unwrapOpenAiPrivateState,
+  type OpenAiPrivateStateTarget,
 } from './proxy/shared.js';
 import {
   deepMergeProviderOptions,
@@ -212,6 +215,8 @@ export interface TranslateRequestOptions {
   claudeSessionId?: string;
   /** Hard cap on tools sent to the provider (e.g. Groq: 128). Excess tools are silently dropped. */
   maxTools?: number;
+  /** Exact OpenAI route allowed to receive Clodex-wrapped opaque reasoning state. */
+  openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
 }
 
 const CLAUDE_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -481,16 +486,26 @@ function resolvedToolName(block: AnthropicBlock): string | undefined {
 function thinkingToSdkPart(
   block: AnthropicBlock,
   npm: string,
+  openAiTarget?: OpenAiPrivateStateTarget,
 ): ReasoningPart | null {
   const text = block.thinking ?? '';
-  if (npm === '@ai-sdk/openai' && !block.signature && !text.trim()) return null;
+  const isOpenAiTarget = npm === '@ai-sdk/openai'
+    || npm === '@ai-sdk/openai-compatible';
+  const openAiState = isOpenAiTarget && block.signature && openAiTarget
+    ? unwrapOpenAiPrivateState(block.signature, openAiTarget)
+    : undefined;
+  // Thinking text is provider-private too. A readable cross-provider handoff
+  // carries visible answers, not another provider's hidden reasoning.
+  if (isOpenAiTarget && !openAiState) return null;
 
   const part: ReasoningPart = { type: 'reasoning', text };
   if (block.signature) {
     if (npm === '@ai-sdk/google') {
-      part.providerOptions = { google: { thoughtSignature: block.signature } };
-    } else if (npm === '@ai-sdk/openai' || npm === '@ai-sdk/openai-compatible') {
-      part.providerOptions = { openai: { reasoningEncryptedContent: block.signature } };
+      if (!isOpenAiPrivateStateEnvelope(block.signature)) {
+        part.providerOptions = { google: { thoughtSignature: block.signature } };
+      }
+    } else if (openAiState) {
+      part.providerOptions = { openai: { reasoningEncryptedContent: openAiState } };
     }
   }
   return part;
@@ -605,12 +620,15 @@ function translateUserBlocks(
 function translateAssistantBlocks(
   blocks: AnthropicBlock[],
   npm: string,
+  openAiTarget?: OpenAiPrivateStateTarget,
 ): ModelMessage[] {
   const isGoogle = npm === '@ai-sdk/google';
+  const isOpenAi = npm === '@ai-sdk/openai'
+    || npm === '@ai-sdk/openai-compatible';
   const parts = blocks.flatMap<SdkAssistantPart>(block => {
     if (block.type === 'text') return [{ type: 'text', text: block.text ?? '' }];
     if (block.type === 'thinking') {
-      const reasoning = thinkingToSdkPart(block, npm);
+      const reasoning = thinkingToSdkPart(block, npm, openAiTarget);
       return reasoning ? [reasoning] : [];
     }
     if (block.type !== 'tool_use' || !block.id) return [];
@@ -622,7 +640,14 @@ function translateAssistantBlocks(
       input: block.input ?? {},
     };
     if (thoughtSignature && isGoogle) {
-      toolCall.providerOptions = { google: { thoughtSignature } };
+      if (!isOpenAiPrivateStateEnvelope(thoughtSignature)) {
+        toolCall.providerOptions = { google: { thoughtSignature } };
+      }
+    } else if (thoughtSignature && isOpenAi && openAiTarget) {
+      const openAiState = unwrapOpenAiPrivateState(thoughtSignature, openAiTarget);
+      if (openAiState) {
+        toolCall.providerOptions = { openai: { reasoningEncryptedContent: openAiState } };
+      }
     }
     return [toolCall];
   });
@@ -637,6 +662,7 @@ export function translateMessages(
   npm: string,
   openAiPromptCacheBreakpoints = false,
   normalizeMidTurnSteering = false,
+  openAiPrivateStateTarget?: OpenAiPrivateStateTarget,
 ): ModelMessage[] {
   const out: ModelMessage[] = [];
 
@@ -657,9 +683,50 @@ export function translateMessages(
       ));
       continue;
     }
-    out.push(...translateAssistantBlocks(blocks, npm));
+    out.push(...translateAssistantBlocks(blocks, npm, openAiPrivateStateTarget));
   }
   return out;
+}
+
+/** Remove Clodex-owned OpenAI state before a native Anthropic request. */
+export function stripOpenAiPrivateStateForAnthropic(
+  body: AnthropicRequest,
+): AnthropicRequest {
+  const messages = body.messages.map(message => {
+    if (isString(message.content)) return message;
+    let messageChanged = false;
+    const content: AnthropicBlock[] = [];
+    for (const block of message.content) {
+      if (block.type === 'thinking'
+        && block.signature
+        && isOpenAiPrivateStateEnvelope(block.signature)) {
+        messageChanged = true;
+        continue;
+      }
+      if (block.type !== 'tool_use' && block.type !== 'tool_result') {
+        content.push(block);
+        continue;
+      }
+      const field = block.type === 'tool_use' ? 'id' : 'tool_use_id';
+      const id = block[field];
+      if (!id) {
+        content.push(block);
+        continue;
+      }
+      const split = splitToolUseId(id);
+      if (!split.thoughtSignature
+        || !isOpenAiPrivateStateEnvelope(split.thoughtSignature)) {
+        content.push(block);
+        continue;
+      }
+      messageChanged = true;
+      content.push({ ...block, [field]: split.rawId });
+    }
+    return messageChanged ? { ...message, content } : message;
+  });
+  return messages.some((message, index) => message !== body.messages[index])
+    ? { ...body, messages }
+    : body;
 }
 
 /** Per-tool `required` property sets, read back out of the translated tool schemas. */
@@ -871,6 +938,7 @@ export function translateRequest(
         npm,
         supportsExplicitOpenAiCaching,
         options?.openAiOAuth === true,
+        options?.openAiPrivateStateTarget,
       ),
     ],
     allowSystemInMessages: true,
@@ -979,6 +1047,8 @@ export interface AnthropicStreamObserver {
   onUsage?: (usage: AnthropicUsage) => void;
   /** Local fallback used when the provider omits usage at stream completion. */
   initialInputTokens?: number;
+  /** Exact OpenAI route that produced opaque reasoning state in this stream. */
+  openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
   abortSignal?: AbortSignal;
   /** Abort if the provider produces no semantic stream output for this long. */
   idleTimeoutMs?: number;
@@ -1150,7 +1220,10 @@ export async function writeAnthropicStream(
       return;
     }
     if (currentOpenType() === 'tool') return;
-    const sig = grabRoundTripSignature(part.providerMetadata);
+    const sig = grabRoundTripSignature(
+      part.providerMetadata,
+      observer?.openAiPrivateStateTarget,
+    );
     openBlock('tool', {
       type: 'tool_use',
       id: encodeToolUseId(id, sig),
@@ -1197,7 +1270,10 @@ export async function writeAnthropicStream(
         });
         break;
       case 'reasoning-end': {
-        const sig = grabRoundTripSignature(part.providerMetadata);
+        const sig = grabRoundTripSignature(
+          part.providerMetadata,
+          observer?.openAiPrivateStateTarget,
+        );
         if (sig) pendingThinkingSig = sig;
         break;
       }
@@ -1219,7 +1295,10 @@ export async function writeAnthropicStream(
           providerWebSearchIds.add(part.id);
           break;
         }
-        const sig = grabRoundTripSignature(part.providerMetadata);
+        const sig = grabRoundTripSignature(
+          part.providerMetadata,
+          observer?.openAiPrivateStateTarget,
+        );
         openBlock('tool', {
           type: 'tool_use', id: encodeToolUseId(part.id, sig), name: part.toolName, input: {},
         });
@@ -1331,6 +1410,7 @@ export async function generateAnthropicResponse(
     onPart?: (partType: string) => void;
     onPromptTokens?: (total: number) => void;
     idleTimeoutMs?: number;
+    openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
     streamText?: typeof streamText;
     generateText?: typeof generateText;
   },
@@ -1411,7 +1491,10 @@ export async function generateAnthropicResponse(
       type: 'tool_use',
       id: encodeToolUseId(
         toolCall.toolCallId,
-        grabRoundTripSignature(toolCall.providerMetadata),
+        grabRoundTripSignature(
+          toolCall.providerMetadata,
+          options?.openAiPrivateStateTarget,
+        ),
       ),
       name: toolCall.toolName,
       input: sanitizeToolInput(

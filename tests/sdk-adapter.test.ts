@@ -22,8 +22,22 @@ import {
   isClaudeCodeStructuredOutputCompactRequest,
   sdkTranslationErrorSignature,
   generateAnthropicResponse,
+  stripOpenAiPrivateStateForAnthropic,
 } from '../src/sdk-adapter.js';
+import {
+  isOpenAiPrivateStateEnvelope,
+  splitToolUseId,
+  unwrapOpenAiPrivateState,
+  wrapOpenAiPrivateState,
+  type OpenAiPrivateStateTarget,
+} from '../src/proxy/shared.js';
 import type { JsonObject } from './test-helpers.js';
+
+const OPENAI_PRIVATE_TARGET: OpenAiPrivateStateTarget = {
+  accountId: 'acct-1',
+  modelId: 'gpt-5.6-sol',
+  effort: 'high',
+};
 
 const OPENAI_STEERING_POLICY_FOR_TESTS = [
   'The user may send a new message while you are still working. When they do, evaluate whether',
@@ -382,16 +396,81 @@ describe('translateMessages', () => {
     expect(xai[0].content[1]).toEqual({ type: 'tool-call', toolCallId: 'call_1', toolName: 'Read', input: {} });
   });
 
-  it('round-trips OpenAI reasoningEncryptedContent via thinking.signature', () => {
+  it('round-trips only Clodex-wrapped OpenAI private reasoning for the exact target', () => {
+    const signature = wrapOpenAiPrivateState('enc_blob_abc', OPENAI_PRIVATE_TARGET);
+    const encodedEnvelope = signature.slice(signature.lastIndexOf(':') + 1);
+    expect(Buffer.from(encodedEnvelope, 'base64url').toString('utf8')).not.toContain('acct-1');
     const msg = [{ role: 'assistant' as const, content: [
-      { type: 'thinking', thinking: 'chain...', signature: 'enc_blob_abc' },
+      { type: 'thinking', thinking: 'chain...', signature },
     ] }];
     // SAFETY: The test fixture defines the asserted runtime shape.
-    const openai = translateMessages(msg, '@ai-sdk/openai') as any[];
+    const openai = translateMessages(
+      msg,
+      '@ai-sdk/openai',
+      false,
+      false,
+      OPENAI_PRIVATE_TARGET,
+    ) as any[];
     expect(openai[0].content[0]).toEqual({
       type: 'reasoning',
       text: 'chain...',
       providerOptions: { openai: { reasoningEncryptedContent: 'enc_blob_abc' } },
+    });
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const wrongTarget = translateMessages(
+      msg,
+      '@ai-sdk/openai',
+      false,
+      false,
+      { ...OPENAI_PRIVATE_TARGET, effort: 'medium' },
+    ) as any[];
+    expect(wrongTarget).toEqual([]);
+  });
+
+  it('drops all foreign-provider thinking from OpenAI-style targets', () => {
+    const msg = [{ role: 'assistant' as const, content: [
+      { type: 'thinking', thinking: 'private', signature: 'anthropic-signature' },
+      { type: 'text', text: 'visible answer' },
+    ] }];
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const openai = translateMessages(
+      msg,
+      '@ai-sdk/openai',
+      false,
+      false,
+      OPENAI_PRIVATE_TARGET,
+    ) as any[];
+    expect(openai[0].content).toEqual([{ type: 'text', text: 'visible answer' }]);
+
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const compatible = translateMessages(
+      msg,
+      '@ai-sdk/openai-compatible',
+      false,
+      false,
+      OPENAI_PRIVATE_TARGET,
+    ) as any[];
+    expect(compatible[0].content).toEqual([{ type: 'text', text: 'visible answer' }]);
+  });
+
+  it('accepts an exact OpenAI envelope on an OpenAI-compatible target', () => {
+    const signature = wrapOpenAiPrivateState('enc_compatible', OPENAI_PRIVATE_TARGET);
+    const msg = [{ role: 'assistant' as const, content: [
+      { type: 'thinking', thinking: 'matching summary', signature },
+    ] }];
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const compatible = translateMessages(
+      msg,
+      '@ai-sdk/openai-compatible',
+      false,
+      false,
+      OPENAI_PRIVATE_TARGET,
+    ) as any[];
+    expect(compatible[0].content[0]).toEqual({
+      type: 'reasoning',
+      text: 'matching summary',
+      providerOptions: { openai: { reasoningEncryptedContent: 'enc_compatible' } },
     });
   });
 
@@ -403,6 +482,62 @@ describe('translateMessages', () => {
     // SAFETY: The test fixture defines the asserted runtime shape.
     const openai = translateMessages(msg, '@ai-sdk/openai') as any[];
     expect(openai[0].content).toEqual([{ type: 'text', text: 'hello' }]);
+  });
+
+  it('keeps tool call/result ids paired while isolating OpenAI tool state', () => {
+    const signature = wrapOpenAiPrivateState('enc_tool', OPENAI_PRIVATE_TARGET);
+    const toolId = `call_1__ts__${Buffer.from(signature).toString('base64url')}`;
+    const messages = [
+      { role: 'assistant' as const, content: [
+        { type: 'tool_use', id: toolId, name: 'Read', input: {} },
+      ] },
+      { role: 'user' as const, content: [
+        { type: 'tool_result', tool_use_id: toolId, content: 'done' },
+      ] },
+    ];
+    annotateToolNames(messages);
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const openai = translateMessages(
+      messages,
+      '@ai-sdk/openai',
+      false,
+      false,
+      OPENAI_PRIVATE_TARGET,
+    ) as any[];
+    expect(openai[0].content[0]).toMatchObject({
+      type: 'tool-call',
+      toolCallId: 'call_1',
+      providerOptions: { openai: { reasoningEncryptedContent: 'enc_tool' } },
+    });
+    expect(openai[1].content[0].toolCallId).toBe('call_1');
+
+    const sanitized = stripOpenAiPrivateStateForAnthropic({
+      model: 'claude-fable',
+      messages,
+    });
+    expect(sanitized.messages[0]!.content).toEqual([
+      expect.objectContaining({ type: 'tool_use', id: 'call_1', name: 'Read' }),
+    ]);
+    expect(sanitized.messages[1]!.content).toEqual([
+      expect.objectContaining({ type: 'tool_result', tool_use_id: 'call_1', content: 'done' }),
+    ]);
+  });
+
+  it('removes OpenAI thinking blocks before native Anthropic dispatch', () => {
+    const signature = wrapOpenAiPrivateState('never-readable', OPENAI_PRIVATE_TARGET);
+    const body = {
+      model: 'claude-fable',
+      messages: [{ role: 'assistant' as const, content: [
+        { type: 'thinking', thinking: 'hidden OpenAI reasoning', signature },
+        { type: 'text', text: 'visible answer' },
+      ] }],
+    };
+    const sanitized = stripOpenAiPrivateStateForAnthropic(body);
+    expect(sanitized.messages[0]!.content).toEqual([
+      { type: 'text', text: 'visible answer' },
+    ]);
+    expect(JSON.stringify(sanitized)).not.toContain('never-readable');
+    expect(JSON.stringify(sanitized)).not.toContain('hidden OpenAI reasoning');
   });
 
   it('maps base64 image blocks to AI SDK 7 file parts', () => {
@@ -1790,9 +1925,38 @@ describe('writeAnthropicStream', () => {
       { type: 'text-start', id: 't1' },
       { type: 'text-delta', id: 't1', text: 'done' },
       { type: 'finish', finishReason: 'stop' },
-    ]);
+    ], 'sol', { openAiPrivateStateTarget: OPENAI_PRIVATE_TARGET });
     const sigDelta = events.find(e => e.event === 'content_block_delta' && e.data.delta.type === 'signature_delta')!;
-    expect(sigDelta.data.delta.signature).toBe('enc_xyz');
+    const signature = sigDelta.data.delta.signature;
+    expect(isOpenAiPrivateStateEnvelope(signature)).toBe(true);
+    expect(unwrapOpenAiPrivateState(signature, OPENAI_PRIVATE_TARGET)).toBe('enc_xyz');
+    expect(unwrapOpenAiPrivateState(signature, {
+      ...OPENAI_PRIVATE_TARGET,
+      accountId: 'different-account',
+    })).toBeUndefined();
+  });
+
+  it('wraps OpenAI tool signatures without changing the raw tool id', async () => {
+    const { events } = await collect([
+      { type: 'start' },
+      {
+        type: 'tool-input-start',
+        id: 'call_9',
+        toolName: 'Read',
+        providerMetadata: { openai: { reasoningEncryptedContent: 'enc_tool_9' } },
+      },
+      { type: 'tool-input-delta', id: 'call_9', delta: '{"path":"x"}' },
+      { type: 'tool-input-end', id: 'call_9' },
+      { type: 'finish', finishReason: 'tool-calls' },
+    ], 'sol', { openAiPrivateStateTarget: OPENAI_PRIVATE_TARGET });
+    const start = events.find(event => event.event === 'content_block_start')!;
+    const split = splitToolUseId(start.data.content_block.id);
+    expect(split.rawId).toBe('call_9');
+    expect(split.thoughtSignature).toBeDefined();
+    expect(unwrapOpenAiPrivateState(
+      split.thoughtSignature!,
+      OPENAI_PRIVATE_TARGET,
+    )).toBe('enc_tool_9');
   });
 });
 
