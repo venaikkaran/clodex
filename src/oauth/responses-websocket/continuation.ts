@@ -312,16 +312,22 @@ export function hasClodexNativeCompactionMarker(payload: JsonObject): boolean {
   return false;
 }
 
+interface AnthropicMessagesBody {
+  messages: object[];
+}
+
 /** Detect a durable OpenAI marker before routing an Anthropic-shaped request. */
-export function hasClodexNativeCompactionMarkerInAnthropicBody(value: JsonValue): boolean {
-  if (!isJsonObject(value) || !Array.isArray(value.messages)) return false;
+export function hasClodexNativeCompactionMarkerInAnthropicBody(value: AnthropicMessagesBody): boolean {
+  if (!Array.isArray(value.messages)) return false;
   return value.messages.some(message => {
-    if (!isJsonObject(message) || message.role !== 'user') return false;
-    const content = message.content;
+    if (!isObject(message) || !('role' in message) || message.role !== 'user') return false;
+    const content = 'content' in message ? message.content : undefined;
     const texts = isString(content)
       ? [content]
       : Array.isArray(content)
-        ? content.flatMap(part => isJsonObject(part) && isString(part.text) ? [part.text] : [])
+        ? content.flatMap(part => (
+            isObject(part) && 'text' in part && isString(part.text) ? [part.text] : []
+          ))
         : [];
     return texts.some(text => (
       text.includes(CLAUDE_COMPACTION_CONTINUATION_PREFIX)

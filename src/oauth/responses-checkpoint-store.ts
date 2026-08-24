@@ -37,7 +37,7 @@ const NATIVE_MARKER_PATTERN = new RegExp(
   + `(${UUID_PATTERN.source.slice(1, -1)})\\. Continue from the attached native context\\.`,
 );
 
-export type StoredResponsesCheckpointRetention = 'cache' | 'locked';
+type StoredResponsesCheckpointRetention = 'cache' | 'locked';
 
 export interface StoredResponsesCheckpointFile {
   checkpointKey: string;

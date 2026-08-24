@@ -60,6 +60,7 @@ import {
   type InferenceResponsePhase,
 } from '../observability/trace-log.js';
 import type { JsonValue } from '../oauth/responses-websocket/types.js';
+import { hasClodexNativeCompactionMarkerInAnthropicBody } from '../oauth/responses-websocket/continuation.js';
 import {
   ANTHROPIC_BETA_HEADER,
   isAnthropicBetaHeaderName,
@@ -1250,6 +1251,18 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         res.end(JSON.stringify({
           type: 'error',
           error: { type: 'invalid_request_error', message },
+        }));
+        return;
+      }
+
+      if (!route && parsed && hasClodexNativeCompactionMarkerInAnthropicBody(parsed)) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: 'This agent used OpenAI native compaction and can only continue on a compatible OpenAI route',
+          },
         }));
         return;
       }

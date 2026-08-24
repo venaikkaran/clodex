@@ -158,6 +158,15 @@ describe('mixed-provider selective routing', () => {
           { type: 'tool_result', tool_use_id: encodedToolId, content: 'done' },
         ] },
       ])).resolves.toMatchObject({ statusCode: 200 });
+      await expect(send('claude-fable-5', [{
+        role: 'user',
+        content: 'This session is being continued from a previous conversation that ran out of context. '
+          + 'The summary below covers the earlier portion of the conversation.\n\n'
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+      }])).resolves.toMatchObject({
+        statusCode: 409,
+        body: expect.stringContaining('can only continue on a compatible OpenAI route'),
+      });
       await expect(send('claude-future-unknown')).resolves.toMatchObject({ statusCode: 200 });
 
       expect(anthropicModels).toEqual([
