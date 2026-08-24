@@ -78,6 +78,7 @@ import {
 import { tcpListenerUrlHost } from '../transport/listener-ready.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
 import { canonicalAnthropicBaseUrl } from '../registry/url-security.js';
+import { NATIVE_CONTEXT_HEADER } from '../runtime/wrapper-env.js';
 
 export interface ServerOptions {
   host: string;
@@ -101,6 +102,8 @@ export interface ServerOptions {
   webSocketDiagnosticsLogPath?: string;
   /** Snapshotted global unsupported-effort behavior for this server process. */
   effortPolicy?: UnsupportedEffortPolicy;
+  /** Local wrapper capability required before this endpoint owns compaction. */
+  nativeContextToken?: string;
 }
 
 export interface ServerHandle {
@@ -346,6 +349,8 @@ async function handleAnthropicMessages(
   const requestId = randomUUID();
   const claudeSessionIdHeader = req.headers.get('x-claude-code-session-id') ?? undefined;
   const claudeAgentIdHeader = req.headers.get('x-claude-code-agent-id') ?? undefined;
+  const nativeContextOwner = options.nativeContextToken !== undefined
+    && req.headers.get(NATIVE_CONTEXT_HEADER) === options.nativeContextToken;
   const claudeSessionId = extractClaudeSessionId(body, claudeSessionIdHeader);
   if (options.webSocketDiagnosticsLogPath) {
     const diagnosticBody = diagnosticRecord(body);
@@ -507,7 +512,8 @@ async function handleAnthropicMessages(
     }
     const openAiOAuth = model.npm === '@ai-sdk/openai' && model.authType === 'oauth';
     const estimatedInputTokens = estimateAnthropicInputTokens(body);
-    const forceCompaction = openAiOAuth
+    const forceCompaction = nativeContextOwner
+      && openAiOAuth
       && isClaudeCodeCompactRequest(body);
     let params: ReturnType<typeof sdkTranslateRequest>;
     try {
@@ -639,6 +645,7 @@ async function handleAnthropicMessages(
           model.npm!,
           model.apiBaseUrl,
           apiKey,
+          nativeContextOwner,
           options.webSocketDiagnosticsLogPath,
         );
         await sendSdkResponse(languageModel);
@@ -702,6 +709,7 @@ async function getOrInitLanguageModel(
   npm: string,
   baseURL: string | undefined,
   apiKey: string,
+  nativeContextOwner: boolean,
   webSocketDiagnosticsLogPath?: string,
 ): Promise<LanguageModel> {
   const cacheKey = [
@@ -710,6 +718,7 @@ async function getOrInitLanguageModel(
     upstreamModelId(model),
     npm,
     baseURL ?? '',
+    nativeContextOwner ? 'native-context' : 'client-context',
   ].join('\x1f');
   let cached = modelCache.get(cacheKey);
   if (!cached || cached.apiKey !== apiKey) {
@@ -724,7 +733,8 @@ async function getOrInitLanguageModel(
       headers: model.headers,
       useResponsesLite: model.useResponsesLite,
       compatibility: model.compatibility,
-      openAiCompactThreshold: model.authType === 'oauth'
+      openAiCompactThreshold: nativeContextOwner
+        && model.authType === 'oauth'
         && supportsOpenAiNativeCompaction(upstreamModelId(model), model.useResponsesLite)
         ? resolveOpenAiCompactionThreshold(model.contextWindow)
         : undefined,

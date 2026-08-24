@@ -19,6 +19,7 @@ import {
 let tempHome: string;
 type RuntimeEnvironment = { CLODEX_HOME: string };
 let env: RuntimeEnvironment;
+const nativeContextToken = 'native-context-token-1234567890abcdef';
 
 beforeEach(() => {
   tempHome = mkdtempSync(join(tmpdir(), 'clodex-runtime-test-'));
@@ -65,8 +66,12 @@ describe('server runtime state file', () => {
 
   it('round-trips proxy and endpoint records through register and read', () => {
     const alwaysAlive = { isAlive: () => true };
-    const proxy = proxyState({ pid: 999998, nativeContextOwner: true });
-    const endpoint = endpointState({ pid: 999999, nativeContextOwner: false });
+    const proxy = proxyState({ pid: 999998, nativeContextOwner: false });
+    const endpoint = endpointState({
+      pid: 999999,
+      nativeContextOwner: true,
+      nativeContextToken,
+    });
     registerServerRuntimeState(proxy, env, alwaysAlive);
     registerServerRuntimeState(endpoint, env, alwaysAlive);
 
@@ -164,6 +169,20 @@ describe('parseServerRuntimeStates', () => {
     expect(parseServerRuntimeStates(JSON.stringify({
       ...proxyState(),
       nativeContextOwner: 'yes',
+    }))).toEqual([]);
+    expect(parseServerRuntimeStates(JSON.stringify({
+      ...endpointState(),
+      nativeContextOwner: true,
+    }))).toEqual([]);
+    expect(parseServerRuntimeStates(JSON.stringify({
+      ...endpointState(),
+      nativeContextOwner: false,
+      nativeContextToken,
+    }))).toEqual([]);
+    expect(parseServerRuntimeStates(JSON.stringify({
+      ...endpointState(),
+      nativeContextOwner: true,
+      nativeContextToken: 'too-short',
     }))).toEqual([]);
   });
 

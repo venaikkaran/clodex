@@ -25,7 +25,6 @@ import type { BuiltinModelOverrides } from '../types.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
-import { catalogSupportsOpenAiNativeCompaction } from '../oauth/responses-compaction.js';
 
 export interface LoadedHttpProxyRoutes extends HttpProxyRouteResult {
   favoriteCount: number;
@@ -169,7 +168,7 @@ export function buildConfiguredHttpProxyOptions(
   return {
     host: '127.0.0.1',
     port,
-    routes: loaded.routes,
+    routes: loaded.routes.map(route => ({ ...route, nativeCompaction: false })),
     modelAliases: loaded.aliases,
     reservedModelIds: [...new Set([
       ...loaded.aliases.flatMap(alias => alias.sourceNames ?? []),
@@ -312,7 +311,9 @@ export async function runHttpProxyServerCommand(
         message => console.log(pc.yellow(`  ${message}`)),
         normalizeRouteLookupId,
       ),
-      nativeContextOwner: catalogSupportsOpenAiNativeCompaction(loaded.routes),
+      // Proxy mode always permits ordinary Anthropic passthrough, so Claude
+      // must retain its process-wide context lifecycle.
+      nativeContextOwner: false,
       startedAt: new Date().toISOString(),
     });
   }

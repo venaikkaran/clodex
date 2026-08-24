@@ -19,6 +19,7 @@ import {
 const REQUIRE_SERVER_ENV = 'CLODEX_REQUIRE_SERVER';
 const LAUNCH_TICKET_ENV = 'CLODEX_LAUNCH_TICKET';
 export const LAUNCH_TICKET_HEADER = 'x-clodex-launch-ticket';
+export const NATIVE_CONTEXT_HEADER = 'x-clodex-native-context-token';
 export const CLAUDE_STREAM_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 /** Enable Claude's native /fast UI for a Clodex child without changing global settings. */
@@ -123,6 +124,11 @@ export function computeWrapperEnv(
 
   delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
   if (state.nativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+  setAnthropicCustomHeader(
+    env,
+    NATIVE_CONTEXT_HEADER,
+    state.mode === 'endpoint' ? state.nativeContextToken : undefined,
+  );
 
   if (state.mode === 'proxy') {
     // Selective MITM: claude keeps its own Anthropic credentials; the proxy

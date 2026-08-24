@@ -230,8 +230,11 @@ describe('runServerCommand', () => {
     process.emit('SIGINT');
 
     await expect(result).resolves.toBe(0);
+    const nativeContextToken = state.startServerOptions.nativeContextToken;
+    expect(nativeContextToken).toEqual(expect.any(String));
     expect(discovery.register).toHaveBeenCalledWith(expect.objectContaining({
       nativeContextOwner: true,
+      nativeContextToken,
     }));
   });
 
@@ -270,8 +273,10 @@ describe('runServerCommand', () => {
     process.emit('SIGINT');
 
     await expect(result).resolves.toBe(0);
+    expect(state.startServerOptions.nativeContextToken).toBeUndefined();
     expect(discovery.register).toHaveBeenCalledWith(expect.objectContaining({
       nativeContextOwner: false,
+      nativeContextToken: undefined,
     }));
   });
 

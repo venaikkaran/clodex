@@ -46,6 +46,8 @@ export interface ServerRuntimeState {
   pid: number;
   /** True only when every selectable route uses Clodex native compaction. */
   nativeContextOwner?: boolean;
+  /** Local capability sent by wrappers to prove request-scoped ownership. */
+  nativeContextToken?: string;
   /** Proxy mode only: absolute path to the CA bundle a client must trust. */
   caPath?: string;
   /** Built-in remaps validated against this process's immutable route table. */
@@ -111,7 +113,20 @@ function parseServerRuntimeRecord(value: JsonValue): ServerRuntimeState | null {
   const startedAt = isString(record['startedAt']) ? record['startedAt'] : '';
   const nativeContextOwner = record['nativeContextOwner'];
   if (nativeContextOwner !== undefined && !isBoolean(nativeContextOwner)) return null;
-  const ownership = nativeContextOwner === undefined ? {} : { nativeContextOwner };
+  const nativeContextToken = record['nativeContextToken'];
+  let ownership: Pick<ServerRuntimeState, 'nativeContextOwner' | 'nativeContextToken'> = {};
+  if (nativeContextOwner === true) {
+    if (
+      !isString(nativeContextToken)
+      || nativeContextToken.length < 32
+      || nativeContextToken.length > 128
+      || !/^[A-Za-z0-9._~-]+$/.test(nativeContextToken)
+    ) return null;
+    ownership = { nativeContextOwner, nativeContextToken };
+  } else {
+    if (nativeContextToken !== undefined) return null;
+    if (nativeContextOwner === false) ownership = { nativeContextOwner };
+  }
 
   const caPath = record['caPath'];
   const builtinModelOverrides = parseBuiltinModelOverrides(record['builtinModelOverrides']);

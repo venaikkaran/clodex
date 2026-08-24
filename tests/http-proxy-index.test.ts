@@ -14,6 +14,8 @@ import {
 } from '../src/http-proxy/index.js';
 import type { ProxyRoute } from '../src/proxy/index.js';
 import { flushTraceLogs, getInferenceRequestLogPath } from '../src/observability/trace-log.js';
+import { readLiveServerRuntimeState } from '../src/runtime/server-runtime.js';
+import { computeWrapperEnv } from '../src/runtime/wrapper-env.js';
 import { waitForCondition } from './test-helpers.js';
 
 async function readFlushedLog(path: string): Promise<string> {
@@ -42,7 +44,40 @@ describe('HTTP proxy startup model list', () => {
     expect(lines[1]).toContain('GPT-5.6 Sol (OpenAI (ChatGPT)) (272K context)');
   });
 
-  it('records the standalone proxy server start and clean shutdown lifecycle', async () => {
+  it('disables adapter compaction because proxy mode also permits Anthropic passthrough', () => {
+    const route: ProxyRoute = {
+      aliasId: 'clodex:openai-oauth:gpt-5.6-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'GPT-5.6 Sol (OpenAI (ChatGPT))',
+      upstreamUrl: '',
+      apiKey: 'oauth-token',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai',
+      providerId: 'openai-oauth',
+      authType: 'oauth',
+      contextWindow: 400_000,
+    };
+    const loaded: LoadedHttpProxyRoutes = {
+      routes: [route],
+      aliases: [],
+      unavailable: [],
+      unsupported: [],
+      unavailableAliases: [],
+      favoriteCount: 1,
+    };
+
+    const options = buildConfiguredHttpProxyOptions(
+      loaded,
+      17645,
+      false,
+      '/tmp/inference.jsonl',
+    );
+
+    expect(options.routes).toEqual([{ ...route, nativeCompaction: false }]);
+    expect(route.nativeCompaction).toBeUndefined();
+  });
+
+  it('keeps Claude compaction for direct wrappers and records the proxy lifecycle', async () => {
     const home = mkdtempSync(join(tmpdir(), 'clodex-proxy-lifecycle-'));
     const previousHome = process.env['CLODEX_HOME'];
     process.env['CLODEX_HOME'] = home;
@@ -51,7 +86,7 @@ describe('HTTP proxy startup model list', () => {
     let requestShutdown!: () => void;
     const shutdownSignal = new Promise<void>(resolve => { requestShutdown = resolve; });
     let shutdownRequested = false;
-    const result = runHttpProxyServerCommand(false, false, 0, true, shutdownSignal);
+    const result = runHttpProxyServerCommand(false, false, 0, false, shutdownSignal);
 
     try {
       await waitForCondition(() => {
@@ -59,6 +94,22 @@ describe('HTTP proxy startup model list', () => {
           expect.stringContaining('clodex proxy-mode server running'),
         );
       }, { timeout: 5_000 });
+      let runtime = readLiveServerRuntimeState({ CLODEX_HOME: home });
+      await waitForCondition(() => {
+        runtime = readLiveServerRuntimeState({ CLODEX_HOME: home });
+        expect(runtime).not.toBeNull();
+      });
+      const wrapperEnv = computeWrapperEnv({
+        CLODEX_NATIVE_CONTEXT_OWNER: '1',
+      }, runtime);
+      expect(runtime).toMatchObject({
+        mode: 'proxy',
+        nativeContextOwner: false,
+      });
+      expect(wrapperEnv['CLODEX_NATIVE_CONTEXT_OWNER']).toBeUndefined();
+      expect(wrapperEnv['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(wrapperEnv['HTTPS_PROXY']).toContain('127.0.0.1');
+
       shutdownRequested = true;
       requestShutdown();
       await expect(result).resolves.toBe(0);

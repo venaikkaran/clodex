@@ -14,6 +14,7 @@ import { withResponsesWebSocketDiagnosticContext } from '../src/oauth/responses-
 import { flushTraceLogs } from '../src/observability/trace-log.js';
 import { asMocked, requireTcpAddress, waitForCondition } from './test-helpers.js';
 import { ANTHROPIC_X_API_KEY_ONLY_AUTH_MODE } from '../src/anthropic-auth-mode.js';
+import { NATIVE_CONTEXT_HEADER } from '../src/runtime/wrapper-env.js';
 
 async function readFlushedLog(path: string): Promise<string> {
   await flushTraceLogs(path);
@@ -724,17 +725,18 @@ it('logs inference routing metadata without request content', async () => {
     });
   });
 
-  it('injects the opt-in native-compaction threshold in endpoint mode', async () => {
+  it('enables endpoint native compaction only for a wrapper capability', async () => {
     process.env.CLODEX_OPENAI_COMPACTION = '1';
     delete process.env.CLODEX_OPENAI_COMPACT_THRESHOLD;
     asMocked(resolveProviderCredential).mockResolvedValue('oauth-token');
+    const nativeContextToken = 'native-context-token-1234567890abcdef';
     const catalog = createGatewayModelCatalog([{
       id: 'gpt-5.6-sol',
       name: 'GPT-5.6 Sol',
       isFree: false,
       brand: 'OpenAI',
-      providerId: 'oauth-provider',
-      sourceBackend: 'oauth-provider',
+      providerId: 'openai-oauth',
+      sourceBackend: 'openai-oauth',
       modelFormat: 'openai',
       npm: '@ai-sdk/openai',
       authType: 'oauth',
@@ -742,25 +744,105 @@ it('logs inference routing metadata without request content', async () => {
       apiKey: 'launch-token',
       contextWindow: 272_000,
     }]);
+    const server = await startTestServer({
+      host: '0.0.0.0',
+      serverPassword: 'network-password',
+      catalog,
+      nativeContextToken,
+    });
+    const messagesUrl = `${server.url.replace('0.0.0.0', '127.0.0.1')}/anthropic/v1/messages`;
+
+    const arbitraryResponse = await fetch(messagesUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        authorization: 'Bearer network-password',
+      },
+      body: JSON.stringify({
+        model: 'anthropic-openai-oauth__gpt-5.6-sol',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(arbitraryResponse.status).toBe(200);
+    expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      openAiCompactThreshold: undefined,
+    }));
+
+    const wrappedResponse = await fetch(messagesUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        authorization: 'Bearer network-password',
+        [NATIVE_CONTEXT_HEADER]: nativeContextToken,
+      },
+      body: JSON.stringify({
+        model: 'anthropic-openai-oauth__gpt-5.6-sol',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(wrappedResponse.status).toBe(200);
+    expect(createLanguageModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      openAiCompactThreshold: 244_800,
+    }));
+    expect(createLanguageModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a compatible route off when the endpoint catalog has no owner capability', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '1';
+    asMocked(resolveProviderCredential).mockResolvedValue('oauth-token');
+    const catalog = createGatewayModelCatalog([
+      {
+        id: 'gpt-5.6-sol',
+        name: 'GPT-5.6 Sol',
+        isFree: false,
+        brand: 'OpenAI',
+        providerId: 'openai-oauth',
+        sourceBackend: 'openai-oauth',
+        modelFormat: 'openai',
+        npm: '@ai-sdk/openai',
+        authType: 'oauth',
+        authRef: TEST_HELPER_REF,
+        apiKey: 'launch-token',
+        contextWindow: 272_000,
+      },
+      {
+        id: 'gpt-5.6-terra',
+        name: 'GPT-5.6 Terra',
+        isFree: false,
+        brand: 'OpenAI',
+        providerId: 'openai-oauth',
+        sourceBackend: 'openai-oauth',
+        modelFormat: 'openai',
+        npm: '@ai-sdk/openai',
+        authType: 'oauth',
+        authRef: TEST_HELPER_REF,
+        apiKey: 'launch-token',
+        contextWindow: 272_000,
+      },
+    ]);
     const server = await startTestServer({ catalog });
 
     const response = await fetch(`${server.url}/anthropic/v1/messages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        [NATIVE_CONTEXT_HEADER]: 'forged-native-context-token-1234567890',
+      },
       body: JSON.stringify({
-        model: 'anthropic-oauth-provider__gpt-5.6-sol',
+        model: 'anthropic-openai-oauth__gpt-5.6-sol',
         messages: [{ role: 'user', content: 'hi' }],
       }),
     });
 
     expect(response.status).toBe(200);
     expect(createLanguageModel).toHaveBeenCalledWith(expect.objectContaining({
-      openAiCompactThreshold: 244_800,
+      openAiCompactThreshold: undefined,
     }));
   });
 
   it('passes Claude compact requests through to the Responses transport context', async () => {
     asMocked(resolveProviderCredential).mockResolvedValue('oauth-token');
+    const nativeContextToken = 'native-context-token-1234567890abcdef';
     const catalog = createGatewayModelCatalog([{
       id: 'gpt-5.6-sol',
       name: 'GPT-5.6 Sol',
@@ -774,11 +856,14 @@ it('logs inference routing metadata without request content', async () => {
       authRef: TEST_HELPER_REF,
       apiKey: 'launch-token',
     }]);
-    const server = await startTestServer({ catalog });
+    const server = await startTestServer({ catalog, nativeContextToken });
 
     const response = await fetch(`${server.url}/anthropic/v1/messages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        [NATIVE_CONTEXT_HEADER]: nativeContextToken,
+      },
       body: JSON.stringify({
         model: 'anthropic-oauth-provider__gpt-5.6-sol',
         messages: [{

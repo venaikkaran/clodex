@@ -1,5 +1,6 @@
 import pc from 'picocolors';
 import { networkInterfaces } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import * as p from '@clack/prompts';
 import { relayIntro } from '../ui/prompts.js';
 import {
@@ -514,6 +515,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
     useResponsesLite: model.useResponsesLite,
     contextWindow: model.contextWindow,
   })));
+  const nativeContextToken = nativeContextOwner ? randomUUID() : undefined;
   const server = await startServer({
     host,
     port: options.port ?? DEFAULT_SERVER_PORT,
@@ -525,6 +527,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
     inferenceLogPath,
     webSocketDiagnosticsLogPath,
     effortPolicy: routingPreferences.effortPolicy,
+    nativeContextToken,
   });
 
   console.log('');
@@ -570,6 +573,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
       pid: process.pid,
       builtinModelOverrides,
       nativeContextOwner,
+      nativeContextToken,
       startedAt: new Date().toISOString(),
     });
   }

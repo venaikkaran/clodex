@@ -8,6 +8,7 @@ import {
   CLAUDE_STREAM_IDLE_TIMEOUT_MS,
   LAUNCH_TICKET_HEADER,
   LOCAL_GATEWAY_API_KEY,
+  NATIVE_CONTEXT_HEADER,
   setAnthropicCustomHeader,
   wrapperRequiresServer,
 } from '../src/runtime/wrapper-env.js';
@@ -140,6 +141,7 @@ describe('computeWrapperEnv', () => {
       port: 4242,
       pid: process.pid,
       nativeContextOwner: true,
+      nativeContextToken: 'native-context-token-1234567890abcdef',
       startedAt: '2026-07-20T00:00:00.000Z',
     });
     const unowned = computeWrapperEnv({
@@ -155,6 +157,9 @@ describe('computeWrapperEnv', () => {
     });
 
     expect(owned['CLODEX_NATIVE_CONTEXT_OWNER']).toBe('1');
+    expect(owned['ANTHROPIC_CUSTOM_HEADERS']).toBe(
+      `${NATIVE_CONTEXT_HEADER}: native-context-token-1234567890abcdef`,
+    );
     expect(unowned['CLODEX_NATIVE_CONTEXT_OWNER']).toBeUndefined();
   });
 
