@@ -12,13 +12,13 @@
 // from-scratch reimplementation with a different patch mechanism and an added
 // per-model context window patch.
 //
-// The ALIAS is the model's identity inside the binary: for any entry that
-// defines one, the alias (not the canonical `clodex:<provider>:<model>` id) is
-// what lands in the Agent-tool enum, the known-alias validator, the /model
-// picker, and the context-window table — so `model: sol` in agent/skill
-// frontmatter validates. Entries with no alias fall back to their canonical id
-// as the identity (they still join the enum, validator, and context table, but
-// skip the resolver and /model picker patches).
+// Each ALIAS is a model identity inside the binary: for any entry that defines
+// one or more, every alias (not the canonical `clodex:<provider>:<model>` id) is
+// added to the Agent-tool enum, known-alias validator, /model picker, and
+// context-window table — so `model: sol` in agent/skill frontmatter validates.
+// Entries with no alias fall back to their canonical id as the identity (they
+// still join the enum, validator, and context table, but skip the resolver and
+// /model picker patches).
 
 import { isReservedModelAlias } from '../models/aliases.js';
 import {
@@ -37,9 +37,12 @@ import {
  * and never receive the new transforms, silently. `tests/patcher.test.ts` pins a
  * hash of this file to force that decision to be made rather than forgotten.
  */
-export const PATCH_TRANSFORMS_VERSION = 14;
+export const PATCH_TRANSFORMS_VERSION = 15;
 
 export interface PatchScriptModelEntry {
+  /** Ordered native identities for this model. */
+  aliases?: string[];
+  /** Legacy internal input accepted while callers migrate to `aliases`. */
   alias?: string;
   context?: number;
   /** Human label for the /model picker, e.g. `GPT-5.6 Sol (OpenAI (ChatGPT))`. */
@@ -55,6 +58,14 @@ export interface PatchScriptEffort {
 
 /** Real model id (e.g. `clodex:openai-oauth:gpt-5.6-sol`) → alias/context. */
 export type PatchScriptModelConfig = Record<string, PatchScriptModelEntry>;
+
+/** Ordered aliases carried by a patch entry, normalized like saved aliases. */
+export function patchEntryAliases(entry: PatchScriptModelEntry): string[] {
+  return [
+    ...(entry.alias === undefined ? [] : [entry.alias]),
+    ...(entry.aliases ?? []),
+  ].map(alias => alias.trim().toLowerCase());
+}
 
 const NATIVE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const BASE_EFFORT_LEVELS = ['low', 'medium', 'high'] as const;
@@ -194,10 +205,10 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
   const MODEL_CONFIG = config;
 
   // ---- derive helpers ------------------------------------------------------
-  // alias -> model id (only for entries that define an alias)
+  // alias -> model id (only for entries that define aliases)
   const ALIAS_TO_ID: Record<string, string> = Object.create(null);
-  // The name Claude Code knows a model by: its alias when it has one, else its
-  // canonical id. This single value is used for the Agent-tool enum, the
+  // The names Claude Code knows a model by: every alias when it has any, else
+  // its canonical id. These values are used for the Agent-tool enum, the
   // known-alias validator, the /model picker value, and the context-window table,
   // so the name the binary validates == the name it sends upstream == the name
   // the proxy echoes back == the key its context window is stored under.
@@ -231,30 +242,43 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
 
   for (const [id, value] of Object.entries(MODEL_CONFIG)) {
     const spec: PatchScriptModelEntry = value;
-    if (spec.alias !== undefined) {
-      const rawAlias = spec.alias.trim();
+    if (spec.aliases !== undefined && !Array.isArray(spec.aliases)) {
+      fail('clodex patch: aliases for "' + id + '" must be an array');
+    }
+    const rawAliases = [
+      ...(spec.alias === undefined ? [] : [spec.alias]),
+      ...(spec.aliases ?? []),
+    ];
+    const aliases: string[] = [];
+    for (const raw of rawAliases) {
+      const rawAlias = raw.trim();
       const a = rawAlias.toLowerCase();
       if (!/^[a-z0-9][a-z0-9._-]*(\[1m\])?$/.test(a)) {
-        fail('clodex patch: alias "' + spec.alias + '" is not a safe lowercase alias');
+        fail('clodex patch: alias "' + raw + '" is not a safe lowercase alias');
       }
       if (isReservedModelAlias(a)) {
         fail('clodex patch: reserved alias "' + a + '" cannot be reassigned');
       }
+      if (ALIAS_TO_ID[a] !== undefined) {
+        fail('clodex patch: alias "' + a + '" is configured more than once');
+      }
       ALIAS_TO_ID[a] = id;
+      aliases.push(a);
       IDENTITIES.push(a);
       if (spec.display) DISPLAY_BY_IDENTITY[a] = spec.display;
-    } else {
+    }
+    if (aliases.length === 0) {
       IDENTITIES.push(id);
       if (spec.display) DISPLAY_BY_IDENTITY[id] = spec.display;
     }
-    if (spec.alias !== undefined) {
-      registerCapabilityKeys(spec.alias);
+    for (const alias of aliases) {
+      registerCapabilityKeys(alias);
     }
     registerCapabilityKeys(id);
     if (id.startsWith('clodex:openai-oauth:')) {
       const upstreamId = id.slice('clodex:openai-oauth:'.length);
-      if (spec.alias !== undefined) {
-        for (const key of capabilityKeys(spec.alias)) FAST_MODE_KEYS.add(key);
+      for (const alias of aliases) {
+        for (const key of capabilityKeys(alias)) FAST_MODE_KEYS.add(key);
       }
       for (const key of capabilityKeys(id)) FAST_MODE_KEYS.add(key);
       for (const key of capabilityKeys(upstreamId)) FAST_MODE_KEYS.add(key);
@@ -268,12 +292,12 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       // A [1m] suffix hard-codes 1M upstream (and sends the context-1m beta header
       // + raises the media cap). An explicit context on a [1m] model would win via
       // PATCH 7 while those side effects silently stayed on — so reject it.
-      if (/\[1m\]/i.test(spec.alias ?? '') || /\[1m\]/i.test(id)) {
+      if (aliases.some(alias => /\[1m\]/i.test(alias)) || /\[1m\]/i.test(id)) {
         fail(
-          'clodex patch: "' + id + '" sets context but keeps the [1m] suffix — drop the suffix from both the id and the alias'
+          'clodex patch: "' + id + '" sets context but keeps the [1m] suffix — drop the suffix from the id and every alias'
         );
       }
-      if (spec.alias !== undefined) CONTEXT_BY_KEY[spec.alias.trim().toLowerCase()] = n;
+      for (const alias of aliases) CONTEXT_BY_KEY[alias] = n;
       CONTEXT_BY_KEY[id.trim().toLowerCase()] = n;
     }
 
@@ -284,8 +308,8 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
           `clodex patch: effort for "${id}" must include low, medium, and high with a native default`,
         );
       }
-      if (spec.alias !== undefined) {
-        for (const key of capabilityKeys(spec.alias)) {
+      for (const alias of aliases) {
+        for (const key of capabilityKeys(alias)) {
           EFFORT_BY_KEY[key] = effort;
         }
       }

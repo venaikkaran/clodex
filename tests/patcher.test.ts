@@ -49,6 +49,22 @@ const tweakccMocks = createHoisted(() => ({
 vi.mock('tweakcc', () => tweakccMocks);
 
 describe('buildPatchModelConfig', () => {
+  it('preserves distinct aliases that intentionally share one target', () => {
+    const { config, rejectedAliases } = buildPatchModelConfig(
+      [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      [
+        { name: 'sol', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { name: 'work', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+        { name: 'review', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+      ],
+      () => ({ contextWindow: 272_000, displayName: 'GPT-5.6 Sol (OpenAI)' }),
+    );
+
+    expect(config['clodex:openai-oauth:gpt-5.6-sol']?.aliases)
+      .toEqual(['sol', 'work', 'review']);
+    expect(rejectedAliases).toEqual([]);
+  });
+
   const favorites = [
     { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     { providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' },
@@ -480,8 +496,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 14,
-      digest: 'd0b8f7ba866f20e39dde06a7bb59d7991802e571ff72a268ad3e607aa2e0739b',
+      version: 15,
+      digest: 'be893b862c5ad7a7384d5e812bba03ccfce331fb5ef243ee5ceb940658ddd262',
     });
   });
 });
@@ -1231,6 +1247,31 @@ const config = {
     // list (it survives only as an extra key in the context table).
     expect(out).not.toMatch(/\.enum\(\[[^\]]*gpt-5\.6-sol/);
     expect(out).not.toMatch(/KNOWN=\[[^\]]*gpt-5\.6-sol/);
+  });
+
+  it('patches every alias that shares one model target', () => {
+    const shared = {
+      'clodex:openai-oauth:gpt-5.6-sol': {
+        aliases: ['sol', 'work', 'review'],
+        context: 272_000,
+        display: 'GPT-5.6 Sol (OpenAI (ChatGPT))',
+        effort: {
+          levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          defaultLevel: 'high',
+        },
+      },
+    };
+    const out = runPatchScript(shared);
+
+    expect(out).toContain('.enum(["sonnet","opus","haiku","fable","sol","work","review"])');
+    for (const alias of shared['clodex:openai-oauth:gpt-5.6-sol'].aliases) {
+      expect(out).toContain(`case"${alias}":return "${alias}";`);
+      expect(out).toContain(`value:"${alias}"`);
+      expect(executeContextClassification(out, alias)).not.toBe('unknown-model');
+      expect(executeUnknownModelWarning(out, alias)).toEqual([]);
+      expect(executeCapability(out, 'eqe', alias, false)).toBe(true);
+      expect(executeDefaultEffort(out, alias, 'medium')).toBe('high');
+    }
   });
 
   it('patches minified enum helper syntax without rewriting the helper', () => {
