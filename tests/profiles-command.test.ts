@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,18 @@ afterEach(() => {
 });
 
 describe('clodex profiles', () => {
+  it('explains that changed built-in remaps require a new launch', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(await runProfilesCommand(['--help'])).toBe(0);
+      expect(output).toHaveBeenCalledWith(expect.stringContaining(
+        'Changed built-in\nremaps require a new claudex launch because the child environment is fixed.',
+      ));
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it('validates and canonicalizes profile names', () => {
     expect(validateProfileName(' Work ')).toBe('work');
     expect(() => validateProfileName('bad name')).toThrow('Invalid profile name');

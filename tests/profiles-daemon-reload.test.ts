@@ -81,7 +81,7 @@ describe('profile daemon reload', () => {
       expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
       expect(loadPreferences().modelAliases).toEqual(profile.modelAliases);
       expect(warning).toHaveBeenCalledWith(
-        'Applying a profile reloads a running persistent daemon and can change the next request in its existing Claude sessions. Standalone servers keep their startup snapshot.',
+        'Applying a profile reloads a running daemon. Existing Claude sessions can use changed routes for names they already know. Changed built-in remaps require a new claudex launch because the child environment is fixed.',
       );
     } finally {
       warning.mockRestore();

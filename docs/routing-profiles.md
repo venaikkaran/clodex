@@ -42,10 +42,11 @@ it never falls back to Sol or another default.
 Clodex validates remaps against the route table a daemon or server loaded at
 startup. A stale target stays reserved and returns a clear error until the
 route is restored or the remap is removed. Applying a profile restarts a
-running persistent daemon and waits for its replacement. Existing daemon-backed
-Claude sessions reconnect to that replacement, so their next completed turn can
-use the new routing. Do not apply a profile while a model response or tool call
-is still running.
+running persistent daemon and waits for its replacement. Existing Claude
+sessions can use route or alias changes for names already available to that
+process. Changed built-in remaps require a new `claudex` launch because Claude
+Code receives those remap environment variables only at startup. Do not apply a
+profile while a model response or tool call is still running.
 
 A standalone server keeps its startup snapshot until restarted. If a daemon
 reload fails, the command reports failure but leaves the profile applied;

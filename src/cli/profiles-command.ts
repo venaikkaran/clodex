@@ -136,9 +136,10 @@ ${pc.bold('Usage:')}
   clodex profiles show <name>     show a saved snapshot
   clodex profiles delete <name>   delete a saved snapshot
 
-Applying a profile reloads a running persistent daemon. Existing daemon-backed
-Claude sessions can use the new routing on their next request. Standalone
-servers keep their startup snapshot until restarted.`;
+Applying a profile reloads a running persistent daemon. Existing Claude
+sessions can use changed routes for names they already know. Changed built-in
+remaps require a new claudex launch because the child environment is fixed.
+Standalone servers keep their startup snapshot until restarted.`;
 }
 
 export async function runProfilesCommand(args: string[]): Promise<number> {
@@ -214,7 +215,7 @@ export async function runProfilesCommand(args: string[]): Promise<number> {
     const result = await applyModelProfile(name);
     if (result.status === 'missing') return reportMissing();
     p.log.success(`Applied profile "${name}": ${aliasSummary(result.profile)}`);
-    p.log.warn('Applying a profile reloads a running persistent daemon and can change the next request in its existing Claude sessions. Standalone servers keep their startup snapshot.');
+    p.log.warn('Applying a profile reloads a running daemon. Existing Claude sessions can use changed routes for names they already know. Changed built-in remaps require a new claudex launch because the child environment is fixed.');
     return 0;
   }
 
