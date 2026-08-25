@@ -497,7 +497,7 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
       version: 15,
-      digest: 'be893b862c5ad7a7384d5e812bba03ccfce331fb5ef243ee5ceb940658ddd262',
+      digest: 'a5c468e6097bab24e5b9ddd30b5345745bcef9b4bc5ab7680f37ecf54a436d50',
     });
   });
 });
@@ -1712,12 +1712,14 @@ const config = {
     try {
       delete process.env.CLODEX_CLAUDE_FAST_MODE;
       expect(isFastModel('sol')).toBe(false);
+      expect(isFastModel('claude-opus-4-8-20260601')).toBe(true);
       process.env.CLODEX_CLAUDE_FAST_MODE = '1';
       expect(isFastModel('sol')).toBe(true);
       expect(isFastModel('sol[1m]')).toBe(true);
       expect(isFastModel('gpt-5.6-sol[1m]')).toBe(true);
       expect(isFastModel('clodex:openai-oauth:gpt-5.6-sol')).toBe(true);
       expect(isFastModel('clodex:openai:mystery')).toBe(false);
+      expect(isFastModel('claude-opus-4-8-20260601')).toBe(false);
     } finally {
       if (previous === undefined) delete process.env.CLODEX_CLAUDE_FAST_MODE;
       else process.env.CLODEX_CLAUDE_FAST_MODE = previous;

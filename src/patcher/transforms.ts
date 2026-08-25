@@ -854,7 +854,7 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       (_m, head, _predicate, _fastEnabled, _model, _defaultModel, normalized, _normalize, body) =>
         head + '/*ccpatch:fast-model*/var _ccf=Object.assign(Object.create(null),'
         + JSON.stringify(fastVerdicts) + ')[String(' + normalized
-        + '||"").trim().toLowerCase()];if(_ccf!==void 0&&' + envGate + ')return _ccf;'
+        + '||"").trim().toLowerCase()];if(' + envGate + ')return _ccf===!0;'
         + body,
       { marker: '/*ccpatch:fast-model*/', required: true },
     );
