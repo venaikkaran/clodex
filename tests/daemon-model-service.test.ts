@@ -221,6 +221,7 @@ describe('daemon Claude model service', () => {
       ]),
       'clodex:openai-oauth:gpt-5.6-sol',
       [],
+      [],
     );
     expect(catalogChanged).toHaveBeenCalledWith(expect.objectContaining({
       routes: expect.arrayContaining([
@@ -241,6 +242,12 @@ describe('daemon Claude model service', () => {
     });
 
     await state.service.setEnabled('gpt-5.6-luna', false);
+    expect(state.replaceCatalog).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ realModelId: 'gpt-5.6-sol' })],
+      expect.any(String),
+      expect.any(Array),
+      ['clodex:openai-oauth:gpt-5.6-luna'],
+    );
     expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({
       sonnet: 'clodex:openai-oauth:gpt-5.6-luna',
     });

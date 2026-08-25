@@ -9,6 +9,7 @@ import {
 import { MAX_MODEL_CATALOG } from '../constants.js';
 import {
   liveProxyModelAliases,
+  liveProxyReservedModelIds,
   loadHttpProxyRoutes,
   type LoadedHttpProxyRoutes,
 } from '../http-proxy/index.js';
@@ -22,7 +23,7 @@ import {
 } from '../models/context-modes.js';
 import { resolveContextWindow } from '../models/context-window.js';
 import { runPatchCommand } from '../patcher/index.js';
-import type { ProxyHandle } from '../proxy/index.js';
+import type { HttpProxyHandle } from '../http-proxy/server.js';
 import { loadRegistry } from '../registry/io.js';
 import { projectProviderCachedModels } from '../registry/materialize.js';
 import type { CachedModel } from '../registry/types.js';
@@ -60,9 +61,9 @@ export interface ModelServiceDependencies {
   saveEffortPolicy: (effortPolicy: UnsupportedEffortPolicy) => void;
   loadModels: () => CachedModel[];
   loadRoutes: () => Promise<LoadedHttpProxyRoutes>;
-  liveAliases: (loaded: LoadedHttpProxyRoutes) => Parameters<ProxyHandle['replaceCatalog']>[2];
+  liveAliases: (loaded: LoadedHttpProxyRoutes) => Parameters<HttpProxyHandle['replaceCatalog']>[2];
   applyPatch: () => Promise<number>;
-  replaceCatalog: ProxyHandle['replaceCatalog'];
+  replaceCatalog: HttpProxyHandle['replaceCatalog'];
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void;
 }
@@ -79,7 +80,7 @@ function routeBoundBuiltinModelOverrides(
 }
 
 function defaultDependencies(
-  endpoint: Pick<ProxyHandle, 'replaceCatalog'>,
+  endpoint: Pick<HttpProxyHandle, 'replaceCatalog'>,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): ModelServiceDependencies {
@@ -211,6 +212,7 @@ export class DaemonClaudeModelService {
       loaded.routes,
       loaded.routes[0]!.aliasId,
       this.dependencies.liveAliases(loaded),
+      liveProxyReservedModelIds(loaded),
     );
     this.dependencies.catalogChanged?.(loaded);
     const overrides = routeBoundBuiltinModelOverrides(loaded);
@@ -226,7 +228,7 @@ export class DaemonClaudeModelService {
 }
 
 export function createDaemonClaudeModelController(
-  endpoint: Pick<ProxyHandle, 'replaceCatalog'>,
+  endpoint: Pick<HttpProxyHandle, 'replaceCatalog'>,
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void,
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void,
 ): DaemonClaudeModelService {

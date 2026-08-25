@@ -103,6 +103,23 @@ export function liveProxyModelAliases(
   ];
 }
 
+/** Keep inactive aliases and remap targets reserved so they fail closed. */
+export function liveProxyReservedModelIds(
+  loaded: LoadedHttpProxyRoutes,
+): string[] {
+  return [...new Set([
+    ...loaded.aliases.flatMap(alias => alias.sourceNames ?? []),
+    ...loaded.unavailableAliases.map(alias => alias.name),
+    ...Object.values(loaded.builtinModelOverrides).filter(
+      (name): name is string => typeof name === 'string',
+    ),
+  ].flatMap(name => {
+    const trimmedName = name.trim();
+    const canonicalName = canonicalModelAliasName(name);
+    return [name, trimmedName, canonicalName].filter(Boolean);
+  }))];
+}
+
 export function formatHttpProxyModelLines(
   routes: ProxyRoute[],
   aliases: LoadedHttpProxyRoutes['aliases'] = [],
@@ -171,17 +188,7 @@ export function buildConfiguredHttpProxyOptions(
     port,
     routes: loaded.routes.map(route => ({ ...route })),
     modelAliases: liveProxyModelAliases(loaded),
-    reservedModelIds: [...new Set([
-      ...loaded.aliases.flatMap(alias => alias.sourceNames ?? []),
-      ...loaded.unavailableAliases.map(alias => alias.name),
-      ...Object.values(loaded.builtinModelOverrides).filter(
-        (name): name is string => typeof name === 'string',
-      ),
-    ].flatMap(name => {
-      const trimmedName = name.trim();
-      const canonicalName = canonicalModelAliasName(name);
-      return [name, trimmedName, canonicalName].filter(Boolean);
-    }))],
+    reservedModelIds: liveProxyReservedModelIds(loaded),
     debug,
     debugLogPath,
     inferenceLogPath,
