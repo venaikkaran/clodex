@@ -149,7 +149,7 @@ function writePatchManifest(manifest: PatchManifest, path = getPatchManifestPath
 
 export interface DesiredPatchConfig {
   config: PatchScriptModelConfig;
-  /** Model ids whose context window is unknown (defaulting to Claude Code's 200k). */
+  /** Model ids whose context window is unknown (Claude Code will warn and use its fallback). */
   unknownWindows: string[];
   /** Saved aliases excluded from the patch while remaining in configuration. */
   rejectedAliases: StoredModelAlias[];
@@ -210,7 +210,7 @@ export function buildPatchModelConfig(
     const entry: PatchScriptModelConfig[string] = {};
     if (alias) entry.alias = alias;
     if (context === undefined || context <= 0) unknownWindows.push(id);
-    else if (context !== 200_000) entry.context = context;
+    else entry.context = context;
     const display = meta?.displayName?.trim();
     if (display) entry.display = display;
     const effort = projectNativeEffort(meta?.effort);

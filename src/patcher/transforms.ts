@@ -37,7 +37,7 @@ import {
  * and never receive the new transforms, silently. `tests/patcher.test.ts` pins a
  * hash of this file to force that decision to be made rather than forgotten.
  */
-export const PATCH_TRANSFORMS_VERSION = 12;
+export const PATCH_TRANSFORMS_VERSION = 13;
 
 export interface PatchScriptModelEntry {
   alias?: string;
@@ -593,6 +593,35 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
         + autoCompactGuard,
       { marker: MARKER, required: true }
     );
+  }
+
+  // Claude Code separately classifies context-window sources and warns for
+  // models it does not recognize. The configured model list is broader than
+  // the known-context table, so only bypass that warning when Clodex has a
+  // concrete window for the exact alias or canonical id.
+  {
+    const MARKER = '/*ccpatch:known-context-model*/';
+    const knownContexts = JSON.stringify(CONTEXT_BY_KEY);
+    const guard = MARKER
+      + '!Object.prototype.hasOwnProperty.call(' + knownContexts
+      + ',String(e||"").trim().toLowerCase())&&';
+    const name = 'PATCH X4b: known context model';
+
+    if (js.includes(MARKER)) {
+      applyOnce(
+        name + ' (refresh)',
+        /\/\*ccpatch:known-context-model\*\/!Object\.prototype\.hasOwnProperty\.call\(\{[^{}]*\},String\(e\|\|""\)\.trim\(\)\.toLowerCase\(\)\)&&/,
+        () => guard,
+        { required: true, noopIsSkip: true },
+      );
+    } else {
+      applyOnce(
+        name,
+        /(if\([\w$]+\(\)&&![\w$]+\.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT&&)(![\w$]+\(e,r\)&&![\w$]+\(e\)&&![\w$]+\(e,[\w$]+\)\)return\{window:[\w$]+,configured:[\w$]+,source:"unknown-model"\})/,
+        (_m, prefix, body) => prefix + guard + body,
+        { required: true },
+      );
+    }
   }
 
   // PATCH X5 — opt in to Claude Code's bundled native Computer Use MCP.
