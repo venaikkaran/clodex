@@ -349,6 +349,45 @@ describe('Responses oversized-context recovery planner', () => {
     expect(result.input).toContainEqual({ type: 'compaction', encrypted_content: 'prefix-only' });
   });
 
+  it('does not count a retained instruction prefix twice when compact output already includes it', async () => {
+    const developer = {
+      role: 'developer',
+      content: [{ type: 'input_text', text: 'a'.repeat(36_000) }],
+    };
+    const fullInput = [developer, user('latest')];
+    const session = new ResponsesOverflowRecoverySession({
+      requestUrl: 'https://example.test/responses',
+      headers: {},
+      payload: { model: 'gpt-5.6-sol', input: fullInput },
+      retainedInputPrefix: [developer],
+      compactThreshold: 9_000,
+      contextWindow: 10_000,
+      maxCompactCalls: 1,
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      fetch: (async () => new Response(JSON.stringify({
+        output: [developer, { type: 'compaction', encrypted_content: 'prefix-included' }],
+        usage: { input_tokens: 8_000, output_tokens: 7_000 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    });
+
+    const result = await session.recover({
+      reason: 'response_context_rejection',
+      input: fullInput,
+      estimatedInputTokens: 9_000,
+      forceInitialCompaction: true,
+    });
+
+    expect(result).toMatchObject({
+      recovered: true,
+      estimatedInputTokens: 7_000,
+      reason: 'target_reached',
+    });
+    expect(result.input).toEqual([
+      developer,
+      { type: 'compaction', encrypted_content: 'prefix-included' },
+    ]);
+  });
+
   it('enforces one compact-call cap and deadline across a recovery session', () => {
     let now = 1_000;
     const session = new ResponsesOverflowRecoverySession({

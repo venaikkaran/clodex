@@ -844,13 +844,20 @@ export class ResponsesOverflowRecoverySession {
       });
       this.totalUsage = addUsage(this.totalUsage, compacted.usage);
       const retainedInputPrefix = this.options.retainedInputPrefix ?? [];
+      const compactedInput = withRehomedInstructionPrefix(compacted.output, retainedInputPrefix);
       const input = [
-        ...withRehomedInstructionPrefix(compacted.output, retainedInputPrefix),
+        ...compactedInput,
         ...candidate.tail,
       ];
+      const estimatedCompactedTokens = compacted.usage?.outputTokens === undefined
+        ? approximateResponsesItemsTokens(compactedInput)
+        : compacted.usage.outputTokens + (
+          compactedInput === compacted.output
+            ? 0
+            : approximateResponsesItemsTokens(retainedInputPrefix)
+        );
       const estimatedInputTokens = candidate.estimatedTailTokens
-        + (compacted.usage?.outputTokens ?? approximateResponsesItemsTokens(compacted.output))
-        + approximateResponsesItemsTokens(retainedInputPrefix);
+        + estimatedCompactedTokens;
       this.emit({
         event: 'ws_overflow_recovery', outcome: 'compact_completed', reason,
         source: candidate.source, contextWindow: this.options.contextWindow,
