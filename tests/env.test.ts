@@ -279,12 +279,22 @@ describe('buildChildEnv', () => {
 
 describe('buildHttpProxyChildEnv', () => {
   it('sets proxy trust without replacing normal Anthropic credentials or model', () => {
+    const previous = {
+      ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
+      ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
+      ANTHROPIC_MODEL: process.env['ANTHROPIC_MODEL'],
+      ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
+      CLAUDE_CODE_USE_VERTEX: process.env['CLAUDE_CODE_USE_VERTEX'],
+      NO_PROXY: process.env['NO_PROXY'],
+      no_proxy: process.env['no_proxy'],
+    };
     process.env['ANTHROPIC_API_KEY'] = 'normal-api-key';
     process.env['ANTHROPIC_AUTH_TOKEN'] = 'normal-auth-token';
     process.env['ANTHROPIC_MODEL'] = 'sonnet';
     process.env['ANTHROPIC_BASE_URL'] = 'https://old-gateway.example';
     process.env['CLAUDE_CODE_USE_VERTEX'] = '1';
     process.env['NO_PROXY'] = 'localhost,api.anthropic.com,.internal.example';
+    delete process.env['no_proxy'];
     try {
       const env = buildHttpProxyChildEnv(18181, '/tmp/relay-ca.pem');
       expect(env['HTTPS_PROXY']).toBe('http://127.0.0.1:18181');
@@ -303,12 +313,10 @@ describe('buildHttpProxyChildEnv', () => {
       expect(env['NO_PROXY']).toBe('localhost,.internal.example');
       expect(env['no_proxy']).toBe('localhost,.internal.example');
     } finally {
-      delete process.env['ANTHROPIC_API_KEY'];
-      delete process.env['ANTHROPIC_AUTH_TOKEN'];
-      delete process.env['ANTHROPIC_MODEL'];
-      delete process.env['ANTHROPIC_BASE_URL'];
-      delete process.env['CLAUDE_CODE_USE_VERTEX'];
-      delete process.env['NO_PROXY'];
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
   });
 });
