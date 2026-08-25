@@ -69,6 +69,7 @@ import {
   extractClaudeSessionId,
   isAnthropicRequest,
   isClaudeCodeCompactRequest,
+  stripOpenAiPrivateStateForAnthropic,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
@@ -413,7 +414,13 @@ async function handleAnthropicMessages(
       const reported = reportEffortDiagnostic(diagnostic);
       if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
       forwardBody = {
-        ...applyAnthropicRequestEffort(body, resolution, npm, modelId, reasoningMetadata),
+        ...applyAnthropicRequestEffort(
+          stripOpenAiPrivateStateForAnthropic(body),
+          resolution,
+          npm,
+          modelId,
+          reasoningMetadata,
+        ),
         model: modelId,
       };
     } catch (error) {

@@ -913,6 +913,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         '/v1/messages?source=test',
         JSON.stringify({
           model: 'claude-sonnet-4-6',
+          speed: 'standard',
           stream: true,
           max_tokens: 32_000,
           thinking: { type: 'adaptive', display: 'updates' },
@@ -967,6 +968,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
           }],
         },
       });
+      expect(received[0]!.body).not.toHaveProperty('speed');
       expect(received[1]).toMatchObject({
         path: '/v1/messages/count_tokens',
         beta: claudeCodeBeta,

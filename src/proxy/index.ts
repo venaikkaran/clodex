@@ -68,6 +68,7 @@ import {
   isClaudeCodeCompactRequest,
   sdkTranslationErrorSignature,
   silenceSdkWarnings,
+  stripOpenAiPrivateStateForAnthropic,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
 import {
@@ -1064,9 +1065,13 @@ export async function startProxyCatalog(
 
       const usesSdkAdapter = isSdkMigratedNpm(route.npm);
 
+      const providerBody = route.modelFormat === 'anthropic'
+        ? stripOpenAiPrivateStateForAnthropic(anthropicBody)
+        : anthropicBody;
+
       if (messagesEndpoint === 'count_tokens') {
         await forwardAnthropicTokenCount({
-          req, res, body: anthropicBody, route, upstreamUrl, apiKey,
+          req, res, body: providerBody, route, upstreamUrl, apiKey,
           requestedModelId: isString(originalModel) ? originalModel : undefined,
           authType: routeAuthType, effortPolicy, reportEffortDiagnostic,
           signal: clientAbort.signal, plog,
@@ -1080,7 +1085,7 @@ export async function startProxyCatalog(
       }
 
       if (route.modelFormat === 'anthropic') {
-        const forwardBody = applyProxyRouteEffort(res, anthropicBody, route, effortPolicy, reportEffortDiagnostic);
+        const forwardBody = applyProxyRouteEffort(res, providerBody, route, effortPolicy, reportEffortDiagnostic);
         if (!forwardBody) return;
         const targetUrl = `${upstreamUrl}/v1/messages`;
         const requestedModelId = isString(originalModel) ? originalModel : undefined;

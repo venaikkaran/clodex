@@ -536,6 +536,18 @@ describe('translateMessages', () => {
     expect(JSON.stringify(sanitized)).not.toContain('hidden OpenAI reasoning');
   });
 
+  it('consumes Clodex Fast intent before native Anthropic dispatch', () => {
+    const body = {
+      model: 'claude-fable',
+      speed: 'standard' as const,
+      messages: [{ role: 'user' as const, content: 'hello' }],
+    };
+
+    const sanitized = stripOpenAiPrivateStateForAnthropic(body);
+    expect(sanitized).not.toHaveProperty('speed');
+    expect(body.speed).toBe('standard');
+  });
+
   it('maps base64 image blocks to AI SDK 7 file parts', () => {
     // SAFETY: The test fixture defines the asserted runtime shape.
     const out = translateMessages([

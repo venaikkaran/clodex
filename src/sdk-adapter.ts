@@ -688,10 +688,15 @@ export function translateMessages(
   return out;
 }
 
-/** Remove Clodex-owned OpenAI state before a native Anthropic request. */
+/** Remove Clodex-owned cross-provider/session state before a native Anthropic request. */
 export function stripOpenAiPrivateStateForAnthropic(
   body: AnthropicRequest,
 ): AnthropicRequest {
+  let sanitizedBody = body;
+  if (body.speed !== undefined) {
+    sanitizedBody = { ...body };
+    delete sanitizedBody.speed;
+  }
   const messages = body.messages.map(message => {
     if (isString(message.content)) return message;
     let messageChanged = false;
@@ -725,8 +730,8 @@ export function stripOpenAiPrivateStateForAnthropic(
     return messageChanged ? { ...message, content } : message;
   });
   return messages.some((message, index) => message !== body.messages[index])
-    ? { ...body, messages }
-    : body;
+    ? { ...sanitizedBody, messages }
+    : sanitizedBody;
 }
 
 /** Per-tool `required` property sets, read back out of the translated tool schemas. */
