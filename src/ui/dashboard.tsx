@@ -469,11 +469,11 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
         setMessage(`Browser opened; complete ${providerName} sign-in below.`);
       },
     }).then(
-      account => {
+      async account => {
         setDeviceCode(undefined);
-        setMessage(`Signed in as ${account.email}`);
-        void Promise.allSettled([refresh(), refreshUsage()])
-          .finally(() => setAccountAction(false));
+        setMessage(await reloadDaemon().then(() => `Signed in as ${account.email}`,
+          error => `Signed in as ${account.email}, but daemon reload failed: ${requestFailure(error)}`));
+        await Promise.allSettled([refresh(), refreshUsage()]).finally(() => setAccountAction(false));
       },
       error => {
         setDeviceCode(undefined);
@@ -481,7 +481,7 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
         setMessage(error instanceof Error ? error.message : String(error));
       },
     );
-  }, [accountAction, refresh, refreshUsage]);
+  }, [accountAction, refresh, refreshUsage, reloadDaemon]);
 
   const setSecondwindMode = useCallback((mode: SecondwindMode) => {
     if (secondwindAction || secondwind?.mode === mode) return;

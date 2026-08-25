@@ -1,4 +1,5 @@
 import type { CompactionMode } from '../../src/compaction-mode.js';
+import { mock } from 'bun:test';
 
 Object.defineProperty(process.stdin, 'isTTY', { value: true });
 Object.defineProperty(process.stdin, 'setRawMode', { value: () => undefined });
@@ -6,7 +7,20 @@ Object.defineProperty(process.stdout, 'isTTY', { value: true });
 
 let mode: CompactionMode = 'hybrid';
 const saves: CompactionMode[] = [];
-const failSaves = process.argv[2] === 'failure';
+const scenario = process.argv[2] ?? 'success';
+const failSaves = scenario === 'failure';
+let reloads = 0;
+let logins = 0;
+
+if (scenario === 'login') {
+  mock.module(import.meta.resolve('../../src/daemon/account-command.js'), () => ({
+    loginProviderAccount: async () => {
+      logins += 1;
+      return { id: 'account-1', email: 'dashboard@example.com', providerId: 'openai-oauth' };
+    },
+    logoutProviderAccount: async () => 'dashboard@example.com',
+  }));
+}
 
 globalThis.fetch = async (input, init) => {
   // daemonControlRequest always calls fetch with an absolute URL string.
@@ -43,7 +57,15 @@ globalThis.fetch = async (input, init) => {
       sessions: [],
     });
   }
-  if (path === '/v1/accounts') return Response.json({ accounts: [] });
+  if (path === '/v1/accounts') {
+    return Response.json({ accounts: scenario === 'login' && reloads > 0 ? [{
+      id: 'account-1',
+      providerId: 'openai-oauth',
+      name: 'OpenAI',
+      email: 'dashboard@example.com',
+      selected: true,
+    }] : [] });
+  }
   if (path === '/v1/diagnostics') return Response.json({ diagnostics: [], mode: 'error' });
   if (path === '/v1/secondwind') return Response.json({});
   if (path === '/v1/claude/models') {
@@ -53,6 +75,10 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { runDashboard } = await import('../../src/ui/dashboard.js');
-const exitCode = await runDashboard(async () => false);
-process.stderr.write(`DASHBOARD_RESULT ${JSON.stringify({ mode, saves })}\n`);
+const exitCode = await runDashboard(async () => {
+  reloads += 1;
+  return true;
+});
+const result = scenario === 'login' ? { mode, saves, reloads, logins } : { mode, saves };
+process.stderr.write(`DASHBOARD_RESULT ${JSON.stringify(result)}\n`);
 process.exitCode = exitCode;
