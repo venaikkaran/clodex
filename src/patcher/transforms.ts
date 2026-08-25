@@ -607,7 +607,9 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
       + ',String(e||"").trim().toLowerCase())&&';
     const name = 'PATCH X4b: known context model';
 
-    if (js.includes(MARKER)) {
+    if (Object.keys(CONTEXT_BY_KEY).length === 0) {
+      log('SKIP', name, 'no configured context windows');
+    } else if (js.includes(MARKER)) {
       applyOnce(
         name + ' (refresh)',
         /\/\*ccpatch:known-context-model\*\/!Object\.prototype\.hasOwnProperty\.call\(\{[^{}]*\},String\(e\|\|""\)\.trim\(\)\.toLowerCase\(\)\)&&/,
