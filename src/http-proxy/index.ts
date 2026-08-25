@@ -174,6 +174,9 @@ export function buildConfiguredHttpProxyOptions(
     reservedModelIds: [...new Set([
       ...loaded.aliases.flatMap(alias => alias.sourceNames ?? []),
       ...loaded.unavailableAliases.map(alias => alias.name),
+      ...Object.values(loaded.builtinModelOverrides).filter(
+        (name): name is string => typeof name === 'string',
+      ),
     ].flatMap(name => {
       const trimmedName = name.trim();
       const canonicalName = canonicalModelAliasName(name);

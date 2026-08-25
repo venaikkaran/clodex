@@ -7,7 +7,7 @@ import {
 } from '../src/models/builtin-alias-env.js';
 
 describe('built-in model overrides', () => {
-  it('keeps only routable overrides and preserves current route spelling', () => {
+  it('canonicalizes live overrides and preserves stale targets so they fail closed', () => {
     const warnings: string[] = [];
     const result = routableBuiltinOverrides(
       { sonnet: 'FAST', opus: 'missing', fable: 'clodex:test:large' },
@@ -16,9 +16,14 @@ describe('built-in model overrides', () => {
       id => id.replace(/\[1m\]$/i, ''),
     );
 
-    expect(result).toEqual({ sonnet: 'fast[1m]', fable: 'clodex:test:large' });
+    expect(result).toEqual({
+      sonnet: 'fast[1m]',
+      opus: 'missing',
+      fable: 'clodex:test:large',
+    });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('opus');
+    expect(warnings[0]).toContain('requests will fail');
   });
 
   it('skips malformed saved overrides at daemon and server startup boundaries', () => {

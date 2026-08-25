@@ -40,11 +40,12 @@ translated provider route. A missing, disabled, or stale target fails clearly;
 it never falls back to Sol or another default.
 
 Clodex validates remaps against the route table a daemon or server loaded at
-startup. A stale target is skipped. Applying a profile restarts a running
-persistent daemon and waits for its replacement. Existing daemon-backed Claude
-sessions reconnect to that replacement, so their next completed turn can use
-the new routing. Do not apply a profile while a model response or tool call is
-still running.
+startup. A stale target stays reserved and returns a clear error until the
+route is restored or the remap is removed. Applying a profile restarts a
+running persistent daemon and waits for its replacement. Existing daemon-backed
+Claude sessions reconnect to that replacement, so their next completed turn can
+use the new routing. Do not apply a profile while a model response or tool call
+is still running.
 
 A standalone server keeps its startup snapshot until restarted. If a daemon
 reload fails, the command reports failure but leaves the profile applied;

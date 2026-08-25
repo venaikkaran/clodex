@@ -229,7 +229,7 @@ describe('daemon Claude model service', () => {
     }));
   });
 
-  it('publishes route-validated remaps whenever the dashboard changes live routes', async () => {
+  it('publishes fail-closed remaps whenever the dashboard changes live routes', async () => {
     const state = harness(
       [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
       { sonnet: 'clodex:openai-oauth:gpt-5.6-luna' },
@@ -241,7 +241,9 @@ describe('daemon Claude model service', () => {
     });
 
     await state.service.setEnabled('gpt-5.6-luna', false);
-    expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({});
+    expect(state.publishBuiltinModelOverrides).toHaveBeenLastCalledWith({
+      sonnet: 'clodex:openai-oauth:gpt-5.6-luna',
+    });
   });
 
   it('republishes remaps when retrying after runtime publication fails', async () => {

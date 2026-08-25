@@ -48,9 +48,12 @@ export function routableBuiltinOverrides<Value>(
     const trimmed = isString(target) ? target.trim() : '';
     const canonical = trimmed ? routable.get(normalizeId(trimmed).toLowerCase()) : undefined;
     if (canonical !== undefined) result[alias] = canonical;
-    else if (trimmed) warn?.(
-      `Built-in remap ${alias} -> ${trimmed} is not routable by this server; ${alias} uses its native default for this launch.`,
-    );
+    else if (trimmed) {
+      result[alias] = trimmed;
+      warn?.(
+        `Built-in remap ${alias} -> ${trimmed} is not routable by this server; requests will fail until the route is restored or the remap is removed.`,
+      );
+    }
   }
   return result;
 }

@@ -170,6 +170,7 @@ describe('HTTP proxy startup model list', () => {
         },
       ],
       favoriteCount: 0,
+      builtinModelOverrides: {},
     };
 
     const options = buildConfiguredHttpProxyOptions(
@@ -216,6 +217,7 @@ describe('HTTP proxy startup model list', () => {
       unsupported: [],
       unavailableAliases: [],
       favoriteCount: 1,
+      builtinModelOverrides: {},
     };
 
     const options = buildConfiguredHttpProxyOptions(
@@ -228,6 +230,27 @@ describe('HTTP proxy startup model list', () => {
     expect(new Set(options.reservedModelIds)).toEqual(
       new Set(['luna', 'LuNa', 'LUNA']),
     );
+  });
+
+  it('reserves stale built-in remap targets so they cannot pass through to Anthropic', () => {
+    const loaded: LoadedHttpProxyRoutes = {
+      routes: [],
+      aliases: [],
+      unavailable: [],
+      unsupported: [],
+      unavailableAliases: [],
+      favoriteCount: 1,
+      builtinModelOverrides: { sonnet: ' removed-route ' },
+    };
+
+    const options = buildConfiguredHttpProxyOptions(
+      loaded,
+      17645,
+      false,
+      '/tmp/inference.jsonl',
+    );
+
+    expect(options.reservedModelIds).toContain('removed-route');
   });
 
   it('preserves every exact source spelling when no favorites remain', async () => {
@@ -330,6 +353,7 @@ describe('HTTP proxy startup model list', () => {
         { name: 'missing', providerId: 'openai', modelId: 'missing-model' },
       ],
       favoriteCount: 1,
+      builtinModelOverrides: {},
     };
 
     try {
