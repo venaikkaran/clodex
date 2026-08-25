@@ -25,7 +25,7 @@ import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
 import { normalizeRouteLookupId, stripOneMContextSuffix } from '../models/context-model-id.js';
 import { resolveCompactionMode, type CompactionMode } from '../compaction-mode.js';
-import type { ParsedArgs } from '../types.js';
+import type { ParsedArgs, UserPreferences } from '../types.js';
 
 interface LaunchAttachRequest {
   accountId?: string;
@@ -68,20 +68,24 @@ export function resolveDaemonLaunchModel(
   loaded: LoadedHttpProxyRoutes,
   target?: ExplicitLaunchTarget,
   requestedModel?: string,
+  preferences: Pick<UserPreferences, 'lastProvider' | 'lastModel'> = {},
 ): DaemonLaunchResolution {
-  if (target) {
+  const selectedTarget = target ?? (!requestedModel && preferences.lastProvider && preferences.lastModel
+    ? { providerId: preferences.lastProvider, modelId: preferences.lastModel }
+    : undefined);
+  if (selectedTarget) {
     const expectedRouteId = normalizeRouteLookupId(
-      httpProxyModelId(target.providerId, target.modelId),
+      httpProxyModelId(selectedTarget.providerId, selectedTarget.modelId),
     );
     const route = loaded.routes.find(candidate => (
       normalizeRouteLookupId(candidate.aliasId) === expectedRouteId
     ));
     if (!route) {
-      const label = `${target.providerId} / ${target.modelId}`;
-      if (loaded.unavailable.some(favorite => favoriteMatches(favorite, target))) {
+      const label = `${selectedTarget.providerId} / ${selectedTarget.modelId}`;
+      if (loaded.unavailable.some(favorite => favoriteMatches(favorite, selectedTarget))) {
         return { error: `Enabled daemon model is unavailable or missing credentials: ${label}` };
       }
-      if (loaded.unsupported.some(favorite => favoriteMatches(favorite, target))) {
+      if (loaded.unsupported.some(favorite => favoriteMatches(favorite, selectedTarget))) {
         return { error: `Enabled model cannot run through the Clodex daemon: ${label}` };
       }
       return {
@@ -141,7 +145,7 @@ async function loadDaemonLaunchResolution(
       error: `Could not load the daemon model catalog: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-  const resolution = resolveDaemonLaunchModel(loaded, target, requestedModel);
+  const resolution = resolveDaemonLaunchModel(loaded, target, requestedModel, loadPreferences());
   return target ? { ...resolution, target } : resolution;
 }
 

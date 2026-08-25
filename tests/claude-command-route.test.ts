@@ -91,4 +91,29 @@ describe('daemon Claude launch resolution', () => {
       launchModel: 'sol',
     });
   });
+
+  it('uses the saved launch target unless Claude --model overrides it', () => {
+    const sol = route('gpt-5.6-sol');
+    const luna = route('gpt-5.6-luna');
+    const catalog = loaded({
+      routes: [sol, luna],
+      aliases: [{ name: 'luna', routeId: luna.aliasId, displayName: 'Luna' }],
+    });
+    const preferences = { lastProvider: 'openai-oauth', lastModel: 'gpt-5.6-luna' };
+
+    expect(resolveDaemonLaunchModel(catalog, undefined, undefined, preferences)).toEqual({
+      launchModel: 'luna',
+      routeId: luna.aliasId,
+    });
+    expect(resolveDaemonLaunchModel(catalog, undefined, 'fable', preferences)).toEqual({
+      launchModel: 'fable',
+    });
+    expect(resolveDaemonLaunchModel(catalog, {
+      providerId: 'openai-oauth',
+      modelId: 'gpt-5.6-sol',
+    }, undefined, preferences)).toEqual({
+      launchModel: sol.aliasId,
+      routeId: sol.aliasId,
+    });
+  });
 });

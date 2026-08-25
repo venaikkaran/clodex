@@ -344,6 +344,8 @@ Notes:
 - Every real `clodex claude` launch uses the persistent daemon. An explicit
   provider/model that is not an active favorite fails instead of starting a
   temporary proxy or silently choosing another model.
+- Without an explicit model, Clodex starts the last saved launch provider/model.
+  Claude's own `--model` flag overrides that saved selection.
 - `--fast` sets the initial Fast state for this Claude session and is signed into
   the launch ticket for inherited processes. Claude `/fast on` and `/fast off`
   override it per request for OpenAI OAuth routes.
