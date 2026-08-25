@@ -532,7 +532,7 @@ it('logs inference routing metadata without request content', async () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'anthropic-beta': 'interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13',
+        'anthropic-beta': 'interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,untrusted-beta',
       },
       body: JSON.stringify({
         model: 'claude-sonnet-4-6',

@@ -856,8 +856,26 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     }
   });
 
-  it('recomputes first-party beta headers from the final body and endpoint', async () => {
+  it('preserves Claude Code beta headers on unmatched native Anthropic requests', async () => {
     const certificates = ensureHttpProxyCertificates();
+    const claudeCodeBeta = [
+      'claude-code-20250219',
+      'oauth-2025-04-20',
+      'interleaved-thinking-2025-05-14',
+      'thinking-token-count-2026-05-13',
+      'context-management-2025-06-27',
+      'prompt-caching-scope-2026-01-05',
+      'mid-conversation-system-2026-04-07',
+      'advisor-tool-2026-03-01',
+      'advanced-tool-use-2025-11-20',
+      'effort-2025-11-24',
+      'server-side-fallback-2026-07-01',
+      'fallback-credit-2026-06-01',
+      'thinking-display-updates-2026-08-18',
+      'afk-mode-2026-01-31',
+      'extended-cache-ttl-2025-04-11',
+      'cache-diagnosis-2026-04-07',
+    ].join(', ');
     const received: Array<{
       path: string;
       beta: string | undefined;
@@ -896,18 +914,20 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         JSON.stringify({
           model: 'claude-sonnet-4-6',
           stream: true,
-          thinking: { type: 'enabled', budget_tokens: 4096, display: 'omitted' },
-          output_config: { effort: 'xhigh' },
-          tools: [{ name: 'lookup' }],
+          max_tokens: 32_000,
+          thinking: { type: 'adaptive', display: 'updates' },
+          output_config: { effort: 'high' },
+          context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] },
+          fallbacks: [{ model: 'claude-haiku-4-5' }],
+          system: [{
+            type: 'text',
+            text: 'You are Claude Code.',
+            cache_control: { type: 'ephemeral', ttl: '1h', scope: 'global' },
+          }],
+          tools: [{ name: 'Read', input_schema: { type: 'object' } }],
           messages: [{ role: 'user', content: 'hello' }],
         }),
-        {
-          'Anthropic-Beta': [
-            'interleaved-thinking-2025-05-14',
-            'thinking-token-count-2026-05-13',
-            'untrusted-beta',
-          ].join(','),
-        },
+        { 'Anthropic-Beta': claudeCodeBeta },
       );
       const countResponse = await requestMitm(
         proxy.port,
@@ -915,25 +935,19 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         '/v1/messages/count_tokens',
         JSON.stringify({
           model: 'claude-sonnet-4-6',
-          stream: true,
-          thinking: { type: 'adaptive', display: 'omitted' },
+          thinking: { type: 'adaptive', display: 'updates' },
+          output_config: { effort: 'high' },
           tools: [{ type: 'tool_search_tool_bm25_20251119' }],
           messages: [{ role: 'user', content: 'count this' }],
         }),
-        {
-          'anthropic-beta': [
-            'advanced-tool-use-2025-11-20',
-            'thinking-token-count-2026-05-13',
-            'untrusted-beta',
-          ].join(','),
-        },
+        { 'anthropic-beta': claudeCodeBeta },
       );
       const unknownResponse = await requestMitm(
         proxy.port,
         certificates.caCert,
         '/v1/unknown',
         JSON.stringify({ model: 'claude-sonnet-4-6' }),
-        { 'anthropic-beta': 'untrusted-beta' },
+        { 'anthropic-beta': claudeCodeBeta },
       );
 
       expect(messageResponse).toContain('200 OK');
@@ -942,17 +956,26 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       expect(received).toHaveLength(3);
       expect(received[0]).toMatchObject({
         path: '/v1/messages?source=test',
-        beta: 'thinking-token-count-2026-05-13',
+        beta: claudeCodeBeta,
         body: {
-          thinking: { type: 'adaptive', display: 'omitted' },
+          thinking: { type: 'adaptive', display: 'updates' },
           output_config: { effort: 'high' },
+          context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] },
+          fallbacks: [{ model: 'claude-haiku-4-5' }],
+          system: [{
+            cache_control: { type: 'ephemeral', ttl: '1h', scope: 'global' },
+          }],
         },
       });
       expect(received[1]).toMatchObject({
         path: '/v1/messages/count_tokens',
-        beta: 'advanced-tool-use-2025-11-20',
+        beta: claudeCodeBeta,
+        body: {
+          thinking: { type: 'adaptive', display: 'updates' },
+          output_config: { effort: 'high' },
+        },
       });
-      expect(received[2]).toMatchObject({ path: '/v1/unknown', beta: undefined });
+      expect(received[2]).toMatchObject({ path: '/v1/unknown', beta: claudeCodeBeta });
     } finally {
       await proxy.close();
       await new Promise<void>(resolve => origin.close(() => resolve()));

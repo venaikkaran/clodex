@@ -157,6 +157,26 @@ describe('effort policy', () => {
     expect(body.output_config.effort).toBe('max');
   });
 
+  it('preserves Claude Code thinking display updates when rewriting effort', () => {
+    const body = {
+      model: 'claude-sonnet-4-6',
+      output_config: { effort: 'xhigh' },
+      thinking: { type: 'adaptive', display: 'updates' as const },
+    };
+    const resolution = resolveEffort('xhigh', capabilities(['low', 'medium', 'high']), 'down');
+    expect(applyAnthropicRequestEffort(
+      body,
+      resolution,
+      '@ai-sdk/anthropic',
+      body.model,
+    )).toEqual({
+      model: body.model,
+      output_config: { effort: 'high' },
+      thinking: { type: 'adaptive', display: 'updates' },
+    });
+    expect(body.thinking.display).toBe('updates');
+  });
+
   it('removes only effort when provider-default handles off', () => {
     const resolution = resolveEffort(
       'off',

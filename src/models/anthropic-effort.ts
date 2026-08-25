@@ -6,7 +6,7 @@ import { isObject, isString } from '../runtime/type-guards.js';
 import type { EffortResolution } from './effort-policy.js';
 
 interface AnthropicWireEffort {
-  thinking?: { type: 'adaptive'; display?: 'omitted' | 'summarized' };
+  thinking?: { type: 'adaptive'; display?: 'omitted' | 'summarized' | 'updates' };
   effort: string;
 }
 
@@ -62,7 +62,11 @@ export function applyAnthropicRequestEffort<
     const display = isObject(body.thinking)
       && !Array.isArray(body.thinking)
       && 'display' in body.thinking
-      && (body.thinking.display === 'omitted' || body.thinking.display === 'summarized')
+      && (
+        body.thinking.display === 'omitted'
+        || body.thinking.display === 'summarized'
+        || body.thinking.display === 'updates'
+      )
       ? body.thinking.display
       : undefined;
     transformed.thinking = { ...wire.thinking, ...(display && { display }) };

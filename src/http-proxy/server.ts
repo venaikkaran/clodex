@@ -64,10 +64,7 @@ import { hasClodexNativeCompactionMarkerInAnthropicBody } from '../oauth/respons
 import { supportsOpenAiNativeCompactionRoute } from '../oauth/responses-compaction.js';
 import {
   ANTHROPIC_BETA_HEADER,
-  isAnthropicBetaHeaderName,
   normalizeBetaTokens,
-  resolveOutboundBeta,
-  type OutboundBetaResolution,
 } from '../anthropic-beta-policy.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
@@ -425,20 +422,15 @@ function copyResponse(
 function requestHeadersWithoutProxyHeaders(
   req: http.IncomingMessage,
   rewrittenBody?: Buffer,
-  outboundBeta?: OutboundBetaResolution,
 ): string[] {
   const headers: string[] = [];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
     if (/^proxy-(authorization|connection)$/i.test(name)) continue;
     if (rewrittenBody && /^(content-encoding|content-length|transfer-encoding)$/i.test(name)) continue;
-    if (outboundBeta && isAnthropicBetaHeaderName(name)) continue;
     headers.push(name, req.rawHeaders[i + 1] ?? '');
   }
   if (rewrittenBody) headers.push('Content-Length', String(rewrittenBody.length));
-  if (outboundBeta && outboundBeta.source !== 'none') {
-    headers.push(ANTHROPIC_BETA_HEADER, outboundBeta.value);
-  }
   return headers;
 }
 
@@ -461,7 +453,6 @@ function forwardRawAnthropicRequest(
   },
   isLocalShutdown: () => boolean = () => false,
   rewrittenBody = false,
-  outboundBeta?: OutboundBetaResolution,
 ): Promise<void> {
   return new Promise(resolve => {
     const startedAt = Date.now();
@@ -528,7 +519,6 @@ function forwardRawAnthropicRequest(
       headers: requestHeadersWithoutProxyHeaders(
         req,
         rewrittenBody ? rawBody : undefined,
-        outboundBeta,
       ),
       servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
       rejectUnauthorized,
@@ -1405,16 +1395,6 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           return;
         }
       }
-      const outboundBeta = forwardedAnthropicRequest && isString(forwardedAnthropicRequest.model)
-        ? resolveOutboundBeta(undefined, {
-            clientBeta: normalizeBetaTokens(req.headers['anthropic-beta']),
-            requestedModelId: isString(parsed?.model) ? parsed.model : undefined,
-            advertisedModelId: forwardedAnthropicRequest.model,
-            url: new URL(req.url ?? '/', anthropicOrigin).href,
-            body: forwardedAnthropicRequest,
-          })
-        : { source: 'none' } as const;
-
       await forwardRawAnthropicRequest(
         req,
         res,
@@ -1455,7 +1435,6 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           : undefined,
         () => shuttingDown,
         rewrittenAnthropicBody,
-        outboundBeta,
       );
       return;
     }
@@ -1472,7 +1451,6 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       undefined,
       undefined,
       false,
-      { source: 'none' },
     );
   };
   const mitmServer = https.createServer({
