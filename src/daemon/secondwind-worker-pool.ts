@@ -1,5 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { SECONDWIND_REWRITE_TIMEOUT_MS } from '../config/timeouts.js';
 
 interface WorkerRewriteStats {
   blocks_rewritten?: number;
@@ -51,6 +52,7 @@ interface WorkerResponse {
 interface PendingRewrite {
   resolve: (result: WorkerRewriteResult) => void;
   reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 type WorkerProcess = ReturnType<typeof Bun.spawn>;
@@ -71,6 +73,7 @@ export interface SecondwindWorkerPoolOptions {
   workerUrl?: URL;
   recycleAfterRequests?: number;
   recycleAfterRssBytes?: number;
+  rewriteTimeoutMs?: number;
 }
 
 const DEFAULT_RECYCLE_AFTER_REQUESTS = 250;
@@ -99,6 +102,7 @@ export class SecondwindWorkerPool {
   private readonly workerUrl: URL;
   private readonly recycleAfterRequests: number;
   private readonly recycleAfterRssBytes: number;
+  private readonly rewriteTimeoutMs: number;
   private nextRequestId = 1;
   private nextEphemeralSlot = 0;
   private closed = false;
@@ -118,6 +122,10 @@ export class SecondwindWorkerPool {
     this.recycleAfterRssBytes = Math.max(
       1,
       options.recycleAfterRssBytes ?? DEFAULT_RECYCLE_AFTER_RSS_BYTES,
+    );
+    this.rewriteTimeoutMs = Math.max(
+      1,
+      options.rewriteTimeoutMs ?? SECONDWIND_REWRITE_TIMEOUT_MS,
     );
     const count = Math.max(1, Math.min(16, options.workerCount ?? secondwindWorkerCount()));
     this.slots = Array.from({ length: count }, (_, index) => ({
@@ -158,6 +166,7 @@ export class SecondwindWorkerPool {
     const pending = slot.pending.get(response.id);
     if (!pending) return;
     slot.pending.delete(response.id);
+    clearTimeout(pending.timer);
     if (response.error) {
       pending.reject(new Error(response.error));
     } else if (response.body) {
@@ -199,10 +208,25 @@ export class SecondwindWorkerPool {
     this.failures += 1;
     const detail = error?.message
       ?? (signalCode ? `signal ${signalCode}` : `exit ${exitCode ?? 'unknown'}`);
+    this.rejectPending(slot, new Error(`Secondwind process failed (${detail})`));
+  }
+
+  private rejectPending(slot: WorkerSlot, error: Error): void {
     for (const pending of slot.pending.values()) {
-      pending.reject(new Error(`Secondwind process failed (${detail})`));
+      clearTimeout(pending.timer);
+      pending.reject(error);
     }
     slot.pending.clear();
+  }
+
+  private handleTimeout(slot: WorkerSlot, id: number): void {
+    if (!slot.pending.has(id)) return;
+    this.failures += 1;
+    this.rejectPending(
+      slot,
+      new Error(`Secondwind process timed out after ${this.rewriteTimeoutMs}ms`),
+    );
+    this.recycle(slot);
   }
 
   private recycleIfDue(slot: WorkerSlot): void {
@@ -248,11 +272,13 @@ export class SecondwindWorkerPool {
     slot.processedBytes += encoded.byteLength;
     this.processedBytes += encoded.byteLength;
     return new Promise((resolve, reject) => {
-      slot.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => this.handleTimeout(slot, id), this.rewriteTimeoutMs);
+      slot.pending.set(id, { resolve, reject, timer });
       try {
         this.processFor(slot).send(message);
       } catch (error) {
         slot.pending.delete(id);
+        clearTimeout(timer);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
@@ -262,10 +288,7 @@ export class SecondwindWorkerPool {
     if (this.closed) return;
     this.closed = true;
     for (const slot of this.slots) {
-      for (const pending of slot.pending.values()) {
-        pending.reject(new Error('Secondwind worker pool closed'));
-      }
-      slot.pending.clear();
+      this.rejectPending(slot, new Error('Secondwind worker pool closed'));
       this.recycle(slot);
     }
   }

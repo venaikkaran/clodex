@@ -238,4 +238,37 @@ describe('Secondwind worker pool', () => {
       pool.close();
     }
   });
+
+  it('times out a stuck process, rejects its queue, and recovers the slot', async () => {
+    const pool = new SecondwindWorkerPool({
+      workerCount: 1,
+      workerUrl,
+      rewriteTimeoutMs: 500,
+    });
+    try {
+      const results = await Promise.allSettled([
+        pool.rewrite('stuck-session', encode({ delayMs: 5_000 })),
+        pool.rewrite('stuck-session', encode({ queued: true })),
+      ]);
+      for (const result of results) {
+        expect(result.status).toBe('rejected');
+        if (result.status === 'rejected') {
+          expect(result.reason).toEqual(expect.objectContaining({
+            message: 'Secondwind process timed out after 500ms',
+          }));
+        }
+      }
+      const recovered = decode((await pool.rewrite(
+        'stuck-session',
+        encode({ recovered: true }),
+      )).body);
+      expect(recovered.workerId).toBeString();
+      expect(pool.snapshot()).toMatchObject({
+        pending: 0,
+        failures: 1,
+      });
+    } finally {
+      pool.close();
+    }
+  });
 });
