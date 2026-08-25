@@ -6,11 +6,12 @@ import {
   readFile,
   rename,
   rm,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isObject, isString } from '../src/runtime/type-guards.ts';
 
@@ -21,6 +22,7 @@ const RUNTIME_ARTIFACTS = [
   'secondwind-worker.js',
 ];
 const PACKAGE_NAME = '@bman654/clodex';
+const PACKAGE_ARCHIVE_PATTERN = /^clodex-local-[a-f0-9]{64}\.tgz$/;
 
 interface GlobalManifest {
   dependencies?: unknown;
@@ -77,6 +79,17 @@ async function setGlobalPackageArchive(globalRoot: string, archive: string): Pro
   await rename(nextManifest, manifestPath);
 }
 
+export async function removeOldPackageArchives(
+  packageDirectory: string,
+  installedArchive: string,
+): Promise<void> {
+  const currentName = basename(installedArchive);
+  await Promise.all((await readdir(packageDirectory))
+    .filter(name => name !== currentName
+      && (name === 'clodex-local.tgz' || PACKAGE_ARCHIVE_PATTERN.test(name)))
+    .map(name => unlink(join(packageDirectory, name))));
+}
+
 export async function installGlobalCheckout(
   repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   bunInstall = process.env['BUN_INSTALL'] ?? join(homedir(), '.bun'),
@@ -114,6 +127,7 @@ export async function installGlobalCheckout(
       installedArchive,
     ], repoRoot);
     await verifyArtifacts(repoRoot, join(globalRoot, 'node_modules', '@bman654', 'clodex'));
+    await removeOldPackageArchives(packageDirectory, installedArchive);
     console.log('Installed the current Clodex checkout globally and verified runtime artifacts.');
   } finally {
     await rm(packDirectory, { recursive: true, force: true });
