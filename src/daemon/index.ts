@@ -233,7 +233,11 @@ export async function ensureDaemonRunning(
   if (!runtime || !isPidAlive(runtime.pid)) {
     throw new Error('Clodex daemon started without publishing valid runtime state');
   }
-  return runtime;
+  const ready = await waitForReadyRuntime(runtime, cliPath, timeoutMs);
+  if (!ready) {
+    throw new Error('Clodex daemon started without publishing ready runtime state');
+  }
+  return ready;
 }
 
 export async function stopDaemon(timeoutMs = 5_000): Promise<boolean> {
@@ -297,7 +301,6 @@ export async function restartDaemonIfRunning(
     } catch {
       // Expected while the listener is being replaced.
     }
-    if (!isAlive(previous.pid)) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const current = await ensureRunning(cliPath, Math.max(1_000, deadline - Date.now()));

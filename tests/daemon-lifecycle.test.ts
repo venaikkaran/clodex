@@ -131,4 +131,25 @@ describe('daemon lifecycle', () => {
       ensureRunning: async () => replacement,
     })).toBe(true);
   });
+
+  it('keeps waiting for the supervised replacement after the old pid exits', async () => {
+    const previous = runtime('old', 47);
+    const replacement = runtime('new', 48);
+    let healthRequests = 0;
+    let oldAliveChecks = 0;
+    const ensureRunning = vi.fn(async () => replacement);
+
+    expect(await restartDaemonIfRunning(cliPath, 500, {
+      readRuntime: () => healthRequests > 1 ? replacement : previous,
+      isAlive: pid => pid === replacement.pid || oldAliveChecks++ === 0,
+      request: async path => {
+        if (path !== '/v1/health') return;
+        healthRequests += 1;
+        if (healthRequests === 1) throw new Error('replacement is still starting');
+      },
+      ensureRunning,
+    })).toBe(true);
+    expect(healthRequests).toBe(2);
+    expect(ensureRunning).not.toHaveBeenCalled();
+  });
 });
