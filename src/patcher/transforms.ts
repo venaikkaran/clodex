@@ -37,7 +37,7 @@ import {
  * and never receive the new transforms, silently. `tests/patcher.test.ts` pins a
  * hash of this file to force that decision to be made rather than forgotten.
  */
-export const PATCH_TRANSFORMS_VERSION = 15;
+export const PATCH_TRANSFORMS_VERSION = 16;
 
 export interface PatchScriptModelEntry {
   /** Ordered native identities for this model. */
@@ -1001,6 +1001,18 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
     '/*ccpatch:max-effort*/',
     'PATCH 8c: max effort capability',
     /(function [\w$]+\(([\w$]+)\)\{if\([\w$]+\(\2\)\)return!1;)(let [\w$]+=[\w$]+\(\2,"max_effort"\);)/,
+  );
+
+  // Claude normally clamps xhigh/max to high when the selected model does not
+  // advertise that level. A Clodex launch must preserve the post-organization-
+  // limit value so the daemon can apply the configured fallback policy.
+  applyOnce(
+    'PATCH 8d: daemon effort policy boundary',
+    /(function [\w$]+\(([\w$]+),([\w$]+)\)\{let ([\w$]+)=\2;if\(typeof \4==="string"&&[\w$]+\(\4\)\)\4=[\w$]+\(\4,\3\);)(if\(\4==="max"&&!([\w$]+)\(\3\)\)\4="high";if\(\4==="xhigh"&&!([\w$]+)\(\3\)\)\4="high";return \4\})/,
+    (_match, head, _requested, _model, resolved, body) =>
+      head + '/*ccpatch:daemon-effort-policy*/if(process.env.CLODEX_REQUIRE_SERVER==="1")return '
+      + resolved + ';' + body,
+    { marker: '/*ccpatch:daemon-effort-policy*/', required: false },
   );
 
   // ---------------------------------------------------------------------------

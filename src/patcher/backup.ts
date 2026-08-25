@@ -134,11 +134,9 @@ export function scanPristineBackups(version: string, dir = backupDir()): BackupS
  * sites inject. The text is OURS, not Claude Code's, so a false positive would
  * take a Claude Code bundle literally shipping this prefix.
  *
- * It covers every binary current clodex publishes: PATCH 8a/8b/8c/9 emit the
- * `effort`, `xhigh-effort`, `max-effort` and `default-effort` variants, and those
- * sites are REQUIRED (applyPatch throws when any FAILs), so at least one is
- * always present. PATCH 7 adds the `ctx` variant when any model has a
- * non-default context window.
+ * It covers every binary current clodex publishes: the required PATCH 8a-8d/9
+ * sites emit effort-related markers, so at least one is always present. PATCH 7
+ * adds the `ctx` variant when any model has a non-default context window.
  *
  * Raw byte inspection of the native binary cannot see these (the bundle is
  * compressed inside it), so this runs on the JS `readContent` extracts.

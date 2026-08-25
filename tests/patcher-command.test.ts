@@ -92,10 +92,11 @@ const PRISTINE_BUNDLE = [
   'function NV(){return"Opus 5"}',
   'const fastDialog={subtitle:`High-speed mode for ${fastLabel}. Draws from usage credits at a higher rate. Separate rate limits apply.`};',
   'function LV(e){let t=sn("flagSettings")?.fastMode===!0;if(Rn()&&pfr()&&!t)return"sdk_opt_in_required";return null}',
-  // PATCH 8a/8b/8c/9 anchors — applyPatch treats these as required.
+  // PATCH 8a/8b/8c/8d/9 anchors — applyPatch treats these as required.
   'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return!1}',
   'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return!1}',
   'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return!1}',
+  'function clampEffort(e,t){let r=e;if(typeof r==="string"&&isEffort(r))r=orgLimit(r,t);if(r==="max"&&!supportsMax(t))r="high";if(r==="xhigh"&&!supportsXhigh(t))r="high";return r}',
   'function ait(e){return ww(lo(e))?.default_effort??"high"}',
 ].join('\n');
 

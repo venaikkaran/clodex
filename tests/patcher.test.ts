@@ -496,8 +496,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 15,
-      digest: 'a5c468e6097bab24e5b9ddd30b5345745bcef9b4bc5ab7680f37ecf54a436d50',
+      version: 16,
+      digest: '30d148fb160429552d8c11ee93e38920634f34f1a93a0ab1b5c3e21ce205cd64',
     });
   });
 });
@@ -810,7 +810,8 @@ describe('applyPatch', () => {
       expect(outcome.detailLines).toContain(
         'clodex patch: FAILED patches: PATCH 8a: effort capability; '
           + 'PATCH 8b: xhigh effort capability; '
-          + 'PATCH 8c: max effort capability; PATCH 9: default effort',
+          + 'PATCH 8c: max effort capability; '
+          + 'PATCH 8d: daemon effort policy boundary; PATCH 9: default effort',
       );
       expect(tweakccMocks.writeContent).not.toHaveBeenCalled();
       expect(readFileSync(binaryPath, 'utf8')).toBe('pristine-native');
@@ -1052,6 +1053,7 @@ const CLAUDE_FIXTURE = [
   'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return!1}',
   'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return!1}',
   'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return!1}',
+  'function clampEffort(e,t){let r=e;if(typeof r==="string"&&isEffort(r))r=orgLimit(r,t);if(r==="max"&&!supportsMax(t))r="high";if(r==="xhigh"&&!supportsXhigh(t))r="high";return r}',
   'function ait(e){return ww(lo(e))?.default_effort??"high"}',
 ].join('\n');
 
@@ -1060,6 +1062,7 @@ const CLAUDE_PROXY_EFFORT_FIXTURE = [
   'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return proxyMode(e)}',
   'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return proxyMode(e)}',
   'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return proxyMode(e)}',
+  'function clampEffort(e,t){let r=e;if(typeof r==="string"&&isEffort(r))r=orgLimit(r,t);if(r==="max"&&!supportsMax(t))r="high";if(r==="xhigh"&&!supportsXhigh(t))r="high";return r}',
   'function ait(e){return ww(lo(e))?.default_effort??"high"}',
 ].join('\n');
 
@@ -1166,6 +1169,45 @@ function executeCapability(
     () => nativeFallback,
   ) as (id: string) => boolean;
   return capability(modelId);
+}
+
+function executeEffortClamp(
+  source: string,
+  requested: string,
+  options: {
+    requireServer?: boolean;
+    supportedMax?: boolean;
+    supportedXhigh?: boolean;
+    orgLimit?: (effort: string) => string;
+  } = {},
+): string {
+  const declaration = source
+    .split('\n')
+    .find(line => line.startsWith('function clampEffort('));
+  expect(declaration).toBeDefined();
+  const previousRequireServer = process.env.CLODEX_REQUIRE_SERVER;
+  if (options.requireServer) process.env.CLODEX_REQUIRE_SERVER = '1';
+  else delete process.env.CLODEX_REQUIRE_SERVER;
+
+  try {
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const clamp = Function(
+      'isEffort',
+      'orgLimit',
+      'supportsMax',
+      'supportsXhigh',
+      `${declaration};return clampEffort;`,
+    )(
+      () => true,
+      options.orgLimit ?? ((effort: string) => effort),
+      () => options.supportedMax ?? false,
+      () => options.supportedXhigh ?? false,
+    ) as (effort: string, model: string) => string;
+    return clamp(requested, 'test-model');
+  } finally {
+    if (previousRequireServer === undefined) delete process.env.CLODEX_REQUIRE_SERVER;
+    else process.env.CLODEX_REQUIRE_SERVER = previousRequireServer;
+  }
 }
 
 function executeDefaultEffort(
@@ -1358,6 +1400,24 @@ const config = {
     expect(out).toContain('/*ccpatch:max-effort*/');
     expect(out).toContain('/*ccpatch:default-effort*/');
     expect(out).toContain('"sol":"high"');
+  });
+
+  it('leaves Claude effort clamping unchanged outside a Clodex daemon launch', () => {
+    const out = runPatchScript(config);
+    expect(executeEffortClamp(out, 'xhigh')).toBe('high');
+    expect(executeEffortClamp(out, 'max')).toBe('high');
+    expect(executeEffortClamp(out, 'xhigh', { supportedXhigh: true })).toBe('xhigh');
+    expect(executeEffortClamp(out, 'max', { supportedMax: true })).toBe('max');
+  });
+
+  it('hands unsupported effort to the daemon after applying the organization limit', () => {
+    const out = runPatchScript(config);
+    expect(executeEffortClamp(out, 'xhigh', { requireServer: true })).toBe('xhigh');
+    expect(executeEffortClamp(out, 'max', { requireServer: true })).toBe('max');
+    expect(executeEffortClamp(out, 'max', {
+      requireServer: true,
+      orgLimit: () => 'medium',
+    })).toBe('medium');
   });
 
   it.each([
@@ -1622,6 +1682,7 @@ const config = {
       ['PATCH 8a: effort capability', 'OK'],
       ['PATCH 8b: xhigh effort capability', 'OK'],
       ['PATCH 8c: max effort capability', 'OK'],
+      ['PATCH 8d: daemon effort policy boundary', 'OK'],
       ['PATCH 9: default effort', 'OK'],
       ['PATCH 10: child network environment', 'OK'],
     ]);
@@ -1657,6 +1718,7 @@ const config = {
       ['PATCH 8a: effort capability (refresh)', 'SKIP'],
       ['PATCH 8b: xhigh effort capability (refresh)', 'SKIP'],
       ['PATCH 8c: max effort capability (refresh)', 'SKIP'],
+      ['PATCH 8d: daemon effort policy boundary', 'SKIP'],
       ['PATCH 9: default effort (refresh)', 'SKIP'],
       ['PATCH 10: child network environment', 'SKIP'],
     ]);
@@ -1902,11 +1964,13 @@ const config = {
       result.name.startsWith('PATCH 8a:')
       || result.name.startsWith('PATCH 8b:')
       || result.name.startsWith('PATCH 8c:')
+      || result.name.startsWith('PATCH 8d:')
       || result.name.startsWith('PATCH 9:')
     )).toEqual([
       { status: 'FAIL', name: 'PATCH 8a: effort capability', extra: 'anchor not found' },
       { status: 'FAIL', name: 'PATCH 8b: xhigh effort capability', extra: 'anchor not found' },
       { status: 'FAIL', name: 'PATCH 8c: max effort capability', extra: 'anchor not found' },
+      { status: 'FAIL', name: 'PATCH 8d: daemon effort policy boundary', extra: 'anchor not found' },
       { status: 'FAIL', name: 'PATCH 9: default effort', extra: 'anchor not found' },
     ]);
   });

@@ -555,6 +555,7 @@ function requiredEffortPatchFailures(results: PatchSiteResult[]): PatchSiteResul
       result.name.startsWith('PATCH 8a:')
       || result.name.startsWith('PATCH 8b:')
       || result.name.startsWith('PATCH 8c:')
+      || result.name.startsWith('PATCH 8d:')
       || result.name.startsWith('PATCH 9:')
     ),
   );
