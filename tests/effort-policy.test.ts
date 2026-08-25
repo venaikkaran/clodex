@@ -106,13 +106,13 @@ describe('effort policy', () => {
     });
   });
 
-  it('omits effort for a target with no control under every policy', () => {
+  it('omits effort for a target with no control under non-exact policies', () => {
     const body = {
       model: 'plain',
       output_config: { effort: 'high', format: 'json' },
       thinking: { type: 'enabled', budget_tokens: 2048 },
     };
-    for (const policy of UNSUPPORTED_EFFORT_POLICIES) {
+    for (const policy of ['provider-default', 'up', 'down'] as const) {
       const resolution = resolveEffort('high', capabilities([]), policy);
       expect(resolution).toEqual({
         requested: 'high', outcome: 'no-effort-control',
@@ -127,6 +127,19 @@ describe('effort policy', () => {
         output_config: { format: 'json' },
         thinking: { type: 'enabled', budget_tokens: 2048 },
       });
+    }
+  });
+
+  it('rejects a requested effort under exact when no supported levels are known', () => {
+    expect(resolveRequestEffort(undefined, capabilities([]), 'exact')).toBeUndefined();
+    expect(() => resolveEffort('high', capabilities([]), 'exact')).toThrow(
+      'Effort "high" is not supported. Supported levels: none.',
+    );
+    try {
+      resolveEffort('high', capabilities([]), 'exact');
+    } catch (error) {
+      if (!(error instanceof EffortResolutionError)) throw error;
+      expect(error.statusCode).toBe(400);
     }
   });
 

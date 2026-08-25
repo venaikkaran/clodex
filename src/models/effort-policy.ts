@@ -116,7 +116,14 @@ export function resolveEffort(
   }
   const requested = requestedEffort;
   const levels = canonicalLevels(capabilities);
-  if (levels.length === 0) return { requested, outcome: 'no-effort-control' };
+  if (levels.length === 0) {
+    if (policy === 'exact') {
+      throw new EffortResolutionError(
+        `Effort "${requested}" is not supported. Supported levels: none.`,
+      );
+    }
+    return { requested, outcome: 'no-effort-control' };
+  }
 
   const supported = equivalentLevel(requested, levels);
   if (supported) return { requested, resolved: supported, outcome: 'exact' };

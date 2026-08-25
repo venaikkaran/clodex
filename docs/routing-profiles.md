@@ -67,7 +67,8 @@ clodex models --effort-policy exact
   exists, use the model's highest level.
 - `down`: use the nearest supported effort at or below the request. If none
   exists, use the model's lowest level.
-- `exact`: return an error instead of changing the request.
+- `exact`: return an error instead of changing or omitting a requested effort,
+  including when the model exposes no controllable effort levels.
 
 The dashboard Models view changes the same setting with `e`. Clodex records a
 privacy-safe adjustment notice when it changes or omits an effort.
