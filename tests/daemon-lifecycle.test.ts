@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { VERSION } from '../src/constants.js';
 import {
+  ensureDaemonRunning,
   restartDaemonIfRunning,
   type RestartDaemonDependencies,
 } from '../src/daemon/index.js';
-import { createDaemonRuntimeState } from '../src/daemon/runtime.js';
+import {
+  createDaemonRuntimeState,
+  writeDaemonRuntimeState,
+} from '../src/daemon/runtime.js';
 
 const cliPath = '/tmp/clodex/cli.js';
 
@@ -24,6 +31,63 @@ function runtime(instanceId: string, pid: number) {
 }
 
 describe('daemon lifecycle', () => {
+  it('joins an in-progress daemon cold start instead of stopping it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-daemon-start-'));
+    const previousHome = process.env['CLODEX_HOME'];
+    process.env['CLODEX_HOME'] = root;
+    const socketPath = join(root, 'control.sock');
+    const starting = createDaemonRuntimeState({
+      pid: process.pid,
+      bunPath: process.execPath,
+      cliPath,
+      ready: false,
+      port: 17647,
+      controlSocketPath: socketPath,
+      version: VERSION,
+    });
+    writeDaemonRuntimeState(starting);
+
+    let healthRequests = 0;
+    let stopRequests = 0;
+    let releaseHealth!: () => void;
+    const bothCallersAreWaiting = new Promise<void>(resolve => {
+      releaseHealth = resolve;
+    });
+    const server = Bun.serve({
+      unix: socketPath,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === '/v1/health') {
+          healthRequests += 1;
+          if (healthRequests === 2) {
+            writeDaemonRuntimeState({ ...starting, ready: true });
+            releaseHealth();
+          }
+          await bothCallersAreWaiting;
+          return Response.json({ ready: true });
+        }
+        if (pathname === '/v1/service/stop') stopRequests += 1;
+        return Response.json({});
+      },
+    });
+
+    try {
+      const [first, second] = await Promise.all([
+        ensureDaemonRunning(cliPath, 500),
+        ensureDaemonRunning(cliPath, 500),
+      ]);
+      expect(first.ready).toBe(true);
+      expect(second.ready).toBe(true);
+      expect(healthRequests).toBe(2);
+      expect(stopRequests).toBe(0);
+    } finally {
+      server.stop(true);
+      if (previousHome === undefined) delete process.env['CLODEX_HOME'];
+      else process.env['CLODEX_HOME'] = previousHome;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not restart a stopped daemon', async () => {
     const request = vi.fn(async () => {});
     const dependencies: RestartDaemonDependencies = {

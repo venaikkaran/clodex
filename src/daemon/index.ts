@@ -136,11 +136,38 @@ function runtimeMatchesInstall(
   runtime: DaemonRuntimeState,
   cliPath: string,
 ): boolean {
-  return runtime.ready
-    && runtime.protocolVersion === DAEMON_PROTOCOL_VERSION
+  return runtime.ready && runtimeBelongsToInstall(runtime, cliPath);
+}
+
+function runtimeBelongsToInstall(
+  runtime: DaemonRuntimeState,
+  cliPath: string,
+): boolean {
+  return runtime.protocolVersion === DAEMON_PROTOCOL_VERSION
     && runtime.version === VERSION
     && runtime.cliPath === cliPath
     && runtime.bunPath === process.execPath;
+}
+
+async function waitForReadyRuntime(
+  starting: DaemonRuntimeState,
+  cliPath: string,
+  timeoutMs: number,
+): Promise<DaemonRuntimeState | null> {
+  const deadline = Date.now() + timeoutMs;
+  if (!await waitForDaemon(timeoutMs, starting.controlSocketPath)) return null;
+  do {
+    const runtime = readDaemonRuntimeState();
+    if (
+      runtime
+      && runtime.instanceId === starting.instanceId
+      && runtime.pid === starting.pid
+      && isPidAlive(runtime.pid)
+      && runtimeMatchesInstall(runtime, cliPath)
+    ) return runtime;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < deadline);
+  return null;
 }
 
 export async function ensureDaemonRunning(
@@ -149,8 +176,13 @@ export async function ensureDaemonRunning(
 ): Promise<DaemonRuntimeState> {
   const running = readDaemonRuntimeState();
   if (running && isPidAlive(running.pid)) {
-    if (runtimeMatchesInstall(running, cliPath)) {
-      if (await waitForDaemon(timeoutMs, running.controlSocketPath)) return running;
+    if (runtimeBelongsToInstall(running, cliPath)) {
+      const ready = await waitForReadyRuntime(
+        running,
+        cliPath,
+        timeoutMs,
+      );
+      if (ready) return ready;
       throw new Error(
         `Clodex daemon pid ${running.pid} remained unavailable for ${timeoutMs}ms`,
       );
