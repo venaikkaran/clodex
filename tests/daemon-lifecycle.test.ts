@@ -7,7 +7,6 @@ import {
   ensureDaemonRunning,
   restartDaemonIfRunning,
   type RestartDaemonDependencies,
-  withDaemonStartupLock,
 } from '../src/daemon/index.js';
 import {
   createDaemonRuntimeState,
@@ -32,24 +31,43 @@ function runtime(instanceId: string, pid: number) {
 }
 
 describe('daemon lifecycle', () => {
-  it('serializes the cold-start check and launch operation', async () => {
+  it('starts exactly one daemon for concurrent cold-start callers', async () => {
     const root = mkdtempSync(join(tmpdir(), 'clodex-daemon-lock-'));
     const previousHome = process.env['CLODEX_HOME'];
     process.env['CLODEX_HOME'] = root;
-    let running = false;
+    const socketPath = join(root, 'clodex.sock');
     let launches = 0;
+    let server: ReturnType<typeof Bun.serve> | undefined;
 
     try {
-      const ensure = () => withDaemonStartupLock(async () => {
-        if (running) return;
+      const startDaemon = async () => {
         launches += 1;
         await Bun.sleep(25);
-        running = true;
-      });
+        server = Bun.serve({
+          unix: socketPath,
+          fetch() {
+            return Response.json({ ready: true });
+          },
+        });
+        writeDaemonRuntimeState(createDaemonRuntimeState({
+          pid: process.pid,
+          bunPath: process.execPath,
+          cliPath,
+          ready: true,
+          port: 17647,
+          controlSocketPath: socketPath,
+          version: VERSION,
+        }));
+      };
 
-      await Promise.all([ensure(), ensure()]);
+      const [first, second] = await Promise.all([
+        ensureDaemonRunning(cliPath, 500, { startDaemon }),
+        ensureDaemonRunning(cliPath, 500, { startDaemon }),
+      ]);
       expect(launches).toBe(1);
+      expect(first.instanceId).toBe(second.instanceId);
     } finally {
+      server?.stop(true);
       if (previousHome === undefined) delete process.env['CLODEX_HOME'];
       else process.env['CLODEX_HOME'] = previousHome;
       rmSync(root, { recursive: true, force: true });

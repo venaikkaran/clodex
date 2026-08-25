@@ -173,9 +173,14 @@ async function waitForReadyRuntime(
   return null;
 }
 
+export interface EnsureDaemonDependencies {
+  startDaemon?: (cliPath: string) => Promise<void> | void;
+}
+
 async function ensureDaemonRunningLocked(
   cliPath: string,
   timeoutMs = 5_000,
+  dependencies: EnsureDaemonDependencies = {},
 ): Promise<DaemonRuntimeState> {
   const running = readDaemonRuntimeState();
   if (running && isPidAlive(running.pid)) {
@@ -219,7 +224,9 @@ async function ensureDaemonRunningLocked(
   }
   if (stale) removeDaemonRuntimeState(stale.instanceId);
 
-  if (process.platform === 'darwin') {
+  if (dependencies.startDaemon) {
+    await dependencies.startDaemon(cliPath);
+  } else if (process.platform === 'darwin') {
     installDaemonLaunchAgent(cliPath);
   } else {
     const child = spawn(process.execPath, [cliPath, 'daemon', 'run'], {
@@ -243,7 +250,7 @@ async function ensureDaemonRunningLocked(
   return ready;
 }
 
-export function withDaemonStartupLock<T>(
+function withDaemonStartupLock<T>(
   operation: () => Promise<T> | T,
 ): Promise<T> {
   return withRegistryWriteLock(operation, {
@@ -254,6 +261,7 @@ export function withDaemonStartupLock<T>(
 export async function ensureDaemonRunning(
   cliPath: string,
   timeoutMs = 5_000,
+  dependencies: EnsureDaemonDependencies = {},
 ): Promise<DaemonRuntimeState> {
   const running = readDaemonRuntimeState();
   if (
@@ -267,7 +275,9 @@ export async function ensureDaemonRunning(
       `Clodex daemon pid ${running.pid} remained unavailable for ${timeoutMs}ms`,
     );
   }
-  return withDaemonStartupLock(() => ensureDaemonRunningLocked(cliPath, timeoutMs));
+  return withDaemonStartupLock(
+    () => ensureDaemonRunningLocked(cliPath, timeoutMs, dependencies),
+  );
 }
 
 export async function stopDaemon(timeoutMs = 5_000): Promise<boolean> {
