@@ -83,6 +83,7 @@ import {
   prepareResponsesRequest,
   resolveWebSocketOptions,
 } from './responses-websocket/request/setup.js';
+import { withRehomedInstructionPrefix } from './responses-websocket/request/instructions.js';
 
 export * from './responses-websocket/api/public.js';
 
@@ -140,6 +141,9 @@ export function createResponsesWebSocketFetch(
         largestChunkCharacters: rehomedInstructions.largestChunkCharacters,
       }, diagnosticCorrelation);
     }
+    const retainedInstructionItems = rehomedInstructions
+      ? inputArray(payload).slice(0, rehomedInstructions.chunkCount)
+      : [];
     const now = resolvedOptions.now();
     const claudeCompactionRequest = diagnosticCorrelation?.claudeCompactionRequest
       ?? diagnosticCorrelation?.forceCompaction === true;
@@ -399,6 +403,7 @@ export function createResponsesWebSocketFetch(
         requestUrl,
         headers,
         payload,
+        retainedInputPrefix: retainedInstructionItems,
         compactThreshold,
         contextWindow: contextWindow ?? Number.MAX_SAFE_INTEGER,
         fetch: options.compactFetch,
@@ -640,10 +645,10 @@ export function createResponsesWebSocketFetch(
             signal: init?.signal,
           });
           overflowRecovery!.recordExternalCompaction(undefined, result.usage);
-          const compactedInput = [
+          const compactedInput = withRehomedInstructionPrefix([
             ...retainedUserMessages(inputArray(payload)),
             ...result.output,
-          ];
+          ], retainedInstructionItems);
           sendPayload = { ...payload, input: compactedInput };
           delete sendPayload.previous_response_id;
           retryPayload = sendPayload;
@@ -656,7 +661,7 @@ export function createResponsesWebSocketFetch(
           decision = 'compaction_trigger_new_head';
           debug(
             `native compaction trigger produced ${result.output.length} item(s); `
-            + `retained ${compactedInput.length - result.output.length} user item(s) `
+            + `retained ${compactedInput.length - result.output.length} context item(s) `
             + `reason=${compactionReason}`,
           );
           emitDiagnostic(options, {
@@ -780,10 +785,14 @@ export function createResponsesWebSocketFetch(
             timeoutMs: compactClaim.timeoutMs,
           });
           overflowRecovery!.recordExternalCompaction(undefined, result.usage);
-          sendPayload = { ...payload, input: result.output };
+          const compactedOutput = withRehomedInstructionPrefix(
+            result.output,
+            retainedInstructionItems,
+          );
+          sendPayload = { ...payload, input: compactedOutput };
           delete sendPayload.previous_response_id;
           retryPayload = sendPayload;
-          compactedInputBase = result.output;
+          compactedInputBase = compactedOutput;
           supersededEntry = selected && connectionEntries(partitionKey).includes(selected)
             ? selected
             : undefined;
@@ -941,6 +950,26 @@ export function createResponsesWebSocketFetch(
       decision,
     } = dispatchPlan);
     selectedDelta = selectedMatch?.delta;
+    if (retainedInstructionItems.length > 0) {
+      if (!continued) {
+        sendPayload = {
+          ...sendPayload,
+          input: withRehomedInstructionPrefix(inputArray(sendPayload), retainedInstructionItems),
+        };
+      }
+      if (retryPayload) {
+        retryPayload = {
+          ...retryPayload,
+          input: withRehomedInstructionPrefix(inputArray(retryPayload), retainedInstructionItems),
+        };
+      }
+      if (compactedInputBase) {
+        compactedInputBase = withRehomedInstructionPrefix(
+          compactedInputBase,
+          retainedInstructionItems,
+        );
+      }
+    }
     if (dispatchPlan.promoteSelected && selected) {
       evictions.push(...evictOldestIdleGeneration(
         'established',

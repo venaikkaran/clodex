@@ -1661,7 +1661,7 @@ beforeEach(() => {
         headers: { 'content-type': 'application/json' },
       });
     });
-    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+    const options = {
       accountId: 'acct-oversized-instructions-compact',
       compactThreshold: 265_000,
       contextWindow: 1_000_000,
@@ -1670,7 +1670,8 @@ beforeEach(() => {
       // SAFETY: The test fixture defines the asserted runtime shape.
       // SAFETY: The test fixture implements the fetch response used by compaction.
       compactFetch: compactFetch as typeof fetch,
-    });
+    } as const;
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, options);
 
     const response = await withResponsesWebSocketDiagnosticContext(
       { estimatedInputTokens: 344_000, forceCompaction: true },
@@ -1684,7 +1685,118 @@ beforeEach(() => {
     expect(compactFetch).toHaveBeenCalledOnce();
     expect(fakeSockets).toHaveLength(0);
     expect(body).toContain('Context compacted natively by OpenAI');
+    const [checkpointName] = readdirSync(checkpointStoreDir);
+    const checkpointPath = join(checkpointStoreDir, checkpointName!);
+    const checkpoint = JSON.parse(readFileSync(checkpointPath, 'utf8'));
+    // SAFETY: The checkpoint fixture stores object input items with input_text content.
+    const retainedChunks = (checkpoint.compactedInput as JsonObject[])
+      .filter(item => item.role === 'developer')
+      .map(item => (item.content as JsonObject[])[0]!.text as string);
+    expect(retainedChunks.join('')).toBe(oversizedInstructions);
+
+    // Simulate a valid checkpoint written before this fix, then prove restart
+    // repair injects the current chunks before replaying its opaque state.
+    // SAFETY: The persisted checkpoint schema requires compactedInput to be an item array.
+    checkpoint.compactedInput = (checkpoint.compactedInput as JsonObject[])
+      .filter(item => item.role !== 'developer');
+    writeFileSync(checkpointPath, `${JSON.stringify(checkpoint)}\n`);
+    const frames = body.split('\n\n').filter(Boolean)
+      .map(frame => JSON.parse(frame.replace(/^data: /, '')));
+    // SAFETY: The synthetic compaction response fixture emits a text delta.
+    const summaryText = frames
+      .find(event => event.type === 'response.output_text.delta')?.delta as string;
+    const portableSummary = summaryText.match(/<summary>([\s\S]*)<\/summary>/)![1]!;
+    const rewrittenUser = {
+      role: 'user',
+      content: [{
+        type: 'input_text',
+        text: 'This session is being continued from a previous conversation that ran out of context. '
+          + 'The summary below covers the earlier portion of the conversation.\n\n'
+          + `Summary:\n${portableSummary}\n`
+          + 'Continue the conversation from where it left off without asking the user any further questions. '
+          + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
+          + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.',
+      }, { type: 'input_text', text: 'continue after restart' }],
+    };
+    resetResponsesWebSocketConnectionsForTests();
+    fakeSockets.length = 0;
+    const resumedFetch = createResponsesWebSocketFetch(WS_URL, undefined, options);
+    const resumed = await resumedFetch('https://example.test/responses', {
+      method: 'POST', headers: {},
+      body: JSON.stringify(sessionPayload([rewrittenUser], { instructions: oversizedInstructions })),
+    });
+    const resumedSocket = lastSocket();
+    resumedSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const resumedPayload = JSON.parse(resumedSocket.send.mock.calls[0]![0] as string);
+    // SAFETY: Re-homing creates object input items with input_text content.
+    const resumedChunks = (resumedPayload.input as JsonObject[])
+      .filter(item => item.role === 'developer')
+      .map(item => (item.content as JsonObject[])[0]!.text as string);
+    expect(resumedChunks.join('')).toBe(oversizedInstructions);
+    emitTextResponse(resumedSocket, 'resp_after_oversized_restart', 'continued');
+    await readAll(resumed);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('keeps re-homed developer instructions across an in-band native rebase', async () => {
+    const oversizedInstructions = 'i'.repeat(RESPONSES_INSTRUCTIONS_MAX_CHARACTERS + 1);
+    const compactFetch = vi.fn();
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-oversized-instructions-trigger',
+      compactThreshold: 900,
+      contextWindow: 2_000_000,
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const first = await wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {},
+      body: JSON.stringify(sessionPayload([firstUser], { instructions: oversizedInstructions })),
+    });
+    const originalSocket = lastSocket();
+    originalSocket.emit('open');
+    emitTextResponse(originalSocket, 'resp_before_oversized_compact', 'first answer', {
+      input_tokens: 950,
+      output_tokens: 10,
+    });
+    await readAll(first);
+
+    const firstAssistant = {
+      role: 'assistant',
+      content: [{ type: 'output_text', text: 'first answer' }],
+    };
+    const secondUser = { role: 'user', content: [{ type: 'input_text', text: 'second' }] };
+    const secondPromise = wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {},
+      body: JSON.stringify(sessionPayload(
+        [firstUser, firstAssistant, secondUser],
+        { instructions: oversizedInstructions },
+      )),
+    });
+    await waitForCondition(() => expect(originalSocket.send).toHaveBeenCalledTimes(2));
+    emitCompactionResponse(originalSocket, 'resp_oversized_trigger', 'opaque-oversized-state', {
+      input_tokens: 1_000,
+      output_tokens: 20,
+    });
+    const second = await secondPromise;
+    expect(compactFetch).not.toHaveBeenCalled();
+
+    const rebasedSocket = lastSocket();
+    rebasedSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const rebased = JSON.parse(rebasedSocket.send.mock.calls[0]![0] as string);
+    // SAFETY: Re-homing creates object input items with input_text content.
+    const retainedChunks = (rebased.input as JsonObject[])
+      .filter(item => item.role === 'developer')
+      .map(item => (item.content as JsonObject[])[0]!.text as string);
+    expect(retainedChunks.join('')).toBe(oversizedInstructions);
+    expect(rebased.input).toContainEqual({
+      type: 'compaction',
+      encrypted_content: 'opaque-oversized-state',
+    });
+    emitTextResponse(rebasedSocket, 'resp_after_oversized_compact', 'second answer');
+    await readAll(second);
   });
 
   it('returns no marker when a locked checkpoint cannot be saved', async () => {

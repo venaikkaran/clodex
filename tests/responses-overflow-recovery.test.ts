@@ -317,6 +317,38 @@ describe('Responses oversized-context recovery planner', () => {
     expect(compactBodies[0]).toEqual(fullInput.slice(0, 1));
   });
 
+  it('retains re-homed developer instructions during overflow recovery', async () => {
+    const developer = {
+      role: 'developer',
+      content: [{ type: 'input_text', text: 'persistent instruction' }],
+    };
+    const fullInput = [developer, user('start'), assistant('middle'), user('latest')];
+    const session = new ResponsesOverflowRecoverySession({
+      requestUrl: 'https://example.test/responses',
+      headers: {},
+      payload: { model: 'gpt-5.6-sol', input: fullInput },
+      retainedInputPrefix: [developer],
+      compactThreshold: 1_000,
+      contextWindow: 2_000,
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      fetch: (async () => new Response(JSON.stringify({
+        output: [{ type: 'compaction', encrypted_content: 'prefix-only' }],
+        usage: { input_tokens: 80, output_tokens: 5 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+    });
+
+    const result = await session.recover({
+      reason: 'compact_context_rejection',
+      input: fullInput,
+      estimatedInputTokens: 100,
+      forceInitialCompaction: true,
+    });
+
+    expect(result.recovered).toBe(true);
+    expect(result.input[0]).toEqual(developer);
+    expect(result.input).toContainEqual({ type: 'compaction', encrypted_content: 'prefix-only' });
+  });
+
   it('enforces one compact-call cap and deadline across a recovery session', () => {
     let now = 1_000;
     const session = new ResponsesOverflowRecoverySession({

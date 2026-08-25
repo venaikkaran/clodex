@@ -4,6 +4,7 @@ import {
   RESPONSES_INSTRUCTION_CHUNK_CHARACTERS,
   RESPONSES_INSTRUCTIONS_MAX_CHARACTERS,
   rehomeOversizedResponsesInstructions,
+  withRehomedInstructionPrefix,
 } from '../src/oauth/responses-websocket/request/instructions.js';
 import type { JsonObject } from '../src/oauth/responses-websocket/types.js';
 
@@ -58,4 +59,17 @@ it('preserves shorthand string input as a user message while re-homing', () => {
     role: 'user',
     content: [{ type: 'input_text', text: 'hello' }],
   });
+});
+
+it('keeps current re-homed chunks once without dropping later developer input', () => {
+  const current = [{ role: 'developer', content: [{ type: 'input_text', text: 'current' }] }];
+  const workflow = { role: 'developer', content: [{ type: 'input_text', text: 'workflow' }] };
+  const compacted = [
+    ...current,
+    workflow,
+    { type: 'compaction', encrypted_content: 'opaque' },
+  ];
+
+  expect(withRehomedInstructionPrefix(compacted, current)).toEqual(compacted);
+  expect(withRehomedInstructionPrefix(compacted.slice(1), current)).toEqual(compacted);
 });

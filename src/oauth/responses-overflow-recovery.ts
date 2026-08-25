@@ -7,6 +7,7 @@ import {
   ResponsesCompactionError,
   type ResponsesCompactionUsage,
 } from './responses-compaction.js';
+import { withRehomedInstructionPrefix } from './responses-websocket/request/instructions.js';
 import type { JsonObject, JsonValue } from './responses-websocket/types.js';
 
 const MODEL_OUTPUT_KINDS = new Set([
@@ -138,6 +139,8 @@ export interface ResponsesOverflowRecoverySessionOptions {
   requestUrl: string | URL | Request;
   headers: HeadersInit | undefined;
   payload: JsonObject;
+  /** Current instruction items that must survive every compaction stage. */
+  retainedInputPrefix?: JsonValue[];
   compactThreshold: number;
   contextWindow: number;
   fetch?: typeof fetch;
@@ -840,9 +843,14 @@ export class ResponsesOverflowRecoverySession {
         timeoutMs: claim.timeoutMs,
       });
       this.totalUsage = addUsage(this.totalUsage, compacted.usage);
-      const input = [...compacted.output, ...candidate.tail];
+      const retainedInputPrefix = this.options.retainedInputPrefix ?? [];
+      const input = [
+        ...withRehomedInstructionPrefix(compacted.output, retainedInputPrefix),
+        ...candidate.tail,
+      ];
       const estimatedInputTokens = candidate.estimatedTailTokens
-        + (compacted.usage?.outputTokens ?? approximateResponsesItemsTokens(compacted.output));
+        + (compacted.usage?.outputTokens ?? approximateResponsesItemsTokens(compacted.output))
+        + approximateResponsesItemsTokens(retainedInputPrefix);
       this.emit({
         event: 'ws_overflow_recovery', outcome: 'compact_completed', reason,
         source: candidate.source, contextWindow: this.options.contextWindow,

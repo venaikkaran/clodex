@@ -6,7 +6,9 @@ asks a model to summarize a chat.
 Clodex gives OpenAI a complete, ordered Responses input sequence. It can
 contain user and assistant messages, reasoning items, tool calls, tool results,
 and other Responses items. OpenAI returns a canonical output array containing
-opaque compaction state. Clodex stores and replays that array unchanged.
+opaque compaction state. Clodex keeps that opaque item unchanged, while also
+retaining recent user messages and any developer instruction chunks that it
+moved out of the size-limited top-level `instructions` field.
 The endpoint is stateless: the caller sends the full current context, and that
 input must still fit the model window. Clodex never prunes the returned array.
 

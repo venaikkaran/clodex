@@ -54,6 +54,18 @@ function developerInputItem(text: string): JsonObject {
   };
 }
 
+/** Ensure the current complete instruction chunks lead a compacted new head exactly once. */
+export function withRehomedInstructionPrefix(
+  input: JsonValue[],
+  currentPrefix: JsonValue[],
+): JsonValue[] {
+  if (currentPrefix.length === 0) return input;
+  const alreadyLeading = currentPrefix.every(
+    (item, index) => JSON.stringify(input[index]) === JSON.stringify(item),
+  );
+  return alreadyLeading ? input : [...currentPrefix, ...input];
+}
+
 /**
  * Move an oversized top-level instruction into ordered developer messages.
  *
