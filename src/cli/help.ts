@@ -66,13 +66,13 @@ ${pc.bold('Usage:')}
 ${pc.bold('Options:')}
   --endpoint   Accepted for compatibility; the daemon always uses its endpoint
   --save-mode  Accepted with --endpoint for compatibility
-  --dry-run    Run the wizard but show a preview instead of launching Claude Code
+  --dry-run    Resolve the daemon model and show a preview without starting anything
   --trace      Write debug logs to ~/.clodex/logs/ and show errors on exit
   --fast       Request Fast processing for OpenAI OAuth models in this launch
   --compaction <hybrid|portable|openai-locked>
                Context policy for this launch (default: saved setting or hybrid)
-  --provider   Boot provider id (skip wizard when paired with --model or in print mode)
-  --model      Boot model id (skip wizard when paired with --provider or in print mode)
+  --provider   Boot provider id; requires --model and an enabled favorite
+  --model      Boot model id; requires --provider and an enabled favorite
   --help       Show this command help
   --version    Show version
 
@@ -83,9 +83,8 @@ ${pc.bold('Providers:')}
 
 ${pc.bold('Model switching:')}
   Run clodex models to save favorites (max ${MAX_MODEL_CATALOG}).
-  When favorites exist, the daemon endpoint exposes a multi-route catalog and
-  Claude Code /model lists your starting model plus favorites for live switching.
-  With no favorites, launch uses a single model.
+  The daemon exposes enabled favorites as a multi-route catalog. Claude Code
+  /model lists them for live switching. At least one favorite must be enabled.
 
 ${pc.bold('Transport:')}
   Every Claude launch uses the persistent daemon's single endpoint.

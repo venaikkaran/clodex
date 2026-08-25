@@ -167,7 +167,7 @@ function providerLabel(name: string, modelCount: number, enabled: boolean): stri
   return `${fmtEnabledStar(enabled)} ${fmtProvider(name)} ${pc.dim(`(${modelCount} model${modelCount === 1 ? '' : 's'})`)}`;
 }
 
-export async function promptOAuthMethod(): Promise<ProviderAuthMethod | null> {
+async function promptOAuthMethod(): Promise<ProviderAuthMethod | null> {
   const choice = await p.select<ProviderAuthMethod>({
     message: 'How do you want to sign in?',
     initialValue: 'native',

@@ -329,18 +329,21 @@ Launch Claude Code bridged to OpenAI models. Unrecognized flags (and everything 
 | --- | --- |
 | `--endpoint` | Accepted for compatibility; `clodex claude` always uses the daemon's selected transport |
 | `--save-mode` | Accepted with `--endpoint` for compatibility |
-| `--dry-run` | Run the wizard but print a launch preview instead of launching (never persists anything) |
+| `--dry-run` | Resolve the same daemon model as a real launch and print a preview without starting the daemon or Claude Code |
 | `--trace` | Write debug logs to `~/.clodex/logs/` and show errors on exit |
 | `--fast` | Request OpenAI Fast processing for ChatGPT/Codex OAuth models in this launch |
 | `--compaction <hybrid\|portable\|openai-locked>` | Select context policy for this launch; otherwise use the saved mode or hybrid |
-| `--provider <id>` | Boot provider id (`openai` or `openai-oauth`); with `--model`, skips the wizard |
-| `--model <id>` | Boot model id; with `--provider`, skips the wizard |
+| `--provider <id>` | Boot provider id; requires `--model` and an enabled favorite |
+| `--model <id>` | Boot model id; requires `--provider` and an enabled favorite |
 | `--help`, `--version` | Help / version |
 
 Notes:
 
 - `--proxy` belongs to standalone `clodex server` and is rejected by
   `clodex claude`.
+- Every real `clodex claude` launch uses the persistent daemon. An explicit
+  provider/model that is not an active favorite fails instead of starting a
+  temporary proxy or silently choosing another model.
 - `--fast` sets the initial Fast state for this Claude session and is signed into
   the launch ticket for inherited processes. Claude `/fast on` and `/fast off`
   override it per request for OpenAI OAuth routes.

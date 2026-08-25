@@ -1,104 +1,94 @@
 import { describe, expect, it } from 'bun:test';
-import { singleModelProxyConfig } from '../src/cli/claude-command.js';
-import type { LocalProvider, LocalProviderModel } from '../src/types.js';
+import { resolveDaemonLaunchModel } from '../src/cli/claude-command.js';
+import type { LoadedHttpProxyRoutes } from '../src/http-proxy/index.js';
+import type { ProxyRoute } from '../src/proxy/index.js';
 
-function model(overrides: Partial<LocalProviderModel>): LocalProviderModel {
+function route(modelId: string, contextSuffix = ''): ProxyRoute {
   return {
-    id: 'catalog-model',
-    name: 'Catalog model',
-    family: 'test',
-    brand: 'test',
+    aliasId: `clodex:openai-oauth:${modelId}${contextSuffix}`,
+    realModelId: modelId,
+    displayName: modelId,
+    upstreamUrl: '',
+    apiKey: 'token',
     modelFormat: 'openai',
-    upstreamModelId: 'upstream-model',
-    ...overrides,
-  };
-}
-
-function provider(modelEntry: LocalProviderModel, overrides: Partial<LocalProvider> = {}): LocalProvider {
-  return {
-    id: 'openai-oauth',
-    name: 'OpenAI OAuth',
-    apiKey: 'secret',
+    npm: '@ai-sdk/openai',
+    providerId: 'openai-oauth',
     authType: 'oauth',
-    models: [modelEntry],
+  };
+}
+
+function loaded(overrides: Partial<LoadedHttpProxyRoutes> = {}): LoadedHttpProxyRoutes {
+  return {
+    routes: [route('gpt-5.6-sol')],
+    aliases: [],
+    unavailable: [],
+    unsupported: [],
+    unavailableAliases: [],
+    favoriteCount: 1,
+    builtinModelOverrides: {},
     ...overrides,
   };
 }
 
-describe('singleModelProxyConfig', () => {
-  it('preserves OpenAI upstream, compatibility, and capability metadata', () => {
-    const selected = model({
-      completionsUrl: 'https://example.test/v1/chat/completions',
-      npm: '@ai-sdk/openai-compatible',
-      apiBaseUrl: 'https://example.test/v1',
-      supportedParameters: ['reasoning_effort'],
-      reasoning: true,
-      interleavedReasoningField: 'reasoning_content',
-      useResponsesLite: true,
-      compatibility: { supportsStore: false, thinkingFormat: 'qwen' },
-      pricingBoundary: 200_000,
-    });
-    const selectedProvider = provider(selected, {
-      authRef: 'keyring:provider:openai-oauth',
-      oauthAccountId: 'account-1',
-      providerData: { workspace: 'work' },
-      headers: { 'x-provider': 'openai' },
-    });
+describe('daemon Claude launch resolution', () => {
+  it('uses the last active alias for the exact enabled favorite', () => {
+    const sol = route('gpt-5.6-sol', '[1m]');
+    expect(resolveDaemonLaunchModel(loaded({
+      routes: [sol, route('gpt-5.6-luna')],
+      aliases: [
+        { name: 'work-sol', routeId: sol.aliasId, displayName: 'Sol' },
+        { name: 'sol', routeId: sol.aliasId, displayName: 'Sol' },
+      ],
+    }), {
+      providerId: 'openai-oauth',
+      modelId: 'gpt-5.6-sol',
+    })).toEqual({ launchModel: 'sol', routeId: sol.aliasId });
+  });
 
-    expect(singleModelProxyConfig(selectedProvider, selected, true)).toEqual({
-      upstreamUrl: 'https://example.test/v1/chat/completions',
-      sdk: {
-        npm: '@ai-sdk/openai-compatible',
-        baseURL: 'https://example.test/v1',
-        upstreamModelId: 'upstream-model',
-        providerId: 'openai-oauth',
-        authType: 'oauth',
-        oauthAccountId: 'account-1',
-        providerData: { workspace: 'work' },
-        refreshToken: expect.any(Function),
-        modelFormat: 'openai',
-        supportedParameters: ['reasoning_effort'],
-        reasoning: true,
-        interleavedReasoningField: 'reasoning_content',
-        useResponsesLite: true,
-        compatibility: { supportsStore: false, thinkingFormat: 'qwen' },
-        anthropicAuthMode: undefined,
-        processingMode: 'fast',
-        headers: { 'x-provider': 'openai' },
-        pricingBoundary: 200_000,
-      },
+  it('uses the canonical daemon route when the favorite has no alias', () => {
+    const sol = route('gpt-5.6-sol');
+    expect(resolveDaemonLaunchModel(loaded({ routes: [sol] }), {
+      providerId: 'openai-oauth',
+      modelId: 'gpt-5.6-sol',
+    })).toEqual({ launchModel: sol.aliasId, routeId: sol.aliasId });
+  });
+
+  it('fails clearly instead of silently launching a nonfavorite', () => {
+    expect(resolveDaemonLaunchModel(loaded(), {
+      providerId: 'openai-oauth',
+      modelId: 'gpt-not-enabled',
+    })).toEqual({
+      error: 'Model is not enabled for the Clodex daemon: openai-oauth / gpt-not-enabled. Enable it with clodex models.',
     });
   });
 
-  it('preserves Anthropic upstream, compatibility, and capability metadata', () => {
-    const selected = model({
-      modelFormat: 'anthropic',
-      baseUrl: 'https://api.anthropic.test',
-      upstreamModelId: 'claude-upstream',
-      supportedParameters: ['thinking'],
-      reasoning: true,
-      compatibility: { supportsCountTokens: false },
-      anthropicAuthMode: 'x-api-key-only',
+  it('distinguishes an enabled but unavailable favorite', () => {
+    expect(resolveDaemonLaunchModel(loaded({
+      routes: [],
+      unavailable: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+    }), {
+      providerId: 'openai-oauth',
+      modelId: 'gpt-5.6-sol',
+    })).toEqual({
+      error: 'Enabled daemon model is unavailable or missing credentials: openai-oauth / gpt-5.6-sol',
     });
-    const selectedProvider = provider(selected, {
-      id: 'anthropic-custom',
-      authType: 'api',
-      headers: { 'x-provider': 'anthropic' },
-    });
+  });
 
-    expect(singleModelProxyConfig(selectedProvider, selected, true)).toMatchObject({
-      upstreamUrl: 'https://api.anthropic.test',
-      sdk: {
-        upstreamModelId: 'claude-upstream',
-        providerId: 'anthropic-custom',
-        modelFormat: 'anthropic',
-        supportedParameters: ['thinking'],
-        reasoning: true,
-        compatibility: { supportsCountTokens: false },
-        anthropicAuthMode: 'x-api-key-only',
-        processingMode: undefined,
-        headers: { 'x-provider': 'anthropic' },
-      },
+  it('keeps native Claude model requests and the daemon default unchanged', () => {
+    expect(resolveDaemonLaunchModel(loaded(), undefined, 'fable')).toEqual({
+      launchModel: 'fable',
+    });
+    const sol = route('gpt-5.6-sol');
+    const luna = route('gpt-5.6-luna');
+    expect(resolveDaemonLaunchModel(loaded({
+      routes: [sol, luna],
+      aliases: [
+        { name: 'luna', routeId: luna.aliasId, displayName: 'Luna' },
+        { name: 'work-sol', routeId: sol.aliasId, displayName: 'Sol' },
+        { name: 'sol', routeId: `${sol.aliasId}[1m]`, displayName: 'Sol' },
+      ],
+    }))).toEqual({
+      launchModel: 'sol',
     });
   });
 });

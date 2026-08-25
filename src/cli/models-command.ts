@@ -563,7 +563,7 @@ export async function runModelsCommand(opts: FavoritesCommandOptions = {}): Prom
       ? 'No favorites saved'
       : `${favorites.length} favorite${favorites.length !== 1 ? 's' : ''} saved`,
     favorites.length === 0
-      ? pc.dim('Launch uses single-model mode')
+      ? pc.dim('Enable at least one favorite before launching Claude')
       : pc.cyan('/model menu ready on next launch'),
   );
   return 0;
