@@ -1,6 +1,8 @@
 import pc from 'picocolors';
 import { spawn } from 'node:child_process';
+import { join } from 'node:path';
 import {
+  getAppHome,
   getDaemonControlSocketPath,
   getDaemonLaunchAgentPath,
   getLogsPath,
@@ -53,6 +55,7 @@ import {
   shouldWriteDiagnosticEvent,
 } from '../observability/diagnostic-log-mode.js';
 import { resolveCompactionMode } from '../compaction-mode.js';
+import { withRegistryWriteLock } from '../registry/lock.js';
 
 interface DaemonStatusResponse {
   running: boolean;
@@ -170,7 +173,7 @@ async function waitForReadyRuntime(
   return null;
 }
 
-export async function ensureDaemonRunning(
+async function ensureDaemonRunningLocked(
   cliPath: string,
   timeoutMs = 5_000,
 ): Promise<DaemonRuntimeState> {
@@ -238,6 +241,33 @@ export async function ensureDaemonRunning(
     throw new Error('Clodex daemon started without publishing ready runtime state');
   }
   return ready;
+}
+
+export function withDaemonStartupLock<T>(
+  operation: () => Promise<T> | T,
+): Promise<T> {
+  return withRegistryWriteLock(operation, {
+    lockPath: join(getAppHome(), 'daemon-start.lock'),
+  });
+}
+
+export async function ensureDaemonRunning(
+  cliPath: string,
+  timeoutMs = 5_000,
+): Promise<DaemonRuntimeState> {
+  const running = readDaemonRuntimeState();
+  if (
+    running
+    && isPidAlive(running.pid)
+    && runtimeBelongsToInstall(running, cliPath)
+  ) {
+    const ready = await waitForReadyRuntime(running, cliPath, timeoutMs);
+    if (ready) return ready;
+    throw new Error(
+      `Clodex daemon pid ${running.pid} remained unavailable for ${timeoutMs}ms`,
+    );
+  }
+  return withDaemonStartupLock(() => ensureDaemonRunningLocked(cliPath, timeoutMs));
 }
 
 export async function stopDaemon(timeoutMs = 5_000): Promise<boolean> {
@@ -536,8 +566,11 @@ export async function runDaemonCommand(args: string[], cliPath: string): Promise
     }
   }
   if (command === 'install') {
-    const path = installDaemonLaunchAgent(cliPath);
-    if (await waitForDaemon()) {
+    const { path, ready } = await withDaemonStartupLock(async () => {
+      const launchAgentPath = installDaemonLaunchAgent(cliPath);
+      return { path: launchAgentPath, ready: await waitForDaemon() };
+    });
+    if (ready) {
       console.log(`${pc.green('●')} installed and started ${path}`);
       return 0;
     }
@@ -545,8 +578,11 @@ export async function runDaemonCommand(args: string[], cliPath: string): Promise
     return 1;
   }
   if (command === 'uninstall') {
-    const removed = uninstallDaemonLaunchAgent();
-    if (daemonIsAlive()) await stopDaemon();
+    const removed = await withDaemonStartupLock(async () => {
+      const launchAgentRemoved = uninstallDaemonLaunchAgent();
+      if (daemonIsAlive()) await stopDaemon();
+      return launchAgentRemoved;
+    });
     console.log(removed ? 'Clodex daemon LaunchAgent removed.' : 'Clodex daemon LaunchAgent was not installed.');
     return 0;
   }
