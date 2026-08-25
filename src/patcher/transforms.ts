@@ -37,7 +37,7 @@ import {
  * and never receive the new transforms, silently. `tests/patcher.test.ts` pins a
  * hash of this file to force that decision to be made rather than forgotten.
  */
-export const PATCH_TRANSFORMS_VERSION = 13;
+export const PATCH_TRANSFORMS_VERSION = 14;
 
 export interface PatchScriptModelEntry {
   alias?: string;
@@ -621,6 +621,36 @@ export function applyClodexPatches(source: string, config: PatchScriptModelConfi
         name,
         /(if\([\w$]+\(\)&&![\w$]+\.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT&&)(![\w$]+\(e,r\)&&![\w$]+\(e\)&&![\w$]+\(e,[\w$]+\)\)return\{window:[\w$]+,configured:[\w$]+,source:"unknown-model"\})/,
         (_m, prefix, body) => prefix + guard + body,
+        { required: true },
+      );
+    }
+  }
+
+  // Claude Code emits its visible unrecognized-model warning through a second,
+  // independent path. Recognize every configured Clodex identity there too.
+  {
+    const MARKER = '/*ccpatch:known-warning-model*/';
+    const configuredKeys = JSON.stringify([...CONFIGURED_CAPABILITY_KEYS]);
+    const guard = (model: string) => MARKER
+      + 'if(' + configuredKeys
+      + '.includes(String(' + model + '||"").trim().toLowerCase()))return;';
+    const name = 'PATCH X4c: known warning model';
+
+    if (CONFIGURED_CAPABILITY_KEYS.size === 0) {
+      log('SKIP', name, 'no configured models');
+    } else if (js.includes(MARKER)) {
+      applyOnce(
+        name + ' (refresh)',
+        /\/\*ccpatch:known-warning-model\*\/if\(\[[^;]*\]\.includes\(String\(([\w$]+)\|\|""\)\.trim\(\)\.toLowerCase\(\)\)\)return;/,
+        (_m, model) => guard(model),
+        { required: true, noopIsSkip: true },
+      );
+    } else {
+      applyOnce(
+        name,
+        /(function [\w$]+\(([\w$]+),([\w$]+)\)\{try\{if\([\w$]+\(\2\)\)return;let ([\w$]+)=[\w$]+\(\2\);)(if\(![\w$]+\(\)\.claim\(`unrecognized-model-signal:\$\{\4\}`\)\)return;)/,
+        (_m, prefix, _inputModel, _querySource, normalizedModel, claim) =>
+          prefix + guard(normalizedModel) + claim,
         { required: true },
       );
     }

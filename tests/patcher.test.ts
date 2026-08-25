@@ -480,8 +480,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 13,
-      digest: '8200967ba28d5bdc9aa5bf965511007103396b598195c64b6b0ff6de5052a8be',
+      version: 14,
+      digest: 'd0b8f7ba866f20e39dde06a7bb59d7991802e571ff72a268ad3e607aa2e0739b',
     });
   });
 });
@@ -694,6 +694,7 @@ const CLAUDE_CORE_FIXTURE = [
   'function Lbo(){if(lK("hipaa"))return!1;return QE_()&&iEs().enabled}',
   'function Fw(e){let t=Rd();if(oSs(e))return!Syo(t.enabledMcpServers).includes(e);return Syo(t.disabledMcpServers).includes(e)}',
   'function aY(e,t,r=Mv()){let n=lo(e),o=JE(e,r);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW){let l=UNe("CLAUDE_CODE_AUTO_COMPACT_WINDOW",process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,Tfo,Nds);if(l.status!=="invalid"){let c=Math.max(Tfo,l.effective);return{window:Math.min(o,c),configured:c,source:"env"}}}if(mL()&&!q.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT&&!o5S(e,r)&&!gUr(e)&&!wht(e,n))return{window:o,configured:o,source:"unknown-model"};return{window:o,configured:o,source:"auto"}}',
+  'function Wes(e,t){try{if(gUr(e))return;let r=fd(e);if(!m0().claim(`unrecognized-model-signal:${r}`))return;if(wht(e)||wht(r))return;N("tengu_api_unrecognized_model",{model:gu(e),querySource:_Y(t)});let n=`${JAE} ${Re({model:e,query_source:t})}`.replace(Dft,"");if(zn()&&q.CLAUDE_CODE_SESSION_KIND!=="bg")xXe(`${n}\\n`);else E(n,{level:"warn"})}catch(r){Ae(Ei(Cn(r),"unrecognized-model signal failed"))}}var JAE="[claude-code:unrecognized_model]";',
   'function D0(){return Boolean(Z.DISABLE_COMPACT||Z.DISABLE_AUTO_COMPACT)}function JI(){if(D0())return!1;return Hc("autoCompactEnabled",!0).value}',
   'function uMu(e,t,r,n=t,o){let i=o??Sfo(t,r),s=r.enabled?i:t,a=s-20000,l=r.testBlockingOverride,c=l!==void 0&&!isNaN(l)&&l>0?l:n-3000,u=Math.max(0,Math.round((s-e)/s*100));if(e>=c)return{level:"blocked",pctLeft:u};if(r.enabled&&e>=i)return{level:"compact",pctLeft:u};if(e>=a)return{level:"warn",pctLeft:u};return{level:"ok"}}',
   'function gMu(e,t,r,n){let o=Uds(t,r,n),i=o.enabled?r:void 0,s=CSe(t,i);if(!JGe(t,r))return e>=Hds(s,o);let{window:a}=aY(t,i);if(a<bRe)return!1;return e>=Hds(s,o)}',
@@ -1091,6 +1092,39 @@ function executeContextClassification(
   }
 }
 
+function executeUnknownModelWarning(source: string, modelId: string): string[] {
+  const declaration = source
+    .split('\n')
+    .find(line => line.startsWith('function Wes('));
+  expect(declaration).toBeDefined();
+  const warnings: string[] = [];
+  // SAFETY: The test fixture defines the asserted runtime shape.
+  const warn = Function(
+    'gUr', 'fd', 'm0', 'wht', 'N', 'gu', '_Y', 'Re', 'Dft', 'zn', 'q',
+    'xXe', 'E', 'Ae', 'Ei', 'Cn',
+    `${declaration};return Wes;`,
+  )(
+    () => false,
+    (id: string) => id.replace(/\[(?:1|2)m\]$/i, ''),
+    () => ({ claim: () => true }),
+    () => false,
+    () => undefined,
+    (id: string) => id,
+    (sourceName: string) => sourceName,
+    JSON.stringify,
+    /$^/,
+    () => false,
+    { CLAUDE_CODE_SESSION_KIND: 'cli' },
+    (message: string) => warnings.push(message.trim()),
+    (message: string) => warnings.push(message),
+    () => undefined,
+    (error: Error) => error,
+    (error: Error) => error,
+  ) as (id: string, querySource: string) => void;
+  warn(modelId, 'sdk');
+  return warnings;
+}
+
 type CapabilityFunctionName = 'OI' | 'I_e' | 'eqe';
 
 function executeCapability(
@@ -1244,6 +1278,17 @@ const config = {
     expect(executeContextClassification(out, 'clodex:openai:known-200k')).toBe('auto');
     expect(executeContextClassification(out, 'unknownwindow')).toBe('unknown-model');
     expect(executeContextClassification(out, 'clodex:openai:unknown-window')).toBe('unknown-model');
+  });
+
+  it('suppresses the live warning only for configured Clodex model identities', () => {
+    const out = runPatchScript(config);
+
+    expect(executeUnknownModelWarning(out, 'sol')).toEqual([]);
+    expect(executeUnknownModelWarning(out, 'sol[1m]')).toEqual([]);
+    expect(executeUnknownModelWarning(out, 'clodex:openai-oauth:gpt-5.6-sol')).toEqual([]);
+    expect(executeUnknownModelWarning(out, 'fake-model')).toEqual([
+      '[claude-code:unrecognized_model] {"model":"fake-model","query_source":"sdk"}',
+    ]);
   });
 
   it('resolves an alias to ITSELF so the sent name and the context-map key stay identical', () => {
@@ -1519,6 +1564,7 @@ const config = {
       ['PATCH X3: native precompute owner', 'OK'],
       ['PATCH X4: native context window', 'OK'],
       ['PATCH X4b: known context model', 'OK'],
+      ['PATCH X4c: known warning model', 'OK'],
       ['PATCH X5: native Computer Use opt-in', 'OK'],
       ['PATCH X6: native Computer Use default enable', 'OK'],
       ['PATCH X7: Workflow agent stall timeout', 'OK'],
@@ -1553,6 +1599,7 @@ const config = {
       ['PATCH X3: native precompute owner', 'SKIP'],
       ['PATCH X4: native context window', 'SKIP'],
       ['PATCH X4b: known context model (refresh)', 'SKIP'],
+      ['PATCH X4c: known warning model (refresh)', 'SKIP'],
       ['PATCH X5: native Computer Use opt-in', 'SKIP'],
       ['PATCH X6: native Computer Use default enable', 'SKIP'],
       ['PATCH X7: Workflow agent stall timeout', 'SKIP'],
