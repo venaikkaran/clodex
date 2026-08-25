@@ -475,4 +475,26 @@ describe('DaemonAccountService launch tickets', () => {
 
     expect(store.list('xai-oauth')).toEqual([]);
   });
+
+  it('never reuses a startup OAuth token after its last account is removed', async () => {
+    const store = new DaemonAccountStore(
+      { CLODEX_HOME: root },
+      join(root, 'accounts.json'),
+    );
+    const account = store.add({ label: 'One', authRef: 'keyring:one' });
+    const service = new DaemonAccountService(store);
+    const launch = service.createLaunchTicket(undefined, 'standard', 'portable')!;
+    store.remove(account.id);
+
+    await expect(service.routeForTicket({
+      aliasId: 'claude-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'Sol',
+      upstreamUrl: 'https://example.test',
+      apiKey: 'deleted-startup-token',
+      modelFormat: 'openai',
+      providerId: 'openai-oauth',
+      authType: 'oauth',
+    }, launch.ticket)).rejects.toThrow('OAuth credential is unavailable');
+  });
 });

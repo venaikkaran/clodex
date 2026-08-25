@@ -343,7 +343,7 @@ function ModelsPanel({
   );
 }
 
-function Dashboard(): React.ReactNode {
+function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): React.ReactNode {
   const { exit } = useApp();
   const [view, setView] = useState<DashboardView>('overview');
   const [period, setPeriod] = useState<UsagePeriod>('day');
@@ -536,16 +536,17 @@ function Dashboard(): React.ReactNode {
       error => setMessage(error instanceof Error ? error.message : String(error)),
     ).finally(() => setModelAction(false));
   }, [effortPolicy, modelAction]);
-
   const logout = useCallback((account: Account) => {
     if (accountAction) return;
     setAccountAction(true);
     logoutProviderAccount(account.id).then(
-      email => {
+      async email => {
         setPendingLogoutId(undefined);
-        setMessage(`Signed out ${email}`);
-        void Promise.allSettled([refresh(), refreshUsage()])
-          .finally(() => setAccountAction(false));
+        setMessage(await reloadDaemon().then(
+          () => `Signed out ${email}`,
+          error => `Signed out ${email}, but the Clodex daemon could not reload: ${requestFailure(error)}`));
+        await Promise.allSettled([refresh(), refreshUsage()]);
+        setAccountAction(false);
       },
       error => {
         setAccountAction(false);
@@ -553,7 +554,7 @@ function Dashboard(): React.ReactNode {
         setMessage(error instanceof Error ? error.message : String(error));
       },
     );
-  }, [accountAction, refresh, refreshUsage]);
+  }, [accountAction, refresh, refreshUsage, reloadDaemon]);
 
   useEffect(() => {
     // Do not render the previous period's values under a newly selected label
@@ -1211,8 +1212,8 @@ function Dashboard(): React.ReactNode {
   );
 }
 
-export async function runDashboard(): Promise<number> {
-  const instance = render(<Dashboard />, { exitOnCtrlC: true });
+export async function runDashboard(reloadDaemon: () => Promise<boolean>): Promise<number> {
+  const instance = render(<Dashboard reloadDaemon={reloadDaemon} />, { exitOnCtrlC: true });
   await instance.waitUntilExit();
   return 0;
 }

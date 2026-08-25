@@ -378,7 +378,9 @@ export class DaemonAccountService implements DaemonAccountController {
         }
       : route;
     const managedAccounts = this.store.list(providerId);
-    if (managedAccounts.length === 0) return launchRoute;
+    if (managedAccounts.length === 0) {
+      throw new Error(`OAuth credential is unavailable for ${providerDisplayName(providerId)}`);
+    }
     const account = this.accountForTicket(ticket, providerId);
     if (!account) {
       throw new Error(

@@ -53,6 +53,6 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { runDashboard } = await import('../../src/ui/dashboard.js');
-const exitCode = await runDashboard();
+const exitCode = await runDashboard(async () => false);
 process.stderr.write(`DASHBOARD_RESULT ${JSON.stringify({ mode, saves })}\n`);
 process.exitCode = exitCode;

@@ -8,7 +8,13 @@ import { runProvidersCommand, providersHelpText } from './cli/providers-command.
 import { refreshModelsDevCacheAsync } from './registry/models-dev.js';
 import { runPatchCommand } from './patcher/index.js';
 import { installOutboundProxyDispatcher } from './transport/outbound-proxy.js';
-import { daemonHelpText, ensureDaemonRunning, runDaemonCommand, stopDaemon } from './daemon/index.js';
+import {
+  daemonHelpText,
+  ensureDaemonRunning,
+  restartDaemonIfRunning,
+  runDaemonCommand,
+  stopDaemon,
+} from './daemon/index.js';
 import { accountsHelpText, runAccountsCommand } from './daemon/account-command.js';
 import { parseArgs, runCatalogCommand } from './cli/args.js';
 import { claudeHelpText, modelsHelpText, patchHelpText, printHelp, rootHelpText, serverHelpText } from './cli/help.js';
@@ -59,7 +65,7 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
         return 1;
       }
       const { runDashboard } = await import('./ui/dashboard.js');
-      return runDashboard();
+      return runDashboard(() => restartDaemonIfRunning(runtimePaths.cliPath));
     }
     return 0;
   }
@@ -142,7 +148,10 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
       printHelp(accountsHelpText());
       return 0;
     }
-    return runAccountsCommand(parsed.claudeArgs);
+    return runCatalogCommand(
+      () => runAccountsCommand(parsed.claudeArgs),
+      runtimePaths.cliPath,
+    );
   }
 
   if (parsed.command === 'models') {
