@@ -62,7 +62,10 @@ it('preserves shorthand string input as a user message while re-homing', () => {
 });
 
 it('keeps current re-homed chunks once without dropping later developer input', () => {
-  const current = [{ role: 'developer', content: [{ type: 'input_text', text: 'current' }] }];
+  const current = [
+    { role: 'developer', content: [{ type: 'input_text', text: 'current one' }] },
+    { role: 'developer', content: [{ type: 'input_text', text: 'current two' }] },
+  ];
   const workflow = { role: 'developer', content: [{ type: 'input_text', text: 'workflow' }] };
   const compacted = [
     ...current,
@@ -71,5 +74,7 @@ it('keeps current re-homed chunks once without dropping later developer input', 
   ];
 
   expect(withRehomedInstructionPrefix(compacted, current)).toEqual(compacted);
-  expect(withRehomedInstructionPrefix(compacted.slice(1), current)).toEqual(compacted);
+  expect(withRehomedInstructionPrefix(compacted.slice(2), current)).toEqual(compacted);
+  expect(withRehomedInstructionPrefix([current[0]!, ...compacted.slice(2)], current))
+    .toEqual(compacted);
 });

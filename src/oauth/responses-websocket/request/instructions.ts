@@ -60,10 +60,14 @@ export function withRehomedInstructionPrefix(
   currentPrefix: JsonValue[],
 ): JsonValue[] {
   if (currentPrefix.length === 0) return input;
-  const alreadyLeading = currentPrefix.every(
-    (item, index) => JSON.stringify(input[index]) === JSON.stringify(item),
-  );
-  return alreadyLeading ? input : [...currentPrefix, ...input];
+  let matched = 0;
+  while (
+    matched < currentPrefix.length
+    && JSON.stringify(input[matched]) === JSON.stringify(currentPrefix[matched])
+  ) matched += 1;
+  return matched === currentPrefix.length
+    ? input
+    : [...currentPrefix, ...input.slice(matched)];
 }
 
 /**
