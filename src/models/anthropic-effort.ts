@@ -6,7 +6,7 @@ import { isObject, isString } from '../runtime/type-guards.js';
 import type { EffortResolution } from './effort-policy.js';
 
 interface AnthropicWireEffort {
-  thinking?: { type: 'adaptive'; display?: 'omitted' | 'summarized' | 'updates' };
+  thinking?: { type: 'adaptive' };
   effort: string;
 }
 
@@ -40,6 +40,10 @@ export function applyAnthropicRequestEffort<
   metadata?: ReasoningMetadata,
 ): Body {
   if (!resolution) return body;
+  if (
+    resolution.outcome === 'exact'
+    && body.output_config?.effort === resolution.resolved
+  ) return body;
   const controlsThinking = resolution.outcome !== 'no-effort-control';
   const outputConfig = body.output_config;
   const wire = controlsThinking
@@ -59,17 +63,17 @@ export function applyAnthropicRequestEffort<
     delete transformed.output_config;
   }
   if (wire?.thinking) {
-    const display = isObject(body.thinking)
-      && !Array.isArray(body.thinking)
-      && 'display' in body.thinking
-      && (
-        body.thinking.display === 'omitted'
-        || body.thinking.display === 'summarized'
-        || body.thinking.display === 'updates'
-      )
-      ? body.thinking.display
-      : undefined;
-    transformed.thinking = { ...wire.thinking, ...(display && { display }) };
+    if (isObject(body.thinking) && !Array.isArray(body.thinking)) {
+      if ('type' in body.thinking && body.thinking.type === 'adaptive') {
+        transformed.thinking = body.thinking;
+      } else {
+        const thinking = { ...body.thinking };
+        if ('budget_tokens' in thinking) delete thinking.budget_tokens;
+        transformed.thinking = { ...thinking, type: 'adaptive' };
+      }
+    } else {
+      transformed.thinking = wire.thinking;
+    }
   }
   return transformed;
 }

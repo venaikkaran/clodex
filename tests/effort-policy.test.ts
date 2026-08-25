@@ -161,7 +161,11 @@ describe('effort policy', () => {
     const body = {
       model: 'claude-sonnet-4-6',
       output_config: { effort: 'xhigh' },
-      thinking: { type: 'adaptive', display: 'updates' as const },
+      thinking: {
+        type: 'adaptive',
+        display: 'updates' as const,
+        private_beta_field: { enabled: true },
+      },
     };
     const resolution = resolveEffort('xhigh', capabilities(['low', 'medium', 'high']), 'down');
     expect(applyAnthropicRequestEffort(
@@ -172,9 +176,31 @@ describe('effort policy', () => {
     )).toEqual({
       model: body.model,
       output_config: { effort: 'high' },
-      thinking: { type: 'adaptive', display: 'updates' },
+      thinking: {
+        type: 'adaptive',
+        display: 'updates',
+        private_beta_field: { enabled: true },
+      },
     });
     expect(body.thinking.display).toBe('updates');
+  });
+
+  it('leaves an exact native effort request byte-shape unchanged', () => {
+    const body = {
+      model: 'claude-sonnet-4-6',
+      output_config: { effort: 'high' },
+      thinking: {
+        type: 'adaptive',
+        display: 'future-private-mode',
+        private_beta_field: 17,
+      },
+    };
+    expect(applyAnthropicRequestEffort(
+      body,
+      resolveEffort('high', capabilities(['low', 'medium', 'high'])),
+      '@ai-sdk/anthropic',
+      body.model,
+    )).toBe(body);
   });
 
   it('removes only effort when provider-default handles off', () => {
