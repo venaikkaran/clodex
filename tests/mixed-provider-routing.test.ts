@@ -8,9 +8,10 @@ import { once } from 'node:events';
 import { ensureHttpProxyCertificates } from '../src/http-proxy/ca.js';
 import { startHttpProxy } from '../src/http-proxy/server.js';
 import { flushTraceLogs } from '../src/observability/trace-log.js';
+import { startProxyCatalog, type ProxyRoute } from '../src/proxy/index.js';
 import { computeWrapperEnv } from '../src/runtime/wrapper-env.js';
 import { encodeToolUseId, wrapOpenAiPrivateState } from '../src/proxy/shared.js';
-import { requireTcpAddress } from './test-helpers.js';
+import { requireTcpAddress, type JsonObject } from './test-helpers.js';
 import { postAnthropicThroughProxy } from './fixtures/http-proxy-client.js';
 
 const home = mkdtempSync(join(tmpdir(), 'clodex-mixed-routing-'));
@@ -44,6 +45,151 @@ afterAll(() => {
 });
 
 describe('mixed-provider selective routing', () => {
+  it('drops Claude signed thinking before a configured OpenAI request reaches upstream', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let upstreamBody = '';
+    const upstream = http.createServer(async (request, response) => {
+      upstreamBody = await readBody(request);
+      response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      response.end(JSON.stringify({
+        id: 'chatcmpl_signed_thinking',
+        object: 'chat.completion',
+        created: 1,
+        model: 'gpt-test',
+        choices: [{
+          index: 0,
+          message: { role: 'assistant', content: 'OpenAI result' },
+          finish_reason: 'stop',
+        }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }));
+    });
+    const upstreamPort = await listen(upstream);
+    const route: ProxyRoute = {
+      aliasId: 'clodex:test:gpt-test',
+      realModelId: 'gpt-test',
+      displayName: 'GPT Test',
+      upstreamUrl: '',
+      apiKey: 'provider-openai-key',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai-compatible',
+      baseURL: `http://127.0.0.1:${upstreamPort}/v1`,
+      providerId: 'test',
+    };
+    const aliases = [{ name: 'sol', routeId: route.aliasId }];
+    const adapter = await startProxyCatalog([route], route.aliasId, false, undefined, undefined, undefined, aliases);
+    const proxy = await startHttpProxy({
+      routes: [route],
+      modelAliases: aliases,
+      adapterHandle: { port: adapter.port, token: adapter.token, close: () => {} },
+    });
+
+    try {
+      const response = await postAnthropicThroughProxy({
+        proxyUrl: `http://127.0.0.1:${proxy.port}`,
+        ca: certificates.caCert,
+        body: {
+          model: 'sol',
+          messages: [
+            { role: 'assistant', content: [
+              { type: 'thinking', thinking: 'private Claude reasoning', signature: 'signed-by-anthropic' },
+              { type: 'text', text: 'visible Claude answer' },
+            ] },
+            { role: 'user', content: 'continue with OpenAI' },
+          ],
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(upstreamBody).toContain('visible Claude answer');
+      expect(upstreamBody).not.toContain('private Claude reasoning');
+      expect(upstreamBody).not.toContain('signed-by-anthropic');
+    } finally {
+      await proxy.close();
+      await adapter.close();
+      upstream.closeAllConnections();
+      upstream.close();
+    }
+  }, 20_000);
+
+  it('enforces configured Anthropic identity, beta, alias, and body policy through the full MITM path', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let upstreamHeaders: http.IncomingHttpHeaders = {};
+    let upstreamBody = '';
+    const upstream = http.createServer(async (request, response) => {
+      upstreamHeaders = request.headers;
+      upstreamBody = await readBody(request);
+      response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      response.end(JSON.stringify({
+        id: 'msg_fable',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-fable-upstream',
+        content: [{ type: 'text', text: 'Fable result' }],
+      }));
+    });
+    const upstreamPort = await listen(upstream);
+    const route: ProxyRoute = {
+      aliasId: 'clodex:anthropic:claude-fable-upstream',
+      realModelId: 'claude-fable-upstream',
+      displayName: 'Claude Fable',
+      upstreamUrl: `http://127.0.0.1:${upstreamPort}`,
+      apiKey: 'provider-anthropic-key',
+      modelFormat: 'anthropic',
+      providerId: 'anthropic',
+      authType: 'api',
+      anthropicAuthMode: 'x-api-key-only',
+      headers: { 'Anthropic-Beta': 'configured-provider-beta' },
+    };
+    const aliases = [{ name: 'fable', routeId: route.aliasId }];
+    const adapter = await startProxyCatalog([route], route.aliasId, false, undefined, undefined, undefined, aliases);
+    const proxy = await startHttpProxy({
+      routes: [route],
+      modelAliases: aliases,
+      adapterHandle: { port: adapter.port, token: adapter.token, close: () => {} },
+    });
+
+    try {
+      const response = await postAnthropicThroughProxy({
+        proxyUrl: `http://127.0.0.1:${proxy.port}`,
+        ca: certificates.caCert,
+        headers: {
+          authorization: 'Bearer private-client-auth',
+          'x-api-key': 'private-client-key',
+          'x-claude-code-session-id': '11111111-1111-4111-8111-111111111111',
+          'x-claude-code-agent-id': 'private-agent-id',
+          'anthropic-beta': 'context-management-2025-06-27,arbitrary-client-beta',
+        },
+        body: {
+          model: 'fable',
+          speed: 'standard',
+          context_management: { edits: [{ type: 'clear_thinking_20251015' }] },
+          messages: [{ role: 'user', content: 'hello Fable' }],
+        },
+      });
+      // SAFETY: The local upstream fixture receives the JSON request sent by Clodex.
+      const body = JSON.parse(upstreamBody) as JsonObject;
+
+      expect(response.statusCode).toBe(200);
+      expect(JSON.parse(response.body)).toMatchObject({ model: 'fable' });
+      expect(upstreamHeaders.authorization).toBeUndefined();
+      expect(upstreamHeaders['x-api-key']).toBe('provider-anthropic-key');
+      expect(upstreamHeaders['x-claude-code-session-id']).toBeUndefined();
+      expect(upstreamHeaders['x-claude-code-agent-id']).toBeUndefined();
+      expect(upstreamHeaders['anthropic-beta']).toBe(
+        'configured-provider-beta,context-management-2025-06-27',
+      );
+      expect(upstreamHeaders['anthropic-beta']).not.toContain('arbitrary-client-beta');
+      expect(body).not.toHaveProperty('speed');
+      expect(body).toMatchObject({ model: route.realModelId });
+    } finally {
+      await proxy.close();
+      await adapter.close();
+      upstream.closeAllConnections();
+      upstream.close();
+    }
+  }, 20_000);
+
   it('keeps visible history across both provider switch and child-agent directions', async () => {
     const certificates = ensureHttpProxyCertificates();
     const logPath = join(home, 'mixed-routing.jsonl');

@@ -7,10 +7,16 @@ metadata, billing attribution, user-agent headers, or session headers to configu
 routes.
 
 The unmatched first-party path in selective proxy mode is different. It forwards the
-original request to `api.anthropic.com` without rewriting its headers or body. Claude
-Code remains the owner of that native request and identity.
+original headers to `api.anthropic.com`. Its Messages body remains native except that
+Clodex consumes its own `speed` field, removes Clodex-wrapped OpenAI private state, and
+may normalize `thinking` or `output_config.effort` under the configured effort policy.
+All other native fields remain intact. Claude Code remains the owner of that request
+and identity.
 
 ## Beta provenance
+
+The filtering rules in this section apply only to configured routes. Unmatched native
+Anthropic requests keep the complete client `anthropic-beta` header unchanged.
 
 Configured provider `anthropic-beta` values are operator authority. Clodex normalizes
 and sends those values exactly. Client values are not forwarded by default.
