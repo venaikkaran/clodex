@@ -14,6 +14,8 @@ describe('daemon launch agent', () => {
       CLODEX_OPENAI_COMPACTION: '1',
       CLODEX_OPENAI_COMPACT_THRESHOLD: '250000',
       CLODEX_DAEMON_ENDPOINT_PORT: '27778',
+      TWEAKCC_CC_INSTALLATION_PATH: '/Users/test/.local/share/claudex/claude',
+      TWEAKCC_CONFIG_DIR: '/Users/test/.local/share/claudex/tweakcc',
     });
     expect(plist).toContain('<string>/opt/bun</string>');
     expect(plist).toContain('<string>/opt/clodex/cli.js</string>');
@@ -26,7 +28,21 @@ describe('daemon launch agent', () => {
     expect(plist).toContain('<string>/opt/clodex/helper</string>');
     expect(plist).toContain('<key>CLODEX_OPENAI_COMPACT_THRESHOLD</key>');
     expect(plist).toContain('<string>250000</string>');
+    expect(plist).toContain('<key>TWEAKCC_CC_INSTALLATION_PATH</key>');
+    expect(plist).toContain('<string>/Users/test/.local/share/claudex/claude</string>');
+    expect(plist).toContain('<key>TWEAKCC_CONFIG_DIR</key>');
+    expect(plist).toContain('<string>/Users/test/.local/share/claudex/tweakcc</string>');
     expect(plist).not.toContain('CLODEX_DAEMON_ENDPOINT_PORT');
+  });
+
+  it('does not persist relative patch paths', () => {
+    const plist = daemonLaunchAgentPlist('/opt/bun', '/opt/clodex/cli.js', {
+      HOME: '/Users/test',
+      TWEAKCC_CC_INSTALLATION_PATH: 'relative/claude',
+      TWEAKCC_CONFIG_DIR: 'relative/tweakcc',
+    });
+    expect(plist).not.toContain('TWEAKCC_CC_INSTALLATION_PATH');
+    expect(plist).not.toContain('TWEAKCC_CONFIG_DIR');
   });
 
   it('uses one stable endpoint port so sessions reconnect after daemon restarts', () => {

@@ -17,6 +17,11 @@ const DAEMON_ENV_PASSTHROUGH = [
   'CLODEX_LOG_REQUEST_PREVIEW',
   'CLODEX_TRACE',
 ] as const;
+const DAEMON_ABSOLUTE_PATH_ENV = [
+  'CLODEX_CREDENTIAL_HELPER',
+  'TWEAKCC_CC_INSTALLATION_PATH',
+  'TWEAKCC_CONFIG_DIR',
+] as const;
 
 function xmlEscape(value: string): string {
   return value
@@ -34,11 +39,11 @@ export function daemonLaunchAgentPlist(
 ): string {
   const appHome = getAppHome(env);
   const daemonPort = env['CLODEX_DAEMON_PORT']?.trim();
-  const helper = env['CLODEX_CREDENTIAL_HELPER']?.trim();
   const inherited = [
-    ...(helper && isAbsolute(helper)
-      ? [['CLODEX_CREDENTIAL_HELPER', helper] as const]
-      : []),
+    ...DAEMON_ABSOLUTE_PATH_ENV.flatMap(name => {
+      const value = env[name]?.trim();
+      return value && isAbsolute(value) ? [[name, value] as const] : [];
+    }),
     ...DAEMON_ENV_PASSTHROUGH.flatMap(name => {
       const value = env[name]?.trim();
       return value ? [[name, value] as const] : [];
