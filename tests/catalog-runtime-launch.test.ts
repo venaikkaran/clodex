@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'bun:test';
 import type { ProxyRoute } from '../src/proxy/index.js';
 import { launchClaudeViaCatalog } from '../src/cli/catalog-runtime.js';
 import { createHoisted } from './test-helpers.js';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const originalCompactionFlag = process.env.CLODEX_OPENAI_COMPACTION;
+const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
 
 const state = createHoisted(() => ({
   // SAFETY: The launch mock records only ProxyRoute fixtures.
@@ -72,6 +76,8 @@ afterEach(() => {
   state.close.mockClear();
   if (originalCompactionFlag === undefined) delete process.env.CLODEX_OPENAI_COMPACTION;
   else process.env.CLODEX_OPENAI_COMPACTION = originalCompactionFlag;
+  if (originalClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+  else process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
 });
 
 describe('catalog launch native compaction ownership', () => {
@@ -108,5 +114,22 @@ describe('catalog launch native compaction ownership', () => {
 
     expect(state.routes.map(route => route.nativeCompaction)).toEqual([false, false]);
     expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
+  });
+
+  it('syncs the isolated native picker immediately before launch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-launch-settings-'));
+    process.env.CLAUDE_CONFIG_DIR = root;
+
+    await launch([nativeRoute]);
+
+    const settings = JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8'));
+    expect(settings.modelPicker).toEqual({
+      options: [{
+        model: 'claude-gpt-5-6-sol[1m]',
+        label: 'GPT-5.6 Sol',
+        description: 'claude-gpt-5-6-sol',
+      }],
+      replaceBuiltInOptions: false,
+    });
   });
 });

@@ -25,6 +25,7 @@ import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
 import { normalizeRouteLookupId, stripOneMContextSuffix } from '../models/context-model-id.js';
 import { resolveCompactionMode, type CompactionMode } from '../compaction-mode.js';
+import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
 import type { ParsedArgs, UserPreferences } from '../types.js';
 
 interface LaunchAttachRequest {
@@ -41,6 +42,15 @@ interface ExplicitLaunchTarget {
 export type DaemonLaunchResolution =
   | { launchModel: string; routeId?: string }
   | { error: string };
+
+type DaemonLaunchCommandResolution =
+  | { error: string; target?: ExplicitLaunchTarget }
+  | {
+      launchModel: string;
+      routeId?: string;
+      target?: ExplicitLaunchTarget;
+      loaded: LoadedHttpProxyRoutes;
+    };
 
 function requestedClaudeModel(args: string[]): string | undefined {
   let index = -1;
@@ -130,7 +140,7 @@ function explicitLaunchTarget(parsed: ParsedArgs): ExplicitLaunchTarget | { erro
 async function loadDaemonLaunchResolution(
   parsed: ParsedArgs,
   claudeArgs: string[],
-): Promise<DaemonLaunchResolution & { target?: ExplicitLaunchTarget }> {
+): Promise<DaemonLaunchCommandResolution> {
   const target = explicitLaunchTarget(parsed);
   if (target && 'error' in target) return target;
   const requestedModel = requestedClaudeModel(claudeArgs);
@@ -146,11 +156,14 @@ async function loadDaemonLaunchResolution(
     };
   }
   const resolution = resolveDaemonLaunchModel(loaded, target, requestedModel, loadPreferences());
-  return target ? { ...resolution, target } : resolution;
+  if ('error' in resolution) return target ? { ...resolution, target } : resolution;
+  return target
+    ? { ...resolution, target, loaded }
+    : { ...resolution, loaded };
 }
 
 function printDaemonDryRun(
-  resolution: DaemonLaunchResolution & { target?: ExplicitLaunchTarget },
+  resolution: DaemonLaunchCommandResolution,
   fast: boolean,
 ): void {
   if ('error' in resolution) return;
@@ -240,6 +253,15 @@ async function runClaudeDaemonEndpointCommand(
     ? prepareClaudeTraceLog(getSessionLogPath('claude-debug'))
     : undefined;
   const traceArgs = debugLogPath ? ['--debug-file', debugLogPath] : [];
+  try {
+    syncClaudeModelPickerSettings(resolution.loaded.routes, resolution.loaded.aliases, {
+      compactionMode,
+      env: childEnv,
+    });
+  } catch (error) {
+    p.log.error(`Could not update the isolated Claude model picker: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
   const exitCode = await launchClaude(
     childEnv,
     requestedClaudeModel(claudeArgs) ? undefined : resolution.launchModel,

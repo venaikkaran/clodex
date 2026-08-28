@@ -10,7 +10,17 @@ import {
   UNSUPPORTED_EFFORT_POLICIES,
   isUnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
-import { COMPACTION_MODES, isCompactionMode } from '../compaction-mode.js';
+import {
+  COMPACTION_MODES,
+  isCompactionMode,
+  resolveCompactionMode,
+} from '../compaction-mode.js';
+import { loadPreferences } from '../config/config.js';
+import { loadHttpProxyRoutes } from '../http-proxy/index.js';
+import {
+  getClaudeSettingsPath,
+  syncClaudeModelPickerSettings,
+} from '../runtime/claude-settings.js';
 
 const STARTER_CLAUDE_FLAGS = new Set(['--dry-run', '--trace', '--fast', '--endpoint', '--proxy', '--save-mode', '--help', '-h', '--version', '-v']);
 const CLODEX_LAUNCH_FLAGS = new Set(['--provider', '--model']);
@@ -55,6 +65,25 @@ export async function runCatalogCommand(
   const before = daemonCatalogSnapshot();
   const result = await run();
   if (result !== 0 || daemonCatalogSnapshot() === before) return result;
+  let settingsSyncFailed = false;
+  if (getClaudeSettingsPath()) {
+    try {
+      const loaded = await loadHttpProxyRoutes();
+      syncClaudeModelPickerSettings(loaded.routes, loaded.aliases, {
+        compactionMode: resolveCompactionMode(
+          process.env['CLODEX_COMPACTION_MODE'],
+          loadPreferences().compactionMode,
+        ),
+      });
+    } catch (error) {
+      settingsSyncFailed = true;
+      p.log.error(
+        `Saved the catalog, but the isolated Claude model picker could not update: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
   try {
     const restarted = await restartDaemonIfRunning(cliPath);
     if (restarted) p.log.info('Reloaded the persistent daemon catalog.');
@@ -66,7 +95,7 @@ export async function runCatalogCommand(
     );
     return 1;
   }
-  return result;
+  return settingsSyncFailed ? 1 : result;
 }
 
 function parseClodexLaunchFlag(

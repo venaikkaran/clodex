@@ -14,6 +14,9 @@ import {
 } from '../oauth/responses-compaction.js';
 import type { BuiltinModelOverrides } from '../types.js';
 import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
+import { loadPreferences } from '../config/config.js';
+import { resolveCompactionMode } from '../compaction-mode.js';
+import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
@@ -62,6 +65,17 @@ export async function launchClaudeViaCatalog(
     ...route,
     nativeCompaction: nativeContextOwner,
   }));
+  try {
+    syncClaudeModelPickerSettings(launchRoutes, modelAliases, {
+      compactionMode: resolveCompactionMode(
+        process.env['CLODEX_COMPACTION_MODE'],
+        loadPreferences().compactionMode,
+      ),
+    });
+  } catch (error) {
+    p.log.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
   let proxyHandle: ProxyHandle;
   try {
     proxyHandle = await startProxyCatalog(

@@ -32,6 +32,7 @@ import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
+import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
 
 const OPENAI_PROVIDER_ID = 'openai-oauth';
 
@@ -65,6 +66,7 @@ export interface ModelServiceDependencies {
   applyPatch: () => Promise<number>;
   replaceCatalog: HttpProxyHandle['replaceCatalog'];
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
+  syncClaudeSettings?: (loaded: LoadedHttpProxyRoutes) => void;
   catalogChanged?: (loaded: LoadedHttpProxyRoutes) => void;
 }
 
@@ -99,6 +101,11 @@ function defaultDependencies(
     applyPatch: () => runPatchCommand({}),
     replaceCatalog: endpoint.replaceCatalog,
     publishBuiltinModelOverrides,
+    syncClaudeSettings: loaded => syncClaudeModelPickerSettings(
+      loaded.routes,
+      loaded.aliases,
+      { compactionMode: loadPreferences().compactionMode },
+    ),
     catalogChanged,
   };
 }
@@ -199,6 +206,7 @@ export class DaemonClaudeModelService {
       if (await this.dependencies.applyPatch() !== 0) {
         throw new Error('Claude model list patch failed');
       }
+      this.dependencies.syncClaudeSettings?.(loaded);
       if (this.dependencies.loadRoutingRevision() !== mutation.routingRevision) {
         throw new Error('Routing changed while the model catalog was updating; try again');
       }

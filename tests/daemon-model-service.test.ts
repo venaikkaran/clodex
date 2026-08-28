@@ -68,6 +68,7 @@ function harness(
   const replaceCatalog = vi.fn();
   const publishBuiltinModelOverrides = vi.fn();
   const applyPatch = vi.fn(async () => 0);
+  const syncClaudeSettings = vi.fn();
   const catalogChanged = vi.fn(onCatalogChanged ?? (() => {}));
   const routingRevision = (): string => JSON.stringify([
     preferences.favoriteModels ?? [],
@@ -129,6 +130,7 @@ function harness(
     loadRoutes,
     liveAliases: () => [],
     applyPatch,
+    syncClaudeSettings,
     replaceCatalog,
     publishBuiltinModelOverrides,
     catalogChanged,
@@ -139,6 +141,7 @@ function harness(
   return {
     service: new DaemonClaudeModelService(dependencies),
     applyPatch,
+    syncClaudeSettings,
     replaceCatalog,
     publishBuiltinModelOverrides,
     loadRoutes,
@@ -202,7 +205,14 @@ describe('daemon Claude model service', () => {
   });
 
   it('patches Claude and atomically replaces the live catalog after enabling a model', async () => {
-    const { service, applyPatch, replaceCatalog, catalogChanged, preferences } = harness([
+    const {
+      service,
+      applyPatch,
+      syncClaudeSettings,
+      replaceCatalog,
+      catalogChanged,
+      preferences,
+    } = harness([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
     ]);
 
@@ -214,6 +224,11 @@ describe('daemon Claude model service', () => {
       modelId: 'gpt-5.6-luna',
     });
     expect(applyPatch).toHaveBeenCalledOnce();
+    expect(syncClaudeSettings).toHaveBeenCalledWith(expect.objectContaining({
+      routes: expect.arrayContaining([
+        expect.objectContaining({ realModelId: 'gpt-5.6-luna' }),
+      ]),
+    }));
     expect(replaceCatalog).toHaveBeenCalledWith(
       expect.arrayContaining([
         expect.objectContaining({ realModelId: 'gpt-5.6-sol' }),
@@ -305,6 +320,23 @@ describe('daemon Claude model service', () => {
 
     await expect(state.service.setEnabled('gpt-5.6-luna', true))
       .rejects.toThrow('Claude model list patch failed');
+
+    expect(state.preferences().favoriteModels).toEqual([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    expect(state.replaceCatalog).not.toHaveBeenCalled();
+  });
+
+  it('rolls configuration back when isolated Claude settings cannot sync', async () => {
+    const state = harness([
+      { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+    state.syncClaudeSettings.mockImplementationOnce(() => {
+      throw new Error('settings are malformed');
+    });
+
+    await expect(state.service.setEnabled('gpt-5.6-luna', true))
+      .rejects.toThrow('settings are malformed');
 
     expect(state.preferences().favoriteModels).toEqual([
       { providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
