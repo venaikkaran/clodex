@@ -112,6 +112,8 @@ describe('DaemonAccountService launch tickets', () => {
       realModelId: 'gpt-future-unproven',
     }, enabled.ticket)).resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
     const locked = service.createLaunchTicket(undefined, 'standard', 'openai-locked')!;
+    expect(service.compactionModeForTicket(locked.ticket)).toBe('openai-locked');
+    expect(service.compactionModeForTicket('invalid-ticket')).toBeUndefined();
     await expect(service.routeForTicket({
       ...route,
       realModelId: 'gpt-future-unproven',

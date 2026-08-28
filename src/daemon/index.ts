@@ -456,6 +456,7 @@ async function runDaemonProcess(): Promise<number> {
           recordMetrics: context.endpoint === 'messages',
         }),
       ),
+      compactionModeForLaunchTicket: ticket => accounts.compactionModeForTicket(ticket),
       shouldLogWebSocketDiagnostic: event => shouldWriteDiagnosticEvent(
         activeDiagnosticLogMode,
         event,

@@ -39,12 +39,14 @@ import { HTTP_PROXY_MODEL_PREFIX, type ResolvedHttpProxyAlias } from './routes.j
 import {
   anthropicEffortFromRequest,
   extractClaudeSessionId,
+  isClaudeCodeCompactRequest,
   stripOpenAiPrivateStateForAnthropic,
   validatedAnthropicEffortFromRequest,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
 import {
   anthropicMessagesEndpoint,
+  estimateAnthropicInputTokens,
   type AnthropicMessagesEndpoint,
 } from '../providers/anthropic-endpoints.js';
 import {
@@ -66,12 +68,15 @@ import {
   ANTHROPIC_BETA_HEADER,
   normalizeBetaTokens,
 } from '../anthropic-beta-policy.js';
+import type { CompactionMode } from '../compaction-mode.js';
+import { resolveContextWindow } from '../models/context-window.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_USAGE_SSE_BLOCK_BYTES = 64 * 1024;
 const MAX_LAUNCH_TICKET_BYTES = 4 * 1024;
+const CLAUDE_PRECOMPACT_RATIO = 0.9;
 
 type ResponseUsage = {
   usageStage: 'message_start' | 'message_delta';
@@ -228,6 +233,8 @@ export interface HttpProxyOptions {
   responseProgressIntervalMs?: number;
   /** Resolve a managed-account credential from the launch ticket for this request. */
   resolveRouteForRequest?: ProxyRouteRequestResolver;
+  /** Resolve only the signed launch mode for native Anthropic passthrough. */
+  compactionModeForLaunchTicket?: (ticket: string | undefined) => CompactionMode | undefined;
   /** Snapshotted global unsupported-effort behavior for this proxy process. */
   effortPolicy?: UnsupportedEffortPolicy;
   /** Optionally rewrite a translated request before it reaches the local adapter. */
@@ -1245,6 +1252,30 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           error: { type: 'invalid_request_error', message },
         }));
         return;
+      }
+
+      if (
+        messagesEndpoint === 'messages'
+        && !route
+        && parsed
+        && requestedModel
+        && options.compactionModeForLaunchTicket?.(launchTicket) === 'openai-locked'
+        && !isClaudeCodeCompactRequest(parsed)
+      ) {
+        const contextWindow = resolveContextWindow(requestedModel);
+        const estimatedInputTokens = estimateAnthropicInputTokens(parsed);
+        const safetyLimit = Math.floor(contextWindow * CLAUDE_PRECOMPACT_RATIO);
+        if (estimatedInputTokens >= safetyLimit) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'invalid_request_error',
+              message: `This OpenAI-locked session is near ${requestedModel}'s ${contextWindow}-token context limit. Run /compact with this Claude model before continuing.`,
+            },
+          }));
+          return;
+        }
       }
 
       const markerCompatibleRoute = route && supportsOpenAiNativeCompactionRoute(route);

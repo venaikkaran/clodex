@@ -352,6 +352,12 @@ export class DaemonAccountService implements DaemonAccountController {
       : null;
   }
 
+  /** Read the signed per-launch mode without exposing the ticket payload. */
+  compactionModeForTicket(ticket: string | undefined): CompactionMode | undefined {
+    const launch = this.launchForTicket(ticket);
+    return launch?.version === 5 ? launch.compactionMode : undefined;
+  }
+
   async routeForTicket(route: ProxyRoute, ticket: string | undefined): Promise<ProxyRoute> {
     const launch = this.launchForTicket(ticket);
     if (!launch) {

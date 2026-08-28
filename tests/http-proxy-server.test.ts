@@ -7,6 +7,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { EventEmitter, once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { gzipSync } from 'node:zlib';
 import { ensureHttpProxyCaBundle, ensureHttpProxyCertificates } from '../src/http-proxy/ca.js';
@@ -310,6 +311,90 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     expect(shouldInterceptConnect('statsig.anthropic.com:443')).toBe(false);
     expect(shouldInterceptConnect('example.com:443')).toBe(false);
   });
+
+  it('guards pre-lock Claude context while preserving compact and agent isolation', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let anthropicRequests = 0;
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (req, res) => {
+      anthropicRequests += 1;
+      req.resume();
+      req.once('end', () => {
+        const body = JSON.stringify({
+          id: 'msg_test',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-fable-5',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          'Connection': 'close',
+        });
+        res.end(body);
+      });
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+      compactionModeForLaunchTicket: ticket => (
+        ticket === 'locked-ticket' ? 'openai-locked' : undefined
+      ),
+    });
+    const authorization = `Basic ${Buffer.from('clodex:locked-ticket').toString('base64')}`;
+    const request = (messages: object[], agentId?: string) => requestMitm(
+      proxy.port,
+      certificates.caCert,
+      '/v1/messages',
+      JSON.stringify({ model: 'claude-fable-5', messages, max_tokens: 1024 }),
+      agentId ? { 'x-claude-code-agent-id': agentId } : {},
+      authorization,
+    );
+
+    try {
+      const longHistory = { role: 'user', content: 'x'.repeat(730_000) };
+      const guarded = await request([longHistory]);
+      expect(guarded).toContain('400 Bad Request');
+      expect(guarded).toContain('Run /compact with this Claude model');
+      expect(anthropicRequests).toBe(0);
+
+      const compact = await request([
+        longHistory,
+        {
+          role: 'user',
+          content: 'CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n'
+            + 'Summarize the conversation.\n'
+            + 'REMINDER: Do NOT call any tools. Respond with plain text only',
+        },
+      ]);
+      expect(compact).toContain('200 OK');
+
+      const lowContext = await request([{ role: 'user', content: 'continue' }]);
+      expect(lowContext).toContain('200 OK');
+
+      const lockedMarker = 'This session is being continued from a previous conversation that ran out of context. '
+        + 'The summary below covers the earlier portion of the conversation.\n\n'
+        + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint '
+        + `${randomUUID()}. Continue from the attached native context.</summary>`;
+      const parent = await request([{ role: 'user', content: lockedMarker }], 'parent-agent');
+      expect(parent).toContain('409 Conflict');
+      expect(parent).toContain('can only continue on a compatible OpenAI route');
+
+      const child = await request([{ role: 'user', content: 'independent child' }], 'child-agent');
+      expect(child).toContain('200 OK');
+      expect(anthropicRequests).toBe(3);
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
 
   it('pins translated requests to the opaque launch ticket from CONNECT', async () => {
     const certificates = ensureHttpProxyCertificates();
