@@ -25,7 +25,10 @@ import { resolveCliRuntimePaths } from './runtime-paths.js';
 import type { CliRuntimePaths } from './runtime-paths.js';
 import { normalizeRouteLookupId, stripOneMContextSuffix } from '../models/context-model-id.js';
 import { resolveCompactionMode, type CompactionMode } from '../compaction-mode.js';
-import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
+import {
+  applyClaudeCompactionModeEnv,
+  syncClaudeModelPickerSettings,
+} from '../runtime/claude-settings.js';
 import type { ParsedArgs, UserPreferences } from '../types.js';
 
 interface LaunchAttachRequest {
@@ -244,6 +247,7 @@ async function runClaudeDaemonEndpointCommand(
   childEnv['CLODEX_COMPACTION_MODE'] = compactionMode;
   childEnv['CLODEX_REQUIRE_SERVER'] = '1';
   childEnv['CLAUDE_CODE_PROCESS_WRAPPER'] ??= runtimePaths.processWrapperPath;
+  applyClaudeCompactionModeEnv(childEnv, resolution.loaded.routes, compactionMode);
   if (!agentStdout) {
     p.log.info(
       `Using ${resolution.launchModel} through the shared Clodex daemon proxy on port ${runtime.port}.`,
@@ -255,7 +259,6 @@ async function runClaudeDaemonEndpointCommand(
   const traceArgs = debugLogPath ? ['--debug-file', debugLogPath] : [];
   try {
     syncClaudeModelPickerSettings(resolution.loaded.routes, resolution.loaded.aliases, {
-      compactionMode,
       env: childEnv,
     });
   } catch (error) {

@@ -104,7 +104,6 @@ function defaultDependencies(
     syncClaudeSettings: loaded => syncClaudeModelPickerSettings(
       loaded.routes,
       loaded.aliases,
-      { compactionMode: loadPreferences().compactionMode },
     ),
     catalogChanged,
   };

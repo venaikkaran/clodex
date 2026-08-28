@@ -13,9 +13,7 @@ import {
 import {
   COMPACTION_MODES,
   isCompactionMode,
-  resolveCompactionMode,
 } from '../compaction-mode.js';
-import { loadPreferences } from '../config/config.js';
 import { loadHttpProxyRoutes } from '../http-proxy/index.js';
 import {
   getClaudeSettingsPath,
@@ -69,12 +67,7 @@ export async function runCatalogCommand(
   if (getClaudeSettingsPath()) {
     try {
       const loaded = await loadHttpProxyRoutes();
-      syncClaudeModelPickerSettings(loaded.routes, loaded.aliases, {
-        compactionMode: resolveCompactionMode(
-          process.env['CLODEX_COMPACTION_MODE'],
-          loadPreferences().compactionMode,
-        ),
-      });
+      syncClaudeModelPickerSettings(loaded.routes, loaded.aliases);
     } catch (error) {
       settingsSyncFailed = true;
       p.log.error(

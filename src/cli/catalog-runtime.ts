@@ -16,7 +16,10 @@ import type { BuiltinModelOverrides } from '../types.js';
 import type { UnsupportedEffortPolicy } from '../models/effort-policy.js';
 import { loadPreferences } from '../config/config.js';
 import { resolveCompactionMode } from '../compaction-mode.js';
-import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
+import {
+  applyClaudeCompactionModeEnv,
+  syncClaudeModelPickerSettings,
+} from '../runtime/claude-settings.js';
 
 export function reportInactiveCatalogAliases(modelAliases: ProxyModelAlias[]): void {
   const unavailableAliases = modelAliases.filter(alias => alias.unavailableReason !== undefined);
@@ -60,18 +63,18 @@ export async function launchClaudeViaCatalog(
   effortPolicy?: UnsupportedEffortPolicy,
 ): Promise<number> {
   reportInactiveCatalogAliases(modelAliases);
+  const compactionMode = resolveCompactionMode(
+    process.env['CLODEX_COMPACTION_MODE'],
+    loadPreferences().compactionMode,
+  );
   const nativeContextOwner = catalogUsesNativeContextOwner(catalogRoutes);
   const launchRoutes = catalogRoutes.map(route => ({
     ...route,
-    nativeCompaction: nativeContextOwner,
+    nativeCompaction: compactionMode !== 'portable' && nativeContextOwner,
+    compactionMode,
   }));
   try {
-    syncClaudeModelPickerSettings(launchRoutes, modelAliases, {
-      compactionMode: resolveCompactionMode(
-        process.env['CLODEX_COMPACTION_MODE'],
-        loadPreferences().compactionMode,
-      ),
-    });
+    syncClaudeModelPickerSettings(launchRoutes, modelAliases);
   } catch (error) {
     p.log.error(error instanceof Error ? error.message : String(error));
     return 1;
@@ -110,6 +113,11 @@ export async function launchClaudeViaCatalog(
     true,
     nativeContextOwner,
     builtinModelOverrides,
+  );
+  applyClaudeCompactionModeEnv(
+    childEnv,
+    launchRoutes,
+    compactionMode,
   );
   if (fastByDefault) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
 

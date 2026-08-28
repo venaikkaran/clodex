@@ -9,12 +9,12 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type { CompactionMode } from '../compaction-mode.js';
-import { DEFAULT_COMPACTION_MODE } from '../compaction-mode.js';
 import {
   normalizeRouteLookupId,
   stripOneMContextSuffix,
 } from '../models/context-model-id.js';
 import { DEFAULT_CONTEXT_WINDOW } from '../models/context-window.js';
+import { withRegistryWriteLockSync } from '../registry/lock.js';
 import { isObject, isString } from './type-guards.js';
 
 type ClaudeSettingValue = string | number | boolean | null | ClaudeSettingValue[] | ClaudeSettings;
@@ -43,12 +43,12 @@ export interface ClaudeModelPickerOption {
 }
 
 interface SyncClaudeSettingsOptions {
-  compactionMode?: CompactionMode;
   env?: NodeJS.ProcessEnv;
 }
 
 const AUTO_COMPACT_CONTEXT_RATIO = 0.9;
 const CLAUDE_ONE_M_CONTEXT_WINDOW = 1_000_000;
+const CLODEX_PICKER_DESCRIPTION_PREFIX = 'Clodex: ';
 
 function pickerModelId(modelId: string, contextWindow: number | undefined): string {
   const bare = stripOneMContextSuffix(modelId);
@@ -78,7 +78,11 @@ export function buildClaudeModelPickerOptions(
     if (representedModels.has(modelKey)) continue;
     representedRoutes.add(routeKey);
     representedModels.add(modelKey);
-    options.push({ model, label: alias.name, description: route.displayName });
+    options.push({
+      model,
+      label: alias.name,
+      description: `${CLODEX_PICKER_DESCRIPTION_PREFIX}${route.displayName}`,
+    });
   }
 
   for (const route of routes) {
@@ -92,7 +96,7 @@ export function buildClaudeModelPickerOptions(
     options.push({
       model,
       label: route.displayName,
-      description: route.aliasId,
+      description: `${CLODEX_PICKER_DESCRIPTION_PREFIX}${route.aliasId}`,
     });
   }
 
@@ -140,14 +144,16 @@ function validContextWindows(routes: readonly ModelPickerRoute[]): number[] {
     ));
 }
 
-function modeAwareClaudeEnv(
+function catalogClaudeEnv(
   current: ClaudeSettingValue | undefined,
   routes: readonly ModelPickerRoute[],
-  compactionMode: CompactionMode,
 ): ClaudeSettings {
   const next: ClaudeSettings = isObject(current) && !Array.isArray(current)
     ? { ...current }
     : {};
+  // These are per-session values. Remove values written by older Clodex builds.
+  delete next['DISABLE_AUTO_COMPACT'];
+  delete next['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
   const contextWindows = validContextWindows(routes);
   if (contextWindows.length === 0) return next;
 
@@ -156,16 +162,55 @@ function modeAwareClaudeEnv(
       ? CLAUDE_ONE_M_CONTEXT_WINDOW
       : DEFAULT_CONTEXT_WINDOW,
   );
+  return next;
+}
+
+/** Apply context ownership to one Claude process, never to shared settings. */
+export function applyClaudeCompactionModeEnv(
+  env: NodeJS.ProcessEnv,
+  routes: readonly ModelPickerRoute[],
+  compactionMode: CompactionMode,
+): void {
+  const contextWindows = validContextWindows(routes);
+  if (contextWindows.length > 0) {
+    env['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] = String(
+      contextWindows.some(window => window > DEFAULT_CONTEXT_WINDOW)
+        ? CLAUDE_ONE_M_CONTEXT_WINDOW
+        : DEFAULT_CONTEXT_WINDOW,
+    );
+  }
+  delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
   if (compactionMode === 'openai-locked') {
-    next['DISABLE_AUTO_COMPACT'] = '1';
-    delete next['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
-  } else {
-    next['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] = String(
+    env['DISABLE_AUTO_COMPACT'] = '1';
+    delete env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
+    env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+    return;
+  }
+  delete env['DISABLE_AUTO_COMPACT'];
+  if (contextWindows.length > 0) {
+    env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] = String(
       Math.floor(Math.min(...contextWindows) * AUTO_COMPACT_CONTEXT_RATIO),
     );
-    delete next['DISABLE_AUTO_COMPACT'];
+  } else {
+    delete env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
   }
-  return next;
+}
+
+function pickerOptionModel(value: ClaudeSettingValue): string | undefined {
+  if (!isObject(value) || Array.isArray(value)) return undefined;
+  return isString(value['model']) ? value['model'] : undefined;
+}
+
+function isClodexPickerOption(
+  value: ClaudeSettingValue,
+  generatedModels: ReadonlySet<string>,
+): boolean {
+  if (!isObject(value) || Array.isArray(value)) return false;
+  const model = pickerOptionModel(value);
+  const description = value['description'];
+  return (isString(description) && description.startsWith(CLODEX_PICKER_DESCRIPTION_PREFIX))
+    || (model !== undefined && normalizeRouteLookupId(model).toLowerCase().startsWith('clodex:'))
+    || (model !== undefined && generatedModels.has(normalizeRouteLookupId(model).toLowerCase()));
 }
 
 /** Update Clodex-owned picker rows without touching the normal Claude home. */
@@ -179,53 +224,58 @@ export function syncClaudeModelPickerSettings(
   if (!path) return false;
 
   const pickerOptions = buildClaudeModelPickerOptions(routes, aliases);
-  const current = readClaudeSettings(path);
-  const currentPicker = current['modelPicker'];
-  const picker = isObject(currentPicker) && !Array.isArray(currentPicker)
-    ? currentPicker
-    : {};
-  const next: ClaudeSettings = {
-    ...current,
-    env: modeAwareClaudeEnv(
-      current['env'],
-      routes,
-      options.compactionMode ?? DEFAULT_COMPACTION_MODE,
-    ),
-    modelPicker: {
-      ...picker,
-      options: pickerOptions,
-      replaceBuiltInOptions: false,
-    },
-  };
-
-  const currentModel = current['model'];
-  if (isString(currentModel)) {
-    const selected = pickerOptions.find(option => (
-      normalizeRouteLookupId(option.model).toLowerCase()
-        === normalizeRouteLookupId(currentModel).toLowerCase()
+  const generatedModels = new Set(
+    pickerOptions.map(option => normalizeRouteLookupId(option.model).toLowerCase()),
+  );
+  return withRegistryWriteLockSync(() => {
+    const current = readClaudeSettings(path);
+    const currentPicker = current['modelPicker'];
+    const picker = isObject(currentPicker) && !Array.isArray(currentPicker)
+      ? currentPicker
+      : {};
+    const currentOptions = Array.isArray(picker['options']) ? picker['options'] : [];
+    const userOptions = currentOptions.filter(option => (
+      !isClodexPickerOption(option, generatedModels)
     ));
-    if (selected) next['model'] = selected.model;
-  }
+    const next: ClaudeSettings = {
+      ...current,
+      env: catalogClaudeEnv(current['env'], routes),
+      modelPicker: {
+        ...picker,
+        options: [...userOptions, ...pickerOptions],
+        replaceBuiltInOptions: false,
+      },
+    };
 
-  const currentText = `${JSON.stringify(current, null, 2)}\n`;
-  const nextText = `${JSON.stringify(next, null, 2)}\n`;
-  if (currentText === nextText) return false;
-
-  mkdirSync(env['CLAUDE_CONFIG_DIR']!.trim(), {
-    recursive: true,
-    mode: 0o700,
-  });
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, nextText, { mode: existingFileMode(path) });
-    renameSync(temporaryPath, path);
-  } catch (error) {
-    try {
-      unlinkSync(temporaryPath);
-    } catch {
-      // The temporary file was not created or was already renamed.
+    const currentModel = current['model'];
+    if (isString(currentModel)) {
+      const selected = pickerOptions.find(option => (
+        normalizeRouteLookupId(option.model).toLowerCase()
+          === normalizeRouteLookupId(currentModel).toLowerCase()
+      ));
+      if (selected) next['model'] = selected.model;
     }
-    throw error;
-  }
-  return true;
+
+    const currentText = `${JSON.stringify(current, null, 2)}\n`;
+    const nextText = `${JSON.stringify(next, null, 2)}\n`;
+    if (currentText === nextText) return false;
+
+    mkdirSync(env['CLAUDE_CONFIG_DIR']!.trim(), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporaryPath, nextText, { mode: existingFileMode(path) });
+      renameSync(temporaryPath, path);
+    } catch (error) {
+      try {
+        unlinkSync(temporaryPath);
+      } catch {
+        // The temporary file was not created or was already renamed.
+      }
+      throw error;
+    }
+    return true;
+  }, { lockPath: `${path}.clodex.lock` });
 }

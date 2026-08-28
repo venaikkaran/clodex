@@ -8,6 +8,7 @@ import { join } from 'node:path';
 
 const originalCompactionFlag = process.env.CLODEX_OPENAI_COMPACTION;
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+const originalCompactionMode = process.env.CLODEX_COMPACTION_MODE;
 
 const state = createHoisted(() => ({
   // SAFETY: The launch mock records only ProxyRoute fixtures.
@@ -78,11 +79,14 @@ afterEach(() => {
   else process.env.CLODEX_OPENAI_COMPACTION = originalCompactionFlag;
   if (originalClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
   else process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
+  if (originalCompactionMode === undefined) delete process.env.CLODEX_COMPACTION_MODE;
+  else process.env.CLODEX_COMPACTION_MODE = originalCompactionMode;
 });
 
 describe('catalog launch native compaction ownership', () => {
   it('enables native compaction for every route in a compatible catalog', async () => {
     process.env.CLODEX_OPENAI_COMPACTION = '1';
+    process.env.CLODEX_COMPACTION_MODE = 'hybrid';
 
     await launch([
       nativeRoute,
@@ -95,7 +99,8 @@ describe('catalog launch native compaction ownership', () => {
     ]);
 
     expect(state.routes.map(route => route.nativeCompaction)).toEqual([true, true]);
-    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBe('1');
+    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
+    expect(state.launchEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('244800');
   });
 
   it('disables native compaction on every route in a mixed catalog', async () => {
@@ -116,6 +121,17 @@ describe('catalog launch native compaction ownership', () => {
     expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
   });
 
+  it('owns Claude context only for an OpenAI-locked child', async () => {
+    process.env.CLODEX_OPENAI_COMPACTION = '1';
+    process.env.CLODEX_COMPACTION_MODE = 'openai-locked';
+
+    await launch([nativeRoute]);
+
+    expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBe('1');
+    expect(state.launchEnv?.DISABLE_AUTO_COMPACT).toBe('1');
+    expect(state.launchEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
+  });
+
   it('syncs the isolated native picker immediately before launch', async () => {
     const root = mkdtempSync(join(tmpdir(), 'clodex-launch-settings-'));
     process.env.CLAUDE_CONFIG_DIR = root;
@@ -127,7 +143,7 @@ describe('catalog launch native compaction ownership', () => {
       options: [{
         model: 'claude-gpt-5-6-sol[1m]',
         label: 'GPT-5.6 Sol',
-        description: 'claude-gpt-5-6-sol',
+        description: 'Clodex: claude-gpt-5-6-sol',
       }],
       replaceBuiltInOptions: false,
     });
