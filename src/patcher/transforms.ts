@@ -6,8 +6,8 @@ import {
   NETWORK_ENV_CONTRACT_VAR,
 } from '../environment/network-env.js';
 
-/** Bump whenever either binary transform changes. */
-export const PATCH_TRANSFORMS_VERSION = 17;
+/** Bump whenever a binary transform changes. */
+export const PATCH_TRANSFORMS_VERSION = 18;
 
 export interface PatchScriptModelEntry {
   aliases?: string[];
@@ -130,13 +130,32 @@ export function formatPatchSiteLine(result: PatchSiteResult): string {
     + (result.extra ? ' — ' + result.extra : '');
 }
 
-/** Apply only the two behaviors not supplied by current Claude Code settings. */
+function agentModelIdentities(config: PatchScriptModelConfig): Array<{
+  model: string;
+  display?: string;
+}> {
+  const identities = new Map<string, string | undefined>();
+  for (const [routeId, entry] of Object.entries(config)) {
+    const aliases = patchEntryAliases(entry);
+    for (const model of aliases.length > 0 ? aliases : [routeId]) {
+      if (!identities.has(model)) identities.set(model, entry.display?.trim() || undefined);
+    }
+  }
+  return [...identities].map(([model, display]) => ({ model, display }));
+}
+
+function agentDescriptionValue(value: string): string {
+  return value.replace(/[`\r\n]/g, ' ').replace(/\$\{/g, '{').trim();
+}
+
+/** Apply only the five behaviors not supplied by current Claude Code settings. */
 export function applyClodexPatches(
   source: string,
-  _config: PatchScriptModelConfig,
+  config: PatchScriptModelConfig,
 ): ApplyPatchesOutcome {
   let js = source;
   const report: PatchSiteResult[] = [];
+  const agentModels = agentModelIdentities(config);
   const log = (status: PatchSiteStatus, name: string, extra?: string): void => {
     report.push(extra === undefined ? { status, name } : { status, name, extra });
   };
@@ -168,6 +187,45 @@ export function applyClodexPatches(
     log('OK', name);
   };
 
+  if (agentModels.length === 0) {
+    log('SKIP', 'PATCH 1: Agent tool model enum', 'no custom models configured');
+    log('SKIP', 'PATCH 4: Agent tool model description', 'no custom models configured');
+  } else {
+    const enumMarker = '/*ccpatch:agent-model-enum*/';
+    applyOnce(
+      'PATCH 1: Agent tool model enum',
+      /((?:\.enum|[\w$]+)\()(\["sonnet","opus","haiku"(?:,"[^"]+")*\])(\)\.optional\(\)\.describe\()/,
+      (_match, constructor, values, suffix) => {
+        const additions = agentModels
+          .map(({ model }) => model)
+          .filter(model => !values.includes(JSON.stringify(model)));
+        const extended = values.replace(
+          /\]$/,
+          `${additions.map(model => `,${JSON.stringify(model)}`).join('')}]`,
+        );
+        return enumMarker + constructor + extended + suffix;
+      },
+      enumMarker,
+    );
+
+    const descriptionName = 'PATCH 4: Agent tool model description';
+    if (js.includes('Additional custom models: ')) {
+      log('SKIP', descriptionName, 'already patched');
+    } else {
+      const listing = agentModels.map(({ model, display }) => (
+        display
+          ? `${agentDescriptionValue(model)} = ${agentDescriptionValue(display)}`
+          : agentDescriptionValue(model)
+      )).join('; ');
+      applyOnce(
+        descriptionName,
+        /(describe\(`Optional model override for this agent[^`]*)(`)/,
+        (_match, body, close) => `${body} Additional custom models: ${listing}.${close}`,
+        '__clodex_agent_description_marker_not_in_source__',
+      );
+    }
+  }
+
   {
     const name = 'PATCH X2: native context guard';
     const marker = '/*clodex:native-context-guard*/';
@@ -178,6 +236,20 @@ export function applyClodexPatches(
         head + marker
         + 'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{level:"ok",pctLeft:100};'
         + body,
+      marker,
+    );
+  }
+
+  {
+    const name = 'PATCH X7: Workflow agent stall timeout';
+    const marker = '/*clodex:workflow-stall-timeout*/';
+    applyOnce(
+      name,
+      /(agentType:"workflow-subagent",whenToUse:"Internal subagent for workflow script orchestration\.",tools:\["\*"\],disallowedTools:\[[\w$]+,[\w$]+,[\w$]+\],source:"built-in",baseDir:"built-in",getSystemPrompt:\(\)=>[\w$]+\},[\w$]+=\{\.\.\.[\w$]+,getSystemPrompt:\(\)=>[\w$]+\},)([\w$]+)=180000(,[\w$]+=5;function )/,
+      (_match, prefix, timeoutName, suffix) =>
+        prefix + timeoutName + '=' + marker
+        + 'Math.min(Math.max(Number(process.env.CLODEX_WORKFLOW_STALL_TIMEOUT_MS)||600000,180000),1800000)'
+        + suffix,
       marker,
     );
   }

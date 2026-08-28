@@ -55,7 +55,7 @@ bun run install:global
 checkout, installs a content-addressed package under `~/.clodex/packages`, and
 checks that the installed runtime matches the build.
 
-Then sign in to OpenAI, choose the models Claude should show, and apply the two
+Then sign in to OpenAI, choose the models Claude should show, and apply the five
 required Claude Code compatibility patches:
 
 ```bash
@@ -425,9 +425,13 @@ clodex server --proxy
 
 ### `clodex patch [--restore]`
 
-Patch the private Claude Code binary with the two compatibility changes that
-official settings cannot provide: the OpenAI-native context guard and removal
-of Clodex's local proxy from Bash, hook, and MCP child processes.
+Patch the private Claude Code binary with the five compatibility changes that
+official settings cannot provide: Clodex model names in Agent calls, their Agent
+tool description, the OpenAI-native context guard, a longer Workflow agent stall
+timeout, and removal of Clodex's local proxy from Bash, hook, and MCP child
+processes. The Workflow timeout defaults to 10 minutes. Set
+`CLODEX_WORKFLOW_STALL_TIMEOUT_MS` to override it; values are kept between 3 and
+30 minutes.
 
 | Flag | Effect |
 | --- | --- |
@@ -437,9 +441,9 @@ of Clodex's local proxy from Bash, hook, and MCP child processes.
 
 This Clodex release supports Claude Code **2.1.250 only**. `clodex patch`
 rejects every other version before it reads, backs up, or changes the binary.
-Model names, labels, context windows, and effort capabilities use Claude
-Code's supported settings instead of binary patches. `clodex patch --restore`
-remains available for recovery.
+The `/model` picker, labels, context windows, and effort controls use Claude
+Code's supported settings. Agent model validation still needs the small binary
+compatibility patch. `clodex patch --restore` remains available for recovery.
 
 A pristine content-addressed backup and `~/.clodex/patch-state.json` make unchanged re-runs no-ops. `clodex claude` checks compatibility and patch freshness at launch. Update Clodex before updating Claude Code when a newer Claude release appears.
 

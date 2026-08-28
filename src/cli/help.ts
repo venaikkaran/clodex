@@ -33,7 +33,7 @@ ${pc.bold('Commands:')}
   daemon      Manage the persistent per-user Clodex service
   accounts    Manage OpenAI and SuperGrok logins (manual switching only)
   server      Run a foreground gateway (endpoint or proxy mode)
-  patch       Apply the two required Claude Code compatibility patches
+  patch       Apply the five required Claude Code compatibility patches
   models      Manage favorite models and aliases (max ${MAX_MODEL_CATALOG})
   favorites   Alias for models
   profiles    Save and apply named routing snapshots
@@ -233,9 +233,10 @@ ${pc.bold('Examples:')}
 
 export function patchHelpText(): string {
   return `${pc.bold('clodex patch')} v${VERSION}
-Apply the two Claude Code compatibility patches that settings cannot provide:
-OpenAI native-context ownership and removal of Clodex's local proxy from shell,
-hook, and MCP child processes.
+Apply the five Claude Code compatibility patches that settings cannot provide:
+Clodex models in Agent calls and their tool description, OpenAI native-context
+ownership, a longer Workflow stall timeout, and removal of Clodex's local proxy
+from child processes.
 
 ${pc.bold('Usage:')}
   clodex patch
@@ -247,10 +248,12 @@ ${pc.bold('Options:')}
   --trace      Show per-patch-site results (OK/SKIP/FAIL)
 
 ${pc.bold('Behavior:')}
-  Claude Code 2.1.250 is required. Model names and metadata use supported
-  settings rather than binary patches. A pristine per-version backup is kept,
+  Claude Code 2.1.250 is required. The /model picker and model metadata use
+  supported settings. A pristine per-version backup is kept,
   and a manifest (~/.clodex/patch-state.json) makes unchanged re-runs no-ops.
-  clodex claude refuses to launch if a required patch is missing or stale.`;
+  Workflow agents wait 10 minutes by default; CLODEX_WORKFLOW_STALL_TIMEOUT_MS
+  accepts a value from 180000 to 1800000. clodex claude refuses to launch if a
+  required patch is missing or stale.`;
 }
 
 export function printHelp(text: string): void {

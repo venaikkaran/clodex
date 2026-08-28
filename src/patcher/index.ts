@@ -4,7 +4,7 @@
 // declared dependency; no npx, no network) to extract the bundled JS from the
 // Claude Code binary, applies the clodex patch sites in-process
 // (see patch-transforms.ts), and repacks. Adds:
-//  - a fixed compatibility patch set; model metadata uses Claude settings,
+//  - a minimal compatibility patch set; aliases come from the validated catalog,
 //  - auto-apply: no confirmation, concise summary,
 //  - idempotence: a manifest (~/.clodex/patch-state.json) records the claude
 //    version + config hash; unchanged config → fast no-op,
@@ -101,12 +101,6 @@ import {
 } from './transforms.js';
 
 const SUPPORTED_CLAUDE_CODE_VERSION = '2.1.250';
-const COMPATIBILITY_PATCH_CONFIG: DesiredPatchConfig = {
-  config: {},
-  unknownWindows: [],
-  rejectedAliases: [],
-  rejectedAliasRejections: [],
-};
 
 function isString<Value>(value: Value): value is Value & string {
   return typeof value === 'string';
@@ -264,7 +258,7 @@ export function reportRejectedModelAliases(
   }
 }
 
-/** Canonical (key-sorted) hash of the transform-set version and patch model config. */
+/** Canonical hash of the transform version and model fields written into Claude. */
 export function computePatchConfigHash(
   config: PatchScriptModelConfig,
   transformsVersion = PATCH_TRANSFORMS_VERSION,
@@ -274,10 +268,7 @@ export function computePatchConfigHash(
     return [
       key,
       patchEntryAliases(entry),
-      entry.context ?? null,
       entry.display ?? null,
-      entry.effort?.levels ?? null,
-      entry.effort?.defaultLevel ?? null,
     ];
   });
   return createHash('sha256').update(JSON.stringify([transformsVersion, canonical])).digest('hex');
@@ -840,7 +831,7 @@ export async function applyPatch(
 
   return {
     ok: true,
-    message: `Patched claude ${version}: native context guard and child network isolation.`,
+    message: `Patched claude ${version}: Agent models, native context, Workflow timeout, and child network isolation.`,
     detailLines: summarizePatchResults(results),
   };
 }
@@ -942,7 +933,8 @@ export async function runPatchCommand(opts: {
     return 1;
   }
 
-  const desired = COMPATIBILITY_PATCH_CONFIG;
+  const desired = buildDesiredPatchConfig();
+  reportRejectedModelAliases(desired.rejectedAliasRejections);
   const configHash = computePatchConfigHash(desired.config);
   const manifest = readPatchManifest();
   let state = evaluatePatchState(manifest, {
@@ -1014,7 +1006,7 @@ export async function runLaunchPatchCheck(opts: {
   if (opts.dryRun) return true;
 
   try {
-    const desired = COMPATIBILITY_PATCH_CONFIG;
+    const desired = buildDesiredPatchConfig();
 
     const target = resolveClaudeBinaryForPatch();
     if (!target.ok) {

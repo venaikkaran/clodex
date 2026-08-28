@@ -79,6 +79,7 @@ const PRISTINE_BUNDLE = [
   'function D0(){return Boolean(Z.DISABLE_COMPACT||Z.DISABLE_AUTO_COMPACT)}function JI(){if(D0())return!1;return Hc("autoCompactEnabled",!0).value}',
   'function uMu(e,t,r,n=t,o){let i=o??Sfo(t,r),s=r.enabled?i:t,a=s-20000,l=r.testBlockingOverride,c=l!==void 0&&!isNaN(l)&&l>0?l:n-3000,u=Math.max(0,Math.round((s-e)/s*100));if(e>=c)return{level:"blocked",pctLeft:u};if(r.enabled&&e>=i)return{level:"compact",pctLeft:u};if(e>=a)return{level:"warn",pctLeft:u};return{level:"ok"}}',
   'function gMu(e,t,r,n){let o=Uds(t,r,n),i=o.enabled?r:void 0,s=CSe(t,i);if(!JGe(t,r))return e>=Hds(s,o);let{window:a}=aY(t,i);if(a<bRe)return!1;return e>=Hds(s,o)}',
+  'const workflowAgent={agentType:"workflow-subagent",whenToUse:"Internal subagent for workflow script orchestration.",tools:["*"],disallowedTools:[T_,ft,fd],source:"built-in",baseDir:"built-in",getSystemPrompt:()=>Dn},workflowStructured={...workflowAgent,getSystemPrompt:()=>Ln},stall=180000,attempts=5;function runWorkflow(){}',
   'function $c(){if(Jn()!=="firstParty")return!1;return!Q.CLAUDE_CODE_DISABLE_FAST_MODE}',
   'function wEs(e){if(e.fastMode!==!0)return!1;if(!e.fastModePerSessionOptIn)return!0;if(sn("policySettings")?.fastModePerSessionOptIn===!0)return!1;return sn("flagSettings")?.fastMode===!0}',
   'function T0(e){if(!$c())return!1;let t=e??O3(),r=ls(t);if(y2(Bo(r),"fast_mode"))return!0;let n=r.toLowerCase();return n.includes("opus-4-8")||n.includes("opus-5")}',
@@ -193,6 +194,9 @@ describe('runPatchCommand version resolution', () => {
     // The install is still 2.1.250 — not overwritten with 2.1.215's bytes.
     expect(versionOf(real)).toBe('2.1.250');
     expect(bundleOf(real)).toContain('/*ccpatch:child-network-env*/');
+    expect(bundleOf(real)).toContain(
+      '/*ccpatch:agent-model-enum*/.enum(["sonnet","opus","haiku","fable","sol"])',
+    );
     expect(readFileSync(olderBackup)).toEqual(olderBackupBytes);
 
     const manifest = readPatchManifest();
@@ -360,15 +364,18 @@ describe('runPatchCommand pristine backup safety', () => {
     expect(await runPatchCommand({})).toBe(0);
     const firstPass = bundleOf(real);
 
-    // Config change → stale-config → repatch from the pristine backup. The two
-    // compatibility patches do not bake model configuration into the binary.
+    // Config change → stale-config → repatch from the pristine backup with the
+    // new validated Agent model identity.
     writeFileSync(join(clodexHome, 'config.json'), JSON.stringify({
       favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
       modelAliases: [{ name: 'luna', providerId: 'openai-oauth', modelId: 'gpt-5.6-luna' }],
     }));
     expect(await runPatchCommand({})).toBe(0);
 
-    expect(bundleOf(real)).toBe(firstPass);
+    expect(firstPass).toContain('"sol"]');
+    expect(bundleOf(real)).not.toBe(firstPass);
+    expect(bundleOf(real)).toContain('"luna"]');
+    expect(bundleOf(real)).not.toContain('"sol"]');
     expect(bundleOf(real)).toContain('/*ccpatch:child-network-env*/');
     expect(readFileSync(readPatchManifest()!.backupPath)).toEqual(pristineBytes);
   });

@@ -390,14 +390,14 @@ describe('buildDesiredPatchConfig', () => {
 });
 
 describe('computePatchConfigHash', () => {
-  it('is stable across key ordering and sensitive to changes', () => {
+  it('is stable across key ordering and changes with an Agent identity', () => {
     const a = { 'clodex:p:m1': { alias: 'x', context: 1000 }, 'clodex:p:m2': {} };
     const b = { 'clodex:p:m2': {}, 'clodex:p:m1': { alias: 'x', context: 1000 } };
     expect(computePatchConfigHash(a)).toBe(computePatchConfigHash(b));
     expect(computePatchConfigHash(a)).not.toBe(
       computePatchConfigHash({ ...a, 'clodex:p:m1': { alias: 'y', context: 1000 } }),
     );
-    expect(computePatchConfigHash(a)).not.toBe(
+    expect(computePatchConfigHash(a)).toBe(
       computePatchConfigHash({ ...a, 'clodex:p:m1': { alias: 'x', context: 2000 } }),
     );
   });
@@ -412,41 +412,24 @@ describe('computePatchConfigHash', () => {
     );
   });
 
-  it('changes when only the supported effort levels change', () => {
+  it('ignores context and effort metadata handled by native settings', () => {
     const base = {
       'clodex:p:m1': {
+        alias: 'x',
+        context: 1000,
         effort: {
           levels: ['low', 'medium', 'high'],
           defaultLevel: 'medium',
         },
       },
     };
-    expect(computePatchConfigHash(base)).not.toBe(
+    expect(computePatchConfigHash(base)).toBe(
       computePatchConfigHash({
         'clodex:p:m1': {
+          alias: 'x',
+          context: 2000,
           effort: {
             levels: ['low', 'medium', 'high', 'xhigh'],
-            defaultLevel: 'medium',
-          },
-        },
-      }),
-    );
-  });
-
-  it('changes when only the default effort level changes', () => {
-    const base = {
-      'clodex:p:m1': {
-        effort: {
-          levels: ['low', 'medium', 'high'],
-          defaultLevel: 'medium',
-        },
-      },
-    };
-    expect(computePatchConfigHash(base)).not.toBe(
-      computePatchConfigHash({
-        'clodex:p:m1': {
-          effort: {
-            levels: ['low', 'medium', 'high'],
             defaultLevel: 'high',
           },
         },
@@ -496,8 +479,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 17,
-      digest: '4809563b558875066e097f7ec1948c703540fe564c38da42bf5f113cf8a4978a',
+      version: 18,
+      digest: '57240f7fcdee43aada31618c13712a8ecc2b27ffa3b3d0c3095c6a3338d67651',
     });
   });
 });
@@ -710,7 +693,7 @@ const CLAUDE_CORE_FIXTURE = [
   'function D0(){return Boolean(Z.DISABLE_COMPACT||Z.DISABLE_AUTO_COMPACT)}function JI(){if(D0())return!1;return Hc("autoCompactEnabled",!0).value}',
   'function uMu(e,t,r,n=t,o){let i=o??Sfo(t,r),s=r.enabled?i:t,a=s-20000,l=r.testBlockingOverride,c=l!==void 0&&!isNaN(l)&&l>0?l:n-3000,u=Math.max(0,Math.round((s-e)/s*100));if(e>=c)return{level:"blocked",pctLeft:u};if(r.enabled&&e>=i)return{level:"compact",pctLeft:u};if(e>=a)return{level:"warn",pctLeft:u};return{level:"ok"}}',
   'function gMu(e,t,r,n){let o=Uds(t,r,n),i=o.enabled?r:void 0,s=CSe(t,i);if(!JGe(t,r))return e>=Hds(s,o);let{window:a}=aY(t,i);if(a<bRe)return!1;return e>=Hds(s,o)}',
-  'const workflowNote=`NOTE: You are running inside a workflow script. Be concise \\u2014 the script will parse your output.`,aa,bb,cc,dd,sj_=180000,attempts=5;var runtime={};',
+  'const workflowAgent={agentType:"workflow-subagent",whenToUse:"Internal subagent for workflow script orchestration.",tools:["*"],disallowedTools:[T_,ft,fd],source:"built-in",baseDir:"built-in",getSystemPrompt:()=>Dn},workflowStructured={...workflowAgent,getSystemPrompt:()=>Ln},stall=180000,attempts=5;function runWorkflow(){}',
   'function runWorkflow(events){let last,messages=[],tokens=0,baseTokens=0,baseTools=0,toolCalls=0,progress=[];const responded={responded(){}};const countUsage=(usage)=>usage.total;const emit=(state,data)=>progress.push(data.tokens);for(const msg of events){if(msg.type==="user"){continue}if(msg.type==="assistant"){if(last=msg,messages?.push(msg),!msg.isApiErrorMessage){responded?.responded(),tokens=countUsage(msg.message.usage);let model=msg.message.model;emit("progress",{tokens:baseTokens+tokens,toolCalls:baseTools+toolCalls})}}}return{tokens,progress}}/*workflow-end*/',
   'function $c(){if(Jn()!=="firstParty")return!1;return!Q.CLAUDE_CODE_DISABLE_FAST_MODE}',
   'function wEs(e){if(e.fastMode!==!0)return!1;if(!e.fastModePerSessionOptIn)return!0;if(sn("policySettings")?.fastModePerSessionOptIn===!0)return!1;return sn("flagSettings")?.fastMode===!0}',
@@ -1032,20 +1015,78 @@ describe('applyPatch', () => {
 });
 
 describe('minimal Claude compatibility transforms', () => {
-  it('patches only the native context guard and child network environment', () => {
-    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, {});
+  const agentConfig = {
+    'clodex:openai-oauth:gpt-5.6-sol': {
+      alias: 'sol',
+      display: 'GPT-5.6 Sol (OpenAI)',
+    },
+  };
+
+  it('patches the five required Claude compatibility behaviors', () => {
+    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, agentConfig);
 
     expect(patched.results).toEqual([
+      { status: 'OK', name: 'PATCH 1: Agent tool model enum' },
+      { status: 'OK', name: 'PATCH 4: Agent tool model description' },
       { status: 'OK', name: 'PATCH X2: native context guard' },
+      { status: 'OK', name: 'PATCH X7: Workflow agent stall timeout' },
       { status: 'OK', name: 'PATCH 10: child network environment' },
     ]);
+    expect(patched.content).toContain(
+      '/*ccpatch:agent-model-enum*/.enum(["sonnet","opus","haiku","fable","sol"])',
+    );
+    expect(patched.content).toContain(
+      'Additional custom models: sol = GPT-5.6 Sol (OpenAI).',
+    );
     expect(patched.content).toContain('/*clodex:native-context-guard*/');
+    expect(patched.content).toContain(
+      'stall=/*clodex:workflow-stall-timeout*/'
+      + 'Math.min(Math.max(Number(process.env.CLODEX_WORKFLOW_STALL_TIMEOUT_MS)||600000,180000),1800000)',
+    );
     expect(patched.content).toContain('/*ccpatch:child-network-env*/');
-    expect(patched.content).toContain('.enum(["sonnet","opus","haiku","fable"])');
 
-    expect(applyClodexPatches(patched.content, {}).results).toEqual([
+    expect(applyClodexPatches(patched.content, agentConfig).results).toEqual([
+      { status: 'SKIP', name: 'PATCH 1: Agent tool model enum', extra: 'already patched' },
+      { status: 'SKIP', name: 'PATCH 4: Agent tool model description', extra: 'already patched' },
       { status: 'SKIP', name: 'PATCH X2: native context guard', extra: 'already patched' },
+      { status: 'SKIP', name: 'PATCH X7: Workflow agent stall timeout', extra: 'already patched' },
       { status: 'SKIP', name: 'PATCH 10: child network environment', extra: 'already patched' },
+    ]);
+  });
+
+  it('matches Claude Code 2.1.250 exact Agent enum and composed description', () => {
+    const exact = CLAUDE_CORE_FIXTURE.replace(
+      '.enum(["sonnet","opus","haiku","fable"]).optional().describe(`Optional model override for this agent. Defaults to inherit.`)',
+      'le(["sonnet","opus","haiku","fable"]).optional().describe(`Optional model override for this agent. Ignored for subagent_type: "fork".`+(js()?" worker guidance":""))',
+    );
+
+    const patched = applyClodexPatches(exact, agentConfig);
+
+    expect(patched.content).toContain(
+      '/*ccpatch:agent-model-enum*/le(["sonnet","opus","haiku","fable","sol"])',
+    );
+    expect(patched.content).toContain(
+      'Additional custom models: sol = GPT-5.6 Sol (OpenAI).`+(js()',
+    );
+  });
+
+  it('matches Claude Code 2.1.250 exact Workflow watchdog anchor', () => {
+    const exact = 'agentType:"workflow-subagent",whenToUse:"Internal subagent for workflow script orchestration.",tools:["*"],disallowedTools:[T_,ft,fd],source:"built-in",baseDir:"built-in",getSystemPrompt:()=>Dn},jn={...$t,getSystemPrompt:()=>Ln},Bn=180000,Wo=5;function Uo(){}';
+    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE.replace(
+      CLAUDE_CORE_FIXTURE.split('\n').find(line => line.includes('workflowAgent='))!,
+      exact,
+    ), agentConfig);
+
+    expect(patched.content).toContain(
+      'Bn=/*clodex:workflow-stall-timeout*/'
+      + 'Math.min(Math.max(Number(process.env.CLODEX_WORKFLOW_STALL_TIMEOUT_MS)||600000,180000),1800000),Wo=5;function Uo',
+    );
+  });
+
+  it('skips Agent patches when no custom routes are configured', () => {
+    expect(applyClodexPatches(CLAUDE_CORE_FIXTURE, {}).results.slice(0, 2)).toEqual([
+      { status: 'SKIP', name: 'PATCH 1: Agent tool model enum', extra: 'no custom models configured' },
+      { status: 'SKIP', name: 'PATCH 4: Agent tool model description', extra: 'no custom models configured' },
     ]);
   });
 

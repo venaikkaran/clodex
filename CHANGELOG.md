@@ -4,9 +4,10 @@
 
 - Update the isolated client to Claude Code 2.1.250.
 - Use Claude Code's native model picker settings for Clodex aliases, context
-  windows, effort levels, and subagent model names.
-- Keep only two small binary compatibility patches: OpenAI native-context
-  ownership and removal of the local proxy from shell, hook, and MCP children.
+  windows, and effort levels.
+- Keep five small binary compatibility patches: Agent model validation and
+  description, OpenAI native-context ownership, a bounded Workflow stall
+  timeout, and removal of the local proxy from shell, hook, and MCP children.
 - Preserve Claude messages exactly across provider switches.
 - Keep OpenAI native, portable, and hybrid compaction isolated per agent branch.
 - Add safe pre-compaction Claude limits and fail closed when a required binary
