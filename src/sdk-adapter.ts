@@ -80,9 +80,9 @@ function asAnthropicBlocks<Value>(value: Value): AnthropicBlock[] {
   return value as AnthropicBlock[];
 }
 
-function asToolInput<Value>(value: Value): ToolInput {
-  // SAFETY: Anthropic and AI SDK tool inputs are parsed JSON objects.
-  return value as ToolInput;
+function asProviderDataValue<Value>(value: Value): ProviderDataValue {
+  // SAFETY: AI SDK tool inputs are parsed JSON values.
+  return value as ProviderDataValue;
 }
 
 function asStreamError<Value>(value: Value): StreamErrorData | undefined {
@@ -747,6 +747,25 @@ function toolRequiredProps(tools?: SdkCallParams['tools']): Map<string, Readonly
   return map;
 }
 
+function isPlainObject(value: ProviderDataValue | undefined): boolean {
+  return isObject(value) && !Array.isArray(value);
+}
+
+function parsesAsJson(text: string): boolean {
+  if (text.trim() === '') return true;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function representableToolInput(input: ProviderDataValue): ProviderDataValue {
+  if (isString(input)) return input;
+  return isPlainObject(input) || Array.isArray(input) ? input : {};
+}
+
 function isAnthropicWebSearchTool(toolDefinition: AnthropicTool): boolean {
   return toolDefinition.name === 'web_search'
     && toolDefinition.type?.startsWith('web_search_') === true;
@@ -792,6 +811,7 @@ export function translateTools(
     tools[t.name] = tool({
       description: t.description ?? '',
       inputSchema: jsonSchema(t.input_schema ?? { type: 'object', properties: {} }),
+      strict: npm === '@ai-sdk/openai' ? false : undefined,
     });
   }
   return Object.keys(tools).length ? tools : undefined;
@@ -974,7 +994,7 @@ interface AnthropicResponseToolUseBlock {
   type: 'tool_use';
   id: string;
   name: string;
-  input: ToolInput;
+  input: ProviderDataValue;
 }
 
 interface AnthropicResponse {
@@ -1232,9 +1252,15 @@ export async function writeAnthropicStream(
     const required = requiredProps.get(part.toolName);
     if (idToBlock.has(id)) {
       if (flushedTools.has(id)) return;
-      const json = part.input !== undefined && part.input !== null
-        ? JSON.stringify(sanitizeToolInput(asToolInput(part.input), required))
-        : (toolJsonBuffer.get(id) ?? '');
+      const parsedInput = part.input === undefined
+        ? undefined
+        : asProviderDataValue(part.input);
+      const buffered = toolJsonBuffer.get(id);
+      const json = buffered !== undefined && !isPlainObject(parsedInput) && !parsesAsJson(buffered)
+        ? buffered
+        : parsedInput !== undefined && parsedInput !== null
+          ? JSON.stringify(sanitizeToolInput(parsedInput, required))
+          : (buffered ?? '');
       if (json) {
         emit('content_block_delta', {
           type: 'content_block_delta',
@@ -1262,7 +1288,7 @@ export async function writeAnthropicStream(
       delta: {
         type: 'input_json_delta',
         partial_json: JSON.stringify(
-          sanitizeToolInput(asToolInput(part.input), required),
+          sanitizeToolInput(asProviderDataValue(part.input), required),
         ),
       },
     });
@@ -1529,10 +1555,10 @@ export async function generateAnthropicResponse(
         ),
       ),
       name: toolCall.toolName,
-      input: sanitizeToolInput(
-        asToolInput(toolCall.input),
+      input: representableToolInput(sanitizeToolInput(
+        asProviderDataValue(toolCall.input),
         requiredProps.get(toolCall.toolName),
-      ),
+      )),
     });
   }
   return {

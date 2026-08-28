@@ -209,7 +209,9 @@ export async function runOpenAiBrowserFlow(
     const code = error instanceof Error && 'code' in error ? error.code : undefined;
     if (code === 'EADDRINUSE') {
       throw new Error(
-        `Ports ${ports.join(' and ')} are in use - close any other OpenAI sign-in and try again.`,
+        `Ports ${ports.join(' and ')} are in use - browser sign-in needs one free. `
+        + 'Check for another OpenAI sign-in (for example, `codex login`), or any other process '
+        + 'holding them, then try again.',
         { cause: error },
       );
     }
@@ -224,7 +226,10 @@ export async function runOpenAiBrowserFlow(
     const params = await server.waitForCallback(options?.timeoutMs);
     if (params.error) throw new Error(`OpenAI sign-in failed: ${params.error}`);
     if (!params.code) throw new Error('OpenAI sign-in returned no authorization code');
-    if (params.state !== state) throw new Error('OpenAI sign-in returned a mismatched state - try again');
+    // The callback server rejects mismatched state. Keep this as defense in depth.
+    if (params.state !== state) {
+      throw new Error('OpenAI sign-in returned a mismatched state - try again');
+    }
     const tokens = await exchangeOpenAiAuthorizationCode(params.code, server.redirectUri, verifier);
     return { tokens, accountId: extractOpenAiAccountId(tokens) };
   } finally {

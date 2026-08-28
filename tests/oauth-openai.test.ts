@@ -176,6 +176,23 @@ describe('oauth/openai', () => {
         .rejects.toThrow(/OAuth timeout/);
       expect(global.fetch).not.toHaveBeenCalled();
     });
+
+    it('explains a timeout after ignoring a stale browser callback', async () => {
+      let resolveCallback!: (status: number) => void;
+      let rejectCallback!: (error: Error) => void;
+      const callback = new Promise<number>((resolve, reject) => {
+        resolveCallback = resolve;
+        rejectCallback = reject;
+      });
+      const flow = runOpenAiBrowserFlow(({ url }) => {
+        void hitCallback(url, () => 'code=stale&state=stale')
+          .then(resolveCallback, rejectCallback);
+      }, { ports: [0], timeoutMs: 50 });
+
+      await expect(callback).resolves.toBe(400);
+      await expect(flow).rejects.toThrow(/completed an older browser tab/);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
   });
 
   describe('runOpenAiDeviceCodeFlow', () => {
