@@ -945,12 +945,20 @@ export async function runPatchCommand(opts: {
   const desired = COMPATIBILITY_PATCH_CONFIG;
   const configHash = computePatchConfigHash(desired.config);
   const manifest = readPatchManifest();
-  const state = evaluatePatchState(manifest, {
+  let state = evaluatePatchState(manifest, {
     binaryPath,
     claudeVersion: version,
     configHash,
     binarySize: statSync(binaryPath).size,
   });
+
+  // The launch probe intentionally uses size as its cheap staleness signal.
+  // An explicit patch command is the slower integrity check: never accept the
+  // fast-path unless the live bytes still match the manifest.
+  if (state === 'current'
+    && (!manifest?.patchedSha256 || sha256File(binaryPath) !== manifest.patchedSha256)) {
+    state = 'stale-binary';
+  }
 
   if (state === 'current') {
     p.log.success(`claude ${version} already has the current compatibility patches — nothing to do.`);
@@ -991,34 +999,35 @@ export async function runPatchCommand(opts: {
 // ── Launch-time check ───────────────────────────────────────────────────────
 
 /**
- * Cheap patch-state probe for `clodex claude`:
- *  - TTY: offer to patch (y/N); declining continues the launch.
- *  - non-TTY (or agent stdout mode): one-line notice, never prompt, never block.
- *  - concurrent launches: the lock loser prints a notice and continues.
+ * Cheap patch-state gate for `clodex claude`:
+ *  - dry-run: never mutates or prompts because Claude will not be launched.
+ *  - TTY: offer to install a missing/stale required patch.
+ *  - non-TTY (or agent stdout mode): never prompt; reject an unsafe launch.
+ *  - any unsupported, declined, or failed required patch rejects the launch.
  */
-export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?: boolean } = {}): Promise<void> {
+export async function runLaunchPatchCheck(opts: {
+  agentStdout?: boolean;
+  dryRun?: boolean;
+  /** Test seam for the interactive patch command. */
+  patchCommand?: () => Promise<number>;
+} = {}): Promise<boolean> {
+  if (opts.dryRun) return true;
+
   try {
     const desired = COMPATIBILITY_PATCH_CONFIG;
 
     const target = resolveClaudeBinaryForPatch();
     if (!target.ok) {
-      // A patch check must never break a launch. "Not found" is silent (the user
-      // may not use the patcher at all); an unreadable version is a real problem
-      // worth one dim line, since it also blocks `clodex patch`.
-      if (target.reason === 'version-unknown' && !opts.agentStdout) {
-        console.error(pc.dim(`clodex: ${describePatchTargetFailure(target)}`));
-      }
-      return;
+      console.error(pc.red(`clodex: ${describePatchTargetFailure(target)}`));
+      return false;
     }
     const resolved = target;
     if (resolved.version !== SUPPORTED_CLAUDE_CODE_VERSION) {
-      if (!opts.agentStdout) {
-        console.error(pc.dim(
-          `clodex: Claude Code ${resolved.version} is unsupported; Clodex requires `
-          + `${SUPPORTED_CLAUDE_CODE_VERSION}. Patch check skipped.`,
-        ));
-      }
-      return;
+      console.error(pc.red(
+        `clodex: Claude Code ${resolved.version} is unsupported; Clodex requires `
+        + `${SUPPORTED_CLAUDE_CODE_VERSION}. Claude Code was not started.`,
+      ));
+      return false;
     }
 
     const configHash = computePatchConfigHash(desired.config);
@@ -1029,15 +1038,16 @@ export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?
       configHash,
       binarySize: statSync(resolved.binaryPath).size,
     });
-    if (state === 'current') return;
+    if (state === 'current') return true;
 
-    const interactive = !opts.dryRun && !opts.agentStdout
+    const interactive = !opts.agentStdout
       && process.stdin.isTTY && process.stdout.isTTY;
     if (!interactive) {
-      if (!opts.agentStdout) {
-        console.error(pc.dim(`clodex: claude binary is ${state === 'unpatched' ? 'not patched' : 'stale-patched'} — run \`clodex patch\`.`));
-      }
-      return;
+      console.error(pc.red(
+        `clodex: claude binary is ${state === 'unpatched' ? 'not patched' : 'stale-patched'}; `
+        + 'run `clodex patch` before starting Claude Code.',
+      ));
+      return false;
     }
 
     const answer = await p.confirm({
@@ -1046,11 +1056,18 @@ export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?
         : 'The Claude Code compatibility patch is stale. Re-patch now?',
       initialValue: false,
     });
-    if (p.isCancel(answer) || !answer) return;
+    if (p.isCancel(answer) || !answer) {
+      console.error(pc.red('clodex: required compatibility patches were declined; Claude Code was not started.'));
+      return false;
+    }
 
-    await runPatchCommand({});
+    const patchCommand = opts.patchCommand ?? (() => runPatchCommand({}));
+    return await patchCommand() === 0;
   } catch (err) {
-    // The patch check must never block a launch.
-    console.error(pc.dim(`clodex: patch check skipped (${err instanceof Error ? err.message : String(err)})`));
+    console.error(pc.red(
+      `clodex: required patch check failed (${err instanceof Error ? err.message : String(err)}); `
+      + 'Claude Code was not started.',
+    ));
+    return false;
   }
 }

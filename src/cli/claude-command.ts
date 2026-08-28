@@ -295,6 +295,7 @@ export async function runClaudeCommand(
     savePreferences({ claudeBridgeMode: 'endpoint' });
   }
 
-  await runLaunchPatchCheck({ agentStdout, dryRun: parsed.dryRun });
+  const patchReady = await runLaunchPatchCheck({ agentStdout, dryRun: parsed.dryRun });
+  if (!patchReady) return 1;
   return runClaudeDaemonEndpointCommand(parsed, claudeArgs, agentStdout, runtimePaths);
 }

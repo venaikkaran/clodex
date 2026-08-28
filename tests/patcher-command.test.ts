@@ -244,19 +244,116 @@ describe('runPatchCommand version resolution', () => {
     expect(backupFiles()).toEqual([]);
   });
 
-  it('keeps a launch alive when the version cannot be read', async () => {
+  it('blocks a launch when the version cannot be read', async () => {
     const real = installClaude('2.1.250');
     writeFileSync(real, 'not an executable at all');
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(runLaunchPatchCheck({})).resolves.toBeUndefined();
+    await expect(runLaunchPatchCheck({})).resolves.toBe(false);
 
     expect(stderr.mock.calls.join('\n')).toMatch(/Could not determine the version/);
     expect(readPatchManifest()).toBeNull();
   });
 });
 
+describe('runLaunchPatchCheck required patch gate', () => {
+  it('blocks an unsupported Claude Code version', async () => {
+    installClaude('2.1.249');
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(runLaunchPatchCheck({ agentStdout: true })).resolves.toBe(false);
+
+    expect(stderr.mock.calls.join('\n')).toMatch(/2\.1\.249 is unsupported/);
+    expect(hoisted.readContentCalls).toEqual([]);
+  });
+
+  it('blocks a non-interactive launch when the required patch is missing', async () => {
+    const real = installClaude('2.1.250');
+    const before = readFileSync(real);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(runLaunchPatchCheck({ agentStdout: true })).resolves.toBe(false);
+
+    expect(stderr.mock.calls.join('\n')).toMatch(/not patched.*run `clodex patch`/);
+    expect(readFileSync(real)).toEqual(before);
+    expect(hoisted.readContentCalls).toEqual([]);
+  });
+
+  it('does not inspect, prompt, or patch during a dry run', async () => {
+    const real = installClaude('2.1.250');
+    const before = readFileSync(real);
+    const confirm = vi.spyOn(p, 'confirm');
+
+    await expect(runLaunchPatchCheck({ dryRun: true })).resolves.toBe(true);
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(readFileSync(real)).toEqual(before);
+    expect(hoisted.readContentCalls).toEqual([]);
+  });
+
+  it('allows a current patch but blocks a stale patch', async () => {
+    const real = installClaude('2.1.250');
+    expect(await runPatchCommand({})).toBe(0);
+    const patchedBytes = readFileSync(real);
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(runLaunchPatchCheck({ agentStdout: true })).resolves.toBe(true);
+
+    writeFileSync(join(clodexHome, 'patch-state.json'), JSON.stringify({
+      ...readPatchManifest(),
+      configHash: 'stale-transform-set',
+    }));
+    await expect(runLaunchPatchCheck({ agentStdout: true })).resolves.toBe(false);
+
+    expect(stderr.mock.calls.join('\n')).toMatch(/stale-patched/);
+    expect(readFileSync(real)).toEqual(patchedBytes);
+  });
+
+  it('blocks the launch when an accepted required patch fails', async () => {
+    const real = installClaude('2.1.250');
+    const before = readFileSync(real);
+    const stdinIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    const stdoutIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+    vi.spyOn(p, 'confirm').mockResolvedValue(true);
+
+    try {
+      await expect(runLaunchPatchCheck({ patchCommand: async () => 1 })).resolves.toBe(false);
+    } finally {
+      if (stdinIsTTY) Object.defineProperty(process.stdin, 'isTTY', stdinIsTTY);
+      else Reflect.deleteProperty(process.stdin, 'isTTY');
+      if (stdoutIsTTY) Object.defineProperty(process.stdout, 'isTTY', stdoutIsTTY);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+    }
+
+    expect(readFileSync(real)).toEqual(before);
+    expect(readPatchManifest()).toBeNull();
+  });
+});
+
 describe('runPatchCommand pristine backup safety', () => {
+  it('hash-checks a current manifest and repairs same-size live corruption', async () => {
+    const real = installClaude('2.1.250');
+    expect(await runPatchCommand({})).toBe(0);
+    const patchedBytes = readFileSync(real);
+    const expectedSha = readPatchManifest()!.patchedSha256;
+    const extractionsAfterPatch = hoisted.readContentCalls.length;
+
+    const corrupted = Buffer.from(patchedBytes);
+    corrupted[corrupted.length - 1] ^= 1;
+    writeFileSync(real, corrupted, { mode: 0o755 });
+    expect(corrupted).toHaveLength(patchedBytes.length);
+    expect(versionOf(real)).toBe('2.1.250');
+    expect(sha256Of(real)).not.toBe(expectedSha);
+
+    expect(await runPatchCommand({})).toBe(0);
+
+    expect(readFileSync(real)).toEqual(patchedBytes);
+    expect(sha256Of(real)).toBe(expectedSha);
+    expect(hoisted.readContentCalls.length).toBeGreaterThan(extractionsAfterPatch);
+  });
+
   it('re-patches from the pristine backup instead of patching on top of a patch', async () => {
     const real = installClaude('2.1.250');
     const pristineBytes = readFileSync(real);
