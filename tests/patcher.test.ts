@@ -11,6 +11,7 @@ import {
   computePatchConfigHash,
   evaluatePatchState,
   getPatchManifestPath,
+  publishPristineRestore,
   reportRejectedModelAliases,
   summarizePatchResults,
   tryAcquirePatchLock,
@@ -571,6 +572,57 @@ describe('evaluatePatchState', () => {
       configHash: 'hash-1',
       binarySize: 9999,
     })).toBe('stale-binary');
+  });
+});
+
+describe('publishPristineRestore', () => {
+  it('leaves the live executable untouched when copying the candidate fails partway', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clodex-restore-copy-failure-'));
+    const backup = join(dir, 'backup');
+    const live = join(dir, 'claude');
+    const pristine = 'pristine executable';
+    const working = 'working patched executable';
+    writeFileSync(backup, pristine);
+    writeFileSync(live, working);
+    try {
+      expect(() => publishPristineRestore(
+        backup,
+        live,
+        createHash('sha256').update(pristine).digest('hex'),
+        '2.1.250',
+        {
+          copyFile: (_source, destination) => {
+            writeFileSync(destination, 'partial');
+            throw new Error('injected copy failure');
+          },
+        },
+      )).toThrow('injected copy failure');
+      expect(readFileSync(live, 'utf8')).toBe(working);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the live executable untouched when candidate verification fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clodex-restore-verification-failure-'));
+    const backup = join(dir, 'backup');
+    const live = join(dir, 'claude');
+    const pristine = 'pristine executable';
+    const working = 'working patched executable';
+    writeFileSync(backup, pristine);
+    writeFileSync(live, working);
+    try {
+      expect(() => publishPristineRestore(
+        backup,
+        live,
+        createHash('sha256').update(pristine).digest('hex'),
+        '2.1.250',
+        { probeVersion: () => '2.1.249' },
+      )).toThrow(/does not run as claude 2\.1\.250/);
+      expect(readFileSync(live, 'utf8')).toBe(working);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

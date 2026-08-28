@@ -43,9 +43,11 @@ import { loadRegistry } from '../registry/io.js';
 import { findModelsDevModel } from '../registry/models-dev.js';
 import { findClaudeBinary, getClaudeVersionForBinary } from '../runtime/launch.js';
 import {
+  captureMachOSignatureMetadata,
   resignMachOBinary,
   restoreEntryModuleName,
   shimEntryModuleName,
+  type MachOSignatureMetadata,
 } from '../bun-entry-module.js';
 import {
   applyBundleWritePlan,
@@ -566,6 +568,50 @@ function describePoisonedPristineSource(backupPath: string, version: string): st
     + `Delete ${backupPath}, reinstall Claude Code, then run \`clodex patch\`.`;
 }
 
+interface RestorePublicationOps {
+  copyFile: typeof copyFileSync;
+  rename: typeof renameSync;
+  sha256: typeof sha256File;
+  probeVersion: typeof getClaudeVersionForBinary;
+}
+
+/** Verify a sibling candidate completely before atomically replacing the live executable. */
+export function publishPristineRestore(
+  backupPath: string,
+  binaryPath: string,
+  pristineSha256: string,
+  version: string,
+  overrides: Partial<RestorePublicationOps> = {},
+): void {
+  const ops: RestorePublicationOps = {
+    copyFile: copyFileSync,
+    rename: renameSync,
+    sha256: sha256File,
+    probeVersion: getClaudeVersionForBinary,
+    ...overrides,
+  };
+  const candidateDir = mkdtempSync(join(dirname(binaryPath), '.clodex-restore-'));
+  const candidatePath = join(candidateDir, basename(binaryPath));
+  try {
+    ops.copyFile(backupPath, candidatePath);
+    const candidateSha256 = ops.sha256(candidatePath);
+    if (candidateSha256 !== pristineSha256) {
+      throw new Error(
+        `restore candidate hash mismatch: expected ${pristineSha256}, got ${candidateSha256}`,
+      );
+    }
+    const candidateVersion = ops.probeVersion(candidatePath);
+    if (candidateVersion !== version) {
+      throw new Error(
+        `restore candidate does not run as claude ${version}; found ${candidateVersion ?? 'no version'}`,
+      );
+    }
+    ops.rename(candidatePath, binaryPath);
+  } finally {
+    rmSync(candidateDir, { recursive: true, force: true });
+  }
+}
+
 export async function applyPatch(
   binaryPath: string,
   version: string,
@@ -599,8 +645,14 @@ export async function applyPatch(
     const candidatePath = join(candidateDir, basename(binaryPath));
     const seedCandidate = async (
       from: string,
-    ): Promise<{ installation: Installation; source: string; bundle: ClaudeBundle | null }> => {
+    ): Promise<{
+      installation: Installation;
+      source: string;
+      bundle: ClaudeBundle | null;
+      signature: MachOSignatureMetadata | null;
+    }> => {
       copyFileSync(from, candidatePath);
+      const signature = captureMachOSignatureMetadata(candidatePath);
       const shim = shimEntryModuleName(candidatePath);
       const installation = await tryDetectInstallation({ path: candidatePath });
       const bundle = readClaudeBundle(candidatePath);
@@ -611,8 +663,13 @@ export async function applyPatch(
         );
       }
       const source = bundle ? bundle.source : await readContent(installation);
-      if (shim) restoreEntryModuleName(candidatePath, shim, { resign: false });
-      return { installation, source, bundle };
+      if (shim) restoreEntryModuleName(candidatePath, shim);
+      return {
+        installation,
+        source,
+        bundle,
+        signature,
+      };
     };
 
     const facts: PristineFacts = collectPristineFacts({
@@ -626,6 +683,7 @@ export async function applyPatch(
       installation: Installation;
       source: string;
       bundle: ClaudeBundle | null;
+      signature: MachOSignatureMetadata | null;
     } | null = null;
     let plan: ResolvedPristinePlan;
     if (initial.action === 'inspect') {
@@ -730,8 +788,12 @@ export async function applyPatch(
     } else {
       await writeContent(loaded.installation, patched.content);
     }
-    if (writeShim) restoreEntryModuleName(candidatePath, writeShim, { resign: true });
-    else if (publishedBlob) resignMachOBinary(candidatePath);
+    if (writeShim) {
+      restoreEntryModuleName(candidatePath, writeShim);
+      resignMachOBinary(candidatePath, loaded.signature);
+    } else if (publishedBlob) {
+      resignMachOBinary(candidatePath, loaded.signature);
+    }
     patchedSize = statSync(candidatePath).size;
     patchedSha256 = sha256File(candidatePath);
     renameSync(candidatePath, binaryPath);
@@ -834,7 +896,19 @@ function runRestoreCommand(target: ClaudePatchTarget): number {
     p.log.error(verified.message);
     return 1;
   }
-  copyFileSync(plan.backupPath, binaryPath);
+  try {
+    publishPristineRestore(
+      plan.backupPath,
+      binaryPath,
+      plan.pristineSha256,
+      version,
+    );
+  } catch (error) {
+    p.log.error(
+      `Could not restore ${binaryPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return 1;
+  }
   try {
     unlinkSync(getPatchManifestPath());
   } catch {

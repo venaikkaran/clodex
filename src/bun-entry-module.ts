@@ -27,8 +27,16 @@
 //
 // See .claude/docs/patcher.md and .claude/docs/claude-code-internals.md.
 
-import { closeSync, openSync, readSync, statSync, writeSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import {
+  closeSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 /** Terminates the Bun data blob in every container format Bun emits. */
 const BUN_TRAILER = Buffer.from('\n---- Bun! ----\n');
@@ -98,6 +106,13 @@ export interface EntryModuleShim {
   original: string;
   /** The identical-length stand-in tweakcc recognizes. */
   marker: string;
+}
+
+/** Security-relevant metadata that can be retained by an ad-hoc replacement signature. */
+export interface MachOSignatureMetadata {
+  identifier: string;
+  entitlements?: Buffer;
+  hardenedRuntime: boolean;
 }
 
 /**
@@ -498,21 +513,14 @@ export function shimEntryModuleName(path: string): EntryModuleShim | null {
  * The name is re-located rather than written at `shim.offset`, because repacking
  * rebuilds the blob and moves it.
  *
- * `resign` re-applies an ad-hoc Mach-O signature, which the write invalidates.
- * Pass it after a repack, where the binary would otherwise be unrunnable — and
- * failing here (candidate discarded, install untouched) beats publishing a binary
- * that will not start. Pass `false` when the restore returns a file to bytes that
- * were already validly signed, because re-signing REPLACES Claude Code's own
- * signature and the result is no longer byte-identical to the pristine install —
- * which would silently corrupt a content-addressed pristine backup taken from it.
+ * This does not sign. The caller either restores the original signed bytes or, after
+ * repacking, signs once with metadata captured before the original signature was removed.
  */
 export function restoreEntryModuleName(
   path: string,
   shim: EntryModuleShim,
-  { resign }: { resign: boolean },
 ): void {
   const fd = openSync(path, 'r+');
-  let machO: boolean;
   try {
     const parsed = readBunModuleNames(fd, statSync(path).size);
     const offset = parsed?.offsets[parsed.entryPointId];
@@ -524,11 +532,51 @@ export function restoreEntryModuleName(
     }
     writeNameBytes(fd, shim.original, offset);
     restoreEveryStandIn(fd, statSync(path).size, shim);
-    machO = resign;
   } finally {
     closeSync(fd);
   }
-  if (machO) resignMachOBinary(path);
+}
+
+/** Capture metadata before tweakcc removes the original Mach-O signature. */
+export function captureMachOSignatureMetadata(path: string): MachOSignatureMetadata | null {
+  if (process.platform !== 'darwin') return null;
+  const fd = openSync(path, 'r');
+  try {
+    if (!isMachO(fd)) return null;
+  } finally {
+    closeSync(fd);
+  }
+
+  const details = spawnSync('/usr/bin/codesign', ['-d', '--verbose=4', path], {
+    encoding: 'utf8',
+  });
+  if (details.status !== 0) {
+    throw new Error(`could not read the code signature metadata of ${path}`);
+  }
+  const diagnostic = `${details.stdout}\n${details.stderr}`;
+  const identifier = /^Identifier=(.+)$/m.exec(diagnostic)?.[1]?.trim();
+  if (!identifier) throw new Error(`the code signature of ${path} has no identifier`);
+  const entitlementsResult = spawnSync(
+    '/usr/bin/codesign',
+    ['-d', '--entitlements', ':-', path],
+    { encoding: 'buffer' },
+  );
+  if (entitlementsResult.status !== 0) {
+    throw new Error(`could not read the code-signing entitlements of ${path}`);
+  }
+  if (entitlementsResult.stdout.length > 0
+    && !entitlementsResult.stdout.includes(Buffer.from('<plist'))) {
+    throw new Error(`codesign returned malformed entitlements for ${path}`);
+  }
+  const entitlements = entitlementsResult.stdout.length > 0
+    ? Buffer.from(entitlementsResult.stdout)
+    : undefined;
+  const metadata: MachOSignatureMetadata = {
+    identifier,
+    hardenedRuntime: /flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)/i.test(diagnostic),
+  };
+  if (entitlements) metadata.entitlements = entitlements;
+  return metadata;
 }
 
 /**
@@ -538,7 +586,10 @@ export function restoreEntryModuleName(
  * Call this after ANY byte written past tweakcc's repack — the repack signs on its way out, so an
  * edit after it leaves a binary macOS refuses to start.
  */
-export function resignMachOBinary(path: string): void {
+export function resignMachOBinary(
+  path: string,
+  metadata: MachOSignatureMetadata | null = null,
+): void {
   const fd = openSync(path, 'r');
   let machO: boolean;
   try {
@@ -546,7 +597,37 @@ export function resignMachOBinary(path: string): void {
   } finally {
     closeSync(fd);
   }
-  if (machO && process.platform === 'darwin') {
-    execFileSync('codesign', ['-s', '-', '-f', path], { stdio: 'ignore' });
+  if (!machO || process.platform !== 'darwin') return;
+
+  const args = ['-s', '-', '-f'];
+  if (metadata) args.push('--identifier', metadata.identifier);
+  if (metadata?.hardenedRuntime) args.push('--options', 'runtime');
+  const entitlements = metadata?.entitlements;
+  const entitlementsPath = entitlements
+    ? `${path}.clodex-entitlements-${process.pid}-${Date.now().toString(36)}`
+    : null;
+  try {
+    if (entitlementsPath && entitlements) {
+      writeFileSync(entitlementsPath, entitlements, { mode: 0o600 });
+      args.push('--entitlements', entitlementsPath);
+    }
+    args.push(path);
+    execFileSync('/usr/bin/codesign', args, { stdio: 'ignore' });
+    execFileSync('/usr/bin/codesign', ['--verify', '--strict', path], { stdio: 'ignore' });
+    if (metadata) {
+      const signed = captureMachOSignatureMetadata(path);
+      if (!signed
+        || signed.identifier !== metadata.identifier
+        || signed.hardenedRuntime !== metadata.hardenedRuntime
+        || normalizedEntitlements(signed.entitlements) !== normalizedEntitlements(metadata.entitlements)) {
+        throw new Error(`the replacement signature of ${path} did not preserve its security metadata`);
+      }
+    }
+  } finally {
+    if (entitlementsPath) rmSync(entitlementsPath, { force: true });
   }
+}
+
+function normalizedEntitlements(value: Buffer | undefined): string {
+  return value?.toString('utf8').replace(/>\s+</g, '><').trim() ?? '';
 }
