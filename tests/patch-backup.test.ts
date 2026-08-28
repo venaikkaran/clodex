@@ -108,9 +108,8 @@ describe('isPatchedClaudeSource', () => {
     'function NV(){return"Opus 5"}',
     'const fastDialog={subtitle:`High-speed mode for ${fastLabel}. Draws from usage credits at a higher rate. Separate rate limits apply.`};',
     'function LV(e){let t=sn("flagSettings")?.fastMode===!0;if(Rn()&&pfr()&&!t)return"sdk_opt_in_required";return null}',
-    // The required effort sites (PATCH 8a/8b/8c/8d/9). Every binary current clodex
-    // publishes carries their `ccpatch` comments, which is why those alone are
-    // strong enough to be the blocking signal.
+    // Legacy effort anchors remain in this fixture so older patch markers can
+    // still be recognized during backup migration tests.
     'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return!1}',
     'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return!1}',
     'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return!1}',

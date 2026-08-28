@@ -19,7 +19,6 @@ import {
 import {
   applyClodexPatches,
   PATCH_TRANSFORMS_VERSION,
-  PatchApplyError,
   type PatchScriptModelConfig,
 } from '../src/patcher/transforms.js';
 import { createHoisted, type JsonObject } from './test-helpers.js';
@@ -496,8 +495,8 @@ describe('PATCH_TRANSFORMS_VERSION', () => {
     ).replace(/\r\n/g, '\n');
     const digest = createHash('sha256').update(source).digest('hex');
     expect({ version: PATCH_TRANSFORMS_VERSION, digest }).toEqual({
-      version: 16,
-      digest: '30d148fb160429552d8c11ee93e38920634f34f1a93a0ab1b5c3e21ce205cd64',
+      version: 17,
+      digest: '4809563b558875066e097f7ec1948c703540fe564c38da42bf5f113cf8a4978a',
     });
   });
 });
@@ -627,61 +626,6 @@ describe('tryAcquirePatchLock', () => {
   });
 });
 
-describe('applyClodexPatches input validation', () => {
-  it('rejects an empty model config', () => {
-    expect(() => applyClodexPatches('var x = 1;', {})).toThrow(/MODEL_CONFIG is empty/);
-  });
-
-  it('rejects unsafe aliases', () => {
-    expect(() => applyClodexPatches('var x = 1;', {
-      'clodex:openai:model': { alias: 'Bad Alias!' },
-    })).toThrow(/not a safe lowercase alias/);
-  });
-
-  it('rejects reserved aliases', () => {
-    expect(() => applyClodexPatches('var x = 1;', {
-      'clodex:openai:model': { alias: 'sonnet' },
-    })).toThrow(/reserved alias/);
-  });
-
-  it('rejects an explicit context on a [1m]-suffixed id (the suffix already forces 1M)', () => {
-    expect(() => applyClodexPatches('var x = 1;', {
-      'clodex:openai:model[1m]': { context: 1_000_000 },
-    })).toThrow(/keeps the \[1m\] suffix/);
-  });
-
-  it.each([
-    {
-      levels: ['low', 'high'],
-      defaultLevel: 'high',
-    },
-    {
-      levels: ['low', 'medium', 'high'],
-      defaultLevel: 'max',
-    },
-  ])('rejects effort metadata outside the native client contract', effort => {
-    expect(() => applyClodexPatches('var x = 1;', {
-      'clodex:openai:model': { effort },
-    })).toThrow(/must include low, medium, and high with a native default/);
-  });
-
-  it('throws PatchApplyError carrying per-site results when a required anchor is missing', () => {
-    let caught: unknown;
-    try {
-      applyClodexPatches('var x = 1;', { 'clodex:openai:model': { alias: 'mm' } });
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeInstanceOf(PatchApplyError);
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    expect((caught as Error).message).toContain('required patch failed: PATCH 1');
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    expect((caught as PatchApplyError).results).toEqual([
-      { status: 'FAIL', name: 'PATCH 1: Agent tool model enum', extra: 'anchor not found' },
-    ]);
-  });
-});
-
 describe('summarizePatchResults', () => {
   it('formats per-site lines plus the applied/skipped/failed summary', () => {
     expect(summarizePatchResults([
@@ -757,7 +701,7 @@ function priorPatchManifest(binaryPath: string, backupPath: string): PatchManife
 }
 
 describe('applyPatch', () => {
-  it('does not write the binary or a current manifest when effort anchors fail', async () => {
+  it('does not write the binary or a current manifest when a required anchor fails', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'clodex-effort-anchor-failure-'));
     const binaryPath = join(dir, 'claude');
     const previousAppHome = process.env.CLODEX_HOME;
@@ -780,10 +724,9 @@ describe('applyPatch', () => {
         };
       },
     );
-    tweakccMocks.readContent.mockResolvedValue({
-      content: CLAUDE_CORE_FIXTURE,
-      clearBytecode: false,
-    });
+    tweakccMocks.readContent.mockResolvedValue(
+      CLAUDE_CORE_FIXTURE.replace('function uMu(e,t,r,n=t,o)', 'function uMu(e,t,r,n,o)'),
+    );
 
     try {
       const outcome = await applyPatch(
@@ -806,12 +749,9 @@ describe('applyPatch', () => {
       );
 
       expect(outcome.ok).toBe(false);
-      expect(outcome.message).toContain('required effort patches failed');
+      expect(outcome.message).toContain('required patch failed: PATCH X2');
       expect(outcome.detailLines).toContain(
-        'clodex patch: FAILED patches: PATCH 8a: effort capability; '
-          + 'PATCH 8b: xhigh effort capability; '
-          + 'PATCH 8c: max effort capability; '
-          + 'PATCH 8d: daemon effort policy boundary; PATCH 9: default effort',
+        'clodex patch: FAILED patches: PATCH X2: native context guard',
       );
       expect(tweakccMocks.writeContent).not.toHaveBeenCalled();
       expect(readFileSync(binaryPath, 'utf8')).toBe('pristine-native');
@@ -854,10 +794,9 @@ describe('applyPatch', () => {
         };
       },
     );
-    tweakccMocks.readContent.mockResolvedValue({
-      content: CLAUDE_CORE_FIXTURE,
-      clearBytecode: false,
-    });
+    tweakccMocks.readContent.mockResolvedValue(
+      CLAUDE_CORE_FIXTURE.replace('function uMu(e,t,r,n=t,o)', 'function uMu(e,t,r,n,o)'),
+    );
 
     try {
       const outcome = await applyPatch(
@@ -880,7 +819,7 @@ describe('applyPatch', () => {
       );
 
       expect(outcome.ok).toBe(false);
-      expect(outcome.message).toContain('required effort patches failed');
+      expect(outcome.message).toContain('required patch failed: PATCH X2');
       expect(tweakccMocks.writeContent).not.toHaveBeenCalled();
       expect(readFileSync(binaryPath, 'utf8')).toBe('previously-patched-native');
       expect(readFileSync(pristinePath, 'utf8')).toBe('pristine-native');
@@ -920,10 +859,7 @@ describe('applyPatch', () => {
         kind: 'native',
       }),
     );
-    tweakccMocks.readContent.mockResolvedValue({
-      content: CLAUDE_FIXTURE,
-      clearBytecode: false,
-    });
+    tweakccMocks.readContent.mockResolvedValue(CLAUDE_CORE_FIXTURE);
     tweakccMocks.writeContent.mockRejectedValue(new Error('candidate repack failed'));
 
     try {
@@ -987,17 +923,12 @@ describe('applyPatch', () => {
         kind: 'native',
       }),
     );
-    tweakccMocks.readContent.mockResolvedValue({
-      content: CLAUDE_FIXTURE,
-      clearBytecode: true,
-    });
+    tweakccMocks.readContent.mockResolvedValue(CLAUDE_CORE_FIXTURE);
     tweakccMocks.writeContent.mockImplementation(
       async (
         { path }: { path: string },
         _content: string,
-        clearBytecode: boolean,
       ) => {
-        expect(clearBytecode).toBe(true);
         writeFileSync(path, replacement);
       },
     );
@@ -1048,1036 +979,62 @@ describe('applyPatch', () => {
   });
 });
 
-const CLAUDE_FIXTURE = [
-  CLAUDE_CORE_FIXTURE,
-  'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return!1}',
-  'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return!1}',
-  'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return!1}',
-  'function clampEffort(e,t){let r=e;if(typeof r==="string"&&isEffort(r))r=orgLimit(r,t);if(r==="max"&&!supportsMax(t))r="high";if(r==="xhigh"&&!supportsXhigh(t))r="high";return r}',
-  'function ait(e){return ww(lo(e))?.default_effort??"high"}',
-].join('\n');
+describe('minimal Claude compatibility transforms', () => {
+  it('patches only the native context guard and child network environment', () => {
+    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, {});
 
-const CLAUDE_PROXY_EFFORT_FIXTURE = [
-  CLAUDE_CORE_FIXTURE,
-  'function OI(e){if(SNr(e))return!1;let t=Ede(e,"effort");if(t!==void 0)return t;return proxyMode(e)}',
-  'function I_e(e){if(SNr(e))return!1;let t=Ede(e,"xhigh_effort");if(t!==void 0)return t;return proxyMode(e)}',
-  'function eqe(e){if(SNr(e))return!1;let t=Ede(e,"max_effort");if(t!==void 0)return t;return proxyMode(e)}',
-  'function clampEffort(e,t){let r=e;if(typeof r==="string"&&isEffort(r))r=orgLimit(r,t);if(r==="max"&&!supportsMax(t))r="high";if(r==="xhigh"&&!supportsXhigh(t))r="high";return r}',
-  'function ait(e){return ww(lo(e))?.default_effort??"high"}',
-].join('\n');
+    expect(patched.results).toEqual([
+      { status: 'OK', name: 'PATCH X2: native context guard' },
+      { status: 'OK', name: 'PATCH 10: child network environment' },
+    ]);
+    expect(patched.content).toContain('/*clodex:native-context-guard*/');
+    expect(patched.content).toContain('/*ccpatch:child-network-env*/');
+    expect(patched.content).toContain('.enum(["sonnet","opus","haiku","fable"])');
 
-function runPatchScript(config: Parameters<typeof applyClodexPatches>[1], source = CLAUDE_FIXTURE): string {
-  return applyClodexPatches(source, config).content;
-}
-
-function executeContextClassification(
-  source: string,
-  modelId: string,
-  options: { nativeKnown?: boolean; owner?: boolean } = {},
-): string {
-  const declaration = source
-    .split('\n')
-    .find(line => line.startsWith('function aY('));
-  expect(declaration).toBeDefined();
-  const previousOwner = process.env.CLODEX_NATIVE_CONTEXT_OWNER;
-  const previousWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-  if (options.owner) process.env.CLODEX_NATIVE_CONTEXT_OWNER = '1';
-  else delete process.env.CLODEX_NATIVE_CONTEXT_OWNER;
-  delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-  try {
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const classify = Function(
-      'Mv', 'lo', 'JE', 'UNe', 'Tfo', 'Nds', 'mL', 'q', 'o5S', 'gUr', 'wht',
-      `${declaration};return aY;`,
-    )(
-      () => undefined,
-      (id: string) => id.toLowerCase(),
-      () => 200_000,
-      () => ({ status: 'invalid' }),
-      0,
-      0,
-      () => true,
-      { CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: false },
-      () => false,
-      () => false,
-      () => options.nativeKnown === true,
-    ) as (id: string) => { source: string };
-    return classify(modelId).source;
-  } finally {
-    if (previousOwner === undefined) delete process.env.CLODEX_NATIVE_CONTEXT_OWNER;
-    else process.env.CLODEX_NATIVE_CONTEXT_OWNER = previousOwner;
-    if (previousWindow === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = previousWindow;
-  }
-}
-
-function executeUnknownModelWarning(source: string, modelId: string): string[] {
-  const declaration = source
-    .split('\n')
-    .find(line => line.startsWith('function Wes('));
-  expect(declaration).toBeDefined();
-  const warnings: string[] = [];
-  // SAFETY: The test fixture defines the asserted runtime shape.
-  const warn = Function(
-    'gUr', 'fd', 'm0', 'wht', 'N', 'gu', '_Y', 'Re', 'Dft', 'zn', 'q',
-    'xXe', 'E', 'Ae', 'Ei', 'Cn',
-    `${declaration};return Wes;`,
-  )(
-    () => false,
-    (id: string) => id.replace(/\[(?:1|2)m\]$/i, ''),
-    () => ({ claim: () => true }),
-    () => false,
-    () => undefined,
-    (id: string) => id,
-    (sourceName: string) => sourceName,
-    JSON.stringify,
-    /$^/,
-    () => false,
-    { CLAUDE_CODE_SESSION_KIND: 'cli' },
-    (message: string) => warnings.push(message.trim()),
-    (message: string) => warnings.push(message),
-    () => undefined,
-    (error: Error) => error,
-    (error: Error) => error,
-  ) as (id: string, querySource: string) => void;
-  warn(modelId, 'sdk');
-  return warnings;
-}
-
-type CapabilityFunctionName = 'OI' | 'I_e' | 'eqe';
-
-function executeCapability(
-  source: string,
-  functionName: CapabilityFunctionName,
-  modelId: string,
-  nativeFallback: boolean,
-  denied = false,
-): boolean {
-  const declaration = source
-    .split('\n')
-    .find(line => line.startsWith(`function ${functionName}(`));
-  expect(declaration).toBeDefined();
-  // SAFETY: The test fixture defines the asserted runtime shape.
-  const capability = Function(
-    'SNr',
-    'Ede',
-    'proxyMode',
-    `${declaration};return ${functionName};`,
-  )(
-    () => denied,
-    () => undefined,
-    () => nativeFallback,
-  ) as (id: string) => boolean;
-  return capability(modelId);
-}
-
-function executeEffortClamp(
-  source: string,
-  requested: string,
-  options: {
-    requireServer?: boolean;
-    supportedMax?: boolean;
-    supportedXhigh?: boolean;
-    orgLimit?: (effort: string) => string;
-  } = {},
-): string {
-  const declaration = source
-    .split('\n')
-    .find(line => line.startsWith('function clampEffort('));
-  expect(declaration).toBeDefined();
-  const previousRequireServer = process.env.CLODEX_REQUIRE_SERVER;
-  if (options.requireServer) process.env.CLODEX_REQUIRE_SERVER = '1';
-  else delete process.env.CLODEX_REQUIRE_SERVER;
-
-  try {
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const clamp = Function(
-      'isEffort',
-      'orgLimit',
-      'supportsMax',
-      'supportsXhigh',
-      `${declaration};return clampEffort;`,
-    )(
-      () => true,
-      options.orgLimit ?? ((effort: string) => effort),
-      () => options.supportedMax ?? false,
-      () => options.supportedXhigh ?? false,
-    ) as (effort: string, model: string) => string;
-    return clamp(requested, 'test-model');
-  } finally {
-    if (previousRequireServer === undefined) delete process.env.CLODEX_REQUIRE_SERVER;
-    else process.env.CLODEX_REQUIRE_SERVER = previousRequireServer;
-  }
-}
-
-function executeDefaultEffort(
-  source: string,
-  modelId: string,
-  nativeDefault: string,
-): string {
-  const declaration = source
-    .split('\n')
-    .find(line => line.startsWith('function ait('));
-  expect(declaration).toBeDefined();
-  // SAFETY: The test fixture defines the asserted runtime shape.
-  const defaultEffort = Function(
-    'lo',
-    'ww',
-    `${declaration};return ait;`,
-  )(
-    (id: string) => id,
-    () => ({ default_effort: nativeDefault }),
-  ) as (id: string) => string;
-  return defaultEffort(modelId);
-}
-
-const CAPABILITY_GATES: Array<{
-  name: string;
-  functionName: CapabilityFunctionName;
-}> = [
-  { name: 'base effort', functionName: 'OI' },
-  { name: 'xhigh effort', functionName: 'I_e' },
-  { name: 'max effort', functionName: 'eqe' },
-];
-
-const config = {
-    'clodex:openai-oauth:gpt-5.6-sol': {
-      alias: 'sol',
-      context: 272_000,
-      display: 'GPT-5.6 Sol (OpenAI (ChatGPT))',
-      effort: {
-        levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-        defaultLevel: 'medium',
-      },
-    },
-    'clodex:openai:mystery': { context: 128_000, display: 'Mystery (OpenAI)' },
-  };
-
-  const capabilityConfig = {
-    'clodex:openai:gpt-5.5': {
-      alias: 'standard',
-      effort: {
-        levels: ['low', 'medium', 'high'],
-        defaultLevel: 'high',
-      },
-    },
-    'clodex:openai:gpt-5.6-sol': {
-      alias: 'extended',
-      effort: {
-        levels: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultLevel: 'high',
-      },
-    },
-    'clodex:openai:no-effort': {
-      alias: 'disabled',
-    },
-  };
-
-  function runCapabilityPatch(): string {
-    return runPatchScript(capabilityConfig, CLAUDE_PROXY_EFFORT_FIXTURE);
-  }
-
-  it('injects the ALIAS — not the canonical id — as the model identity', () => {
-    const out = runPatchScript(config);
-
-    // PATCH 1: Agent-tool zod enum (the same enum agent/skill `model:` frontmatter
-    // is validated against) gets "sol", never the canonical id.
-    expect(out).toContain('.enum(["sonnet","opus","haiku","fable","sol","clodex:openai:mystery"]).optional().describe(');
-    // PATCH 3: known-alias validator list.
-    expect(out).toContain('["sonnet","opus","haiku","fable","opusplan","sol","clodex:openai:mystery"]');
-    // The aliased model's canonical id never appears as an identity in either
-    // list (it survives only as an extra key in the context table).
-    expect(out).not.toMatch(/\.enum\(\[[^\]]*gpt-5\.6-sol/);
-    expect(out).not.toMatch(/KNOWN=\[[^\]]*gpt-5\.6-sol/);
+    expect(applyClodexPatches(patched.content, {}).results).toEqual([
+      { status: 'SKIP', name: 'PATCH X2: native context guard', extra: 'already patched' },
+      { status: 'SKIP', name: 'PATCH 10: child network environment', extra: 'already patched' },
+    ]);
   });
 
-  it('patches every alias that shares one model target', () => {
-    const shared = {
-      'clodex:openai-oauth:gpt-5.6-sol': {
-        aliases: ['sol', 'work', 'review'],
-        context: 272_000,
-        display: 'GPT-5.6 Sol (OpenAI (ChatGPT))',
-        effort: {
-          levels: ['low', 'medium', 'high', 'xhigh', 'max'],
-          defaultLevel: 'high',
+  it('bypasses Claude local blocking only when Clodex owns native context', () => {
+    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, {}).content;
+    const source = patched.split('\n').find(line => line.startsWith('function uMu('))!;
+    // SAFETY: The fixture defines the exact callable signature evaluated here.
+    const guard = Function('Sfo', `${source};return uMu;`)(
+      () => 100_000,
+    ) as (usage: number, window: number, options: { enabled: boolean }) => { level: string };
+    const previous = process.env.CLODEX_NATIVE_CONTEXT_OWNER;
+    try {
+      delete process.env.CLODEX_NATIVE_CONTEXT_OWNER;
+      expect(guard(99_000, 100_000, { enabled: false }).level).toBe('blocked');
+      process.env.CLODEX_NATIVE_CONTEXT_OWNER = '1';
+      expect(guard(99_000, 100_000, { enabled: false })).toEqual({ level: 'ok', pctLeft: 100 });
+    } finally {
+      if (previous === undefined) delete process.env.CLODEX_NATIVE_CONTEXT_OWNER;
+      else process.env.CLODEX_NATIVE_CONTEXT_OWNER = previous;
+    }
+  });
+
+  it('restores the pre-Clodex proxy values for child commands', () => {
+    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, {}).content;
+    const source = patched.split('\n').find(line => line.startsWith('function childEnv('))!;
+    // SAFETY: The fixture defines childEnv and the two dependencies supplied here.
+    const childEnv = Function('isRemote', 'process', `${source};return childEnv;`)(
+      () => false,
+      {
+        env: {
+          HTTPS_PROXY: 'http://127.0.0.1:17644',
+          CLAUDE_CODE_CLODEX_NETWORK_ENV: JSON.stringify({
+            version: 1,
+            original: { HTTPS_PROXY: null },
+            injected: { HTTPS_PROXY: 'http://127.0.0.1:17644' },
+          }),
         },
       },
-    };
-    const out = runPatchScript(shared);
+    ) as () => Record<string, string>;
 
-    expect(out).toContain('.enum(["sonnet","opus","haiku","fable","sol","work","review"])');
-    for (const alias of shared['clodex:openai-oauth:gpt-5.6-sol'].aliases) {
-      expect(out).toContain(`case"${alias}":return "${alias}";`);
-      expect(out).toContain(`value:"${alias}"`);
-      expect(executeContextClassification(out, alias)).not.toBe('unknown-model');
-      expect(executeUnknownModelWarning(out, alias)).toEqual([]);
-      expect(executeCapability(out, 'eqe', alias, false)).toBe(true);
-      expect(executeDefaultEffort(out, alias, 'medium')).toBe('high');
-    }
+    expect(childEnv()).not.toHaveProperty('HTTPS_PROXY');
+    expect(childEnv()).not.toHaveProperty('CLAUDE_CODE_CLODEX_NETWORK_ENV');
   });
-
-  it('patches minified enum helper syntax without rewriting the helper', () => {
-    const source = CLAUDE_FIXTURE.replace(
-      '.enum(["sonnet","opus","haiku","fable"])',
-      'xr(["sonnet","opus","haiku","fable"])',
-    );
-
-    const out = runPatchScript(config, source);
-
-    expect(out).toContain('xr(["sonnet","opus","haiku","fable","sol","clodex:openai:mystery"])');
-    expect(out).not.toContain('.enum(["sonnet","opus","haiku","fable","sol","clodex:openai:mystery"])');
-  });
-
-  it('keeps native Clodex ownership ahead of unknown-model enforcement', () => {
-    const out = runPatchScript(config);
-    const owner = out.indexOf('/*clodex:native-context-window*/');
-    const upstreamEnforcement = out.indexOf('CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT');
-
-    expect(owner).toBeGreaterThan(-1);
-    expect(upstreamEnforcement).toBeGreaterThan(owner);
-    expect(out).toContain(
-      'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{window:o,configured:o,source:"owner"};',
-    );
-    expect(executeContextClassification(out, 'not-a-real-model', { owner: true })).toBe('owner');
-  });
-
-  it('recognizes only configured identities with a known context window', () => {
-    const out = runPatchScript(config);
-
-    expect(executeContextClassification(out, 'sol')).toBe('auto');
-    expect(executeContextClassification(out, 'clodex:openai-oauth:gpt-5.6-sol')).toBe('auto');
-    expect(executeContextClassification(out, 'clodex:openai:mystery')).toBe('auto');
-    expect(executeContextClassification(out, 'claude-native', { nativeKnown: true })).toBe('auto');
-    expect(executeContextClassification(out, 'not-a-real-model')).toBe('unknown-model');
-  });
-
-  it('recognizes configured 200k models but not configured models with unknown windows', () => {
-    const out = runPatchScript({
-      'clodex:openai:known-200k': { alias: 'known200', context: 200_000 },
-      'clodex:openai:unknown-window': { alias: 'unknownwindow' },
-    });
-
-    expect(executeContextClassification(out, 'known200')).toBe('auto');
-    expect(executeContextClassification(out, 'clodex:openai:known-200k')).toBe('auto');
-    expect(executeContextClassification(out, 'unknownwindow')).toBe('unknown-model');
-    expect(executeContextClassification(out, 'clodex:openai:unknown-window')).toBe('unknown-model');
-  });
-
-  it('suppresses the live warning only for configured Clodex model identities', () => {
-    const out = runPatchScript(config);
-
-    expect(executeUnknownModelWarning(out, 'sol')).toEqual([]);
-    expect(executeUnknownModelWarning(out, 'sol[1m]')).toEqual([]);
-    expect(executeUnknownModelWarning(out, 'clodex:openai-oauth:gpt-5.6-sol')).toEqual([]);
-    expect(executeUnknownModelWarning(out, 'fake-model')).toEqual([
-      '[claude-code:unrecognized_model] {"model":"fake-model","query_source":"sdk"}',
-    ]);
-  });
-
-  it('resolves an alias to ITSELF so the sent name and the context-map key stay identical', () => {
-    const out = runPatchScript(config);
-    // PATCH 6 must emit the case (not skip it — default: returns null) but map
-    // the alias to itself rather than to the canonical id.
-    expect(out).toContain('case"sol":return "sol";');
-    expect(out).not.toContain('case"sol":return "clodex:openai-oauth:gpt-5.6-sol"');
-  });
-
-  it('keys the context-window table by the alias (and still by the canonical id)', () => {
-    const out = runPatchScript(config);
-    const table = out.match(/\/\*ccpatch:ctx\*\/var _ccw=\((\{[^}]*\})\)/)?.[1];
-    expect(table).toBeTruthy();
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const parsed = JSON.parse(table!) as Record<string, number>;
-    expect(parsed['sol']).toBe(272_000);
-    expect(parsed['clodex:openai-oauth:gpt-5.6-sol']).toBe(272_000);
-    expect(parsed['clodex:openai:mystery']).toBe(128_000);
-  });
-
-  it('enables GPT-5.6 effort, xhigh, max, and the native high default for its alias', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain('/*ccpatch:effort*/');
-    expect(out).toContain('/*ccpatch:xhigh-effort*/');
-    expect(out).toContain('/*ccpatch:max-effort*/');
-    expect(out).toContain('/*ccpatch:default-effort*/');
-    expect(out).toContain('"sol":"high"');
-  });
-
-  it('leaves Claude effort clamping unchanged outside a Clodex daemon launch', () => {
-    const out = runPatchScript(config);
-    expect(executeEffortClamp(out, 'xhigh')).toBe('high');
-    expect(executeEffortClamp(out, 'max')).toBe('high');
-    expect(executeEffortClamp(out, 'xhigh', { supportedXhigh: true })).toBe('xhigh');
-    expect(executeEffortClamp(out, 'max', { supportedMax: true })).toBe('max');
-  });
-
-  it('hands unsupported effort to the daemon after applying the organization limit', () => {
-    const out = runPatchScript(config);
-    expect(executeEffortClamp(out, 'xhigh', { requireServer: true })).toBe('xhigh');
-    expect(executeEffortClamp(out, 'max', { requireServer: true })).toBe('max');
-    expect(executeEffortClamp(out, 'max', {
-      requireServer: true,
-      orgLimit: () => 'medium',
-    })).toBe('medium');
-  });
-
-  it.each([
-    {
-      name: 'base only',
-      levels: ['low', 'medium', 'high'],
-      xhigh: false,
-      max: false,
-    },
-    {
-      name: 'xhigh',
-      levels: ['low', 'medium', 'high', 'xhigh'],
-      xhigh: true,
-      max: false,
-    },
-    {
-      name: 'max',
-      levels: ['low', 'medium', 'high', 'max'],
-      xhigh: false,
-      max: true,
-    },
-  ])('exposes $name effort capabilities independently', ({ levels, xhigh, max }) => {
-    const out = runPatchScript({
-      'clodex:openai:reasoning-model': {
-        effort: { levels, defaultLevel: 'high' },
-      },
-    });
-    expect(out).toContain('/*ccpatch:effort*/');
-    expect(out).toContain('/*ccpatch:default-effort*/');
-    const xhighVerdicts = out.match(
-      /\/\*ccpatch:xhigh-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/,
-    )?.[1];
-    const maxVerdicts = out.match(
-      /\/\*ccpatch:max-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/,
-    )?.[1];
-    expect(JSON.parse(xhighVerdicts!)).toEqual({
-      'clodex:openai:reasoning-model': xhigh,
-      'clodex:openai:reasoning-model[1m]': xhigh,
-    });
-    expect(JSON.parse(maxVerdicts!)).toEqual({
-      'clodex:openai:reasoning-model': max,
-      'clodex:openai:reasoning-model[1m]': max,
-    });
-  });
-
-  it.each([
-    { name: 'xhigh effort', functionName: 'I_e' as const },
-    { name: 'max effort', functionName: 'eqe' as const },
-  ])('overrides native true with an explicit false $name verdict', ({ functionName }) => {
-    expect(executeCapability(runCapabilityPatch(), functionName, 'standard', true)).toBe(false);
-  });
-
-  it.each(CAPABILITY_GATES)(
-    'overrides native false with an explicit true $name verdict',
-    ({ functionName }) => {
-      expect(executeCapability(runCapabilityPatch(), functionName, 'extended', false)).toBe(true);
-      expect(executeCapability(runCapabilityPatch(), functionName, 'extended[1m]', false)).toBe(true);
-    },
-  );
-
-  it.each(CAPABILITY_GATES)(
-    'keeps configured no-effort identities false at the $name gate',
-    ({ functionName }) => {
-      const out = runCapabilityPatch();
-      expect(executeCapability(out, functionName, 'disabled', true)).toBe(false);
-      expect(executeCapability(out, functionName, 'clodex:openai:no-effort', true)).toBe(false);
-      expect(executeCapability(out, functionName, 'clodex:openai:no-effort[1m]', true)).toBe(false);
-    },
-  );
-
-  it.each(CAPABILITY_GATES)(
-    'falls through only for an unconfigured identity at the $name gate',
-    ({ functionName }) => {
-      const out = runCapabilityPatch();
-      expect(executeCapability(out, functionName, 'unconfigured', false)).toBe(false);
-      expect(executeCapability(out, functionName, 'unconfigured', true)).toBe(true);
-    },
-  );
-
-  it.each(['constructor', 'toString', '__proto__'])(
-    'falls through for unconfigured object prototype identity %s',
-    modelId => {
-      const out = runCapabilityPatch();
-      for (const { functionName } of CAPABILITY_GATES) {
-        expect(executeCapability(out, functionName, modelId, false)).toBe(false);
-        expect(executeCapability(out, functionName, modelId, true)).toBe(true);
-      }
-      expect(executeDefaultEffort(out, modelId, 'medium')).toBe('medium');
-    },
-  );
-
-  it.each(CAPABILITY_GATES)(
-    'keeps the native denylist ahead of the configured $name verdict',
-    ({ functionName }) => {
-      const out = runCapabilityPatch();
-      for (const modelId of ['extended', 'extended[1m]']) {
-        expect(executeCapability(
-          out,
-          functionName,
-          modelId,
-          false,
-          true,
-        )).toBe(false);
-      }
-    },
-  );
-
-  it.each([
-    'sol',
-    'sol[1m]',
-    'clodex:openai-oauth:gpt-5.6-sol',
-    'clodex:openai-oauth:gpt-5.6-sol[1m]',
-  ])('returns high for configured default key %s against native medium', modelId => {
-    expect(executeDefaultEffort(runPatchScript(config), modelId, 'medium')).toBe('high');
-  });
-
-  it('falls through to the native default for an unconfigured identity', () => {
-    expect(executeDefaultEffort(runPatchScript(config), 'unconfigured', 'medium')).toBe('medium');
-  });
-
-  it('falls back to the canonical id as the identity when a model has no alias', () => {
-    const out = runPatchScript({ 'clodex:openai:mystery': { context: 128_000 } });
-    expect(out).toContain('.enum(["sonnet","opus","haiku","fable","clodex:openai:mystery"])');
-    expect(out).toContain('"clodex:openai:mystery"');
-    // No alias → nothing to resolve and no picker entry.
-    expect(out).not.toContain('case"clodex:openai:mystery":return');
-    expect(out).not.toContain('value:"clodex:openai:mystery"');
-  });
-
-  it('supports a configured alias that matches an object prototype name', () => {
-    const out = runPatchScript({
-      'clodex:openai:model': { alias: 'constructor' },
-    });
-    expect(out).toContain('case"constructor":return "constructor";');
-    for (const { functionName } of CAPABILITY_GATES) {
-      expect(executeCapability(out, functionName, 'constructor', true)).toBe(false);
-    }
-  });
-
-  it('uses the real display label in the /model picker and the Agent tool description', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain('{value:"sol",label:"Sol",description:"GPT-5.6 Sol (OpenAI (ChatGPT))"}');
-    expect(out).not.toContain('Custom model (');
-    expect(out).toContain('Additional custom models: sol = GPT-5.6 Sol (OpenAI (ChatGPT)); '
-      + 'clodex:openai:mystery = Mystery (OpenAI).');
-  });
-
-  it('patches the model picker when platform minification renames its variables', () => {
-    const renamed = CLAUDE_FIXTURE.replace(
-      'function opts(e,t,r){let n=cur(),o=(n==="opus")?[n,r]:[r];for(let i of o)Dlh(e,i,t);return e}',
-      'function opts(a,t,n){let r=cur(),o=(r==="opus")?[r,n]:[n];for(let i of o)Dlh(a,i,t);return a}',
-    );
-
-    const result = applyClodexPatches(renamed, config);
-
-    expect(result.results).toContainEqual({ status: 'OK', name: 'PATCH 5: model picker options' });
-    expect(result.content).toContain('a.push(_o)');
-    expect(result.content).not.toContain('e.push(_o)');
-  });
-
-  it('patches fork lifecycle sites when platform minification renames parameters', () => {
-    const renamed = CLAUDE_FIXTURE
-      .replace(
-        'function uMu(e,t,r,n=t,o){let i=o??Sfo(t,r),s=r.enabled?i:t,a=s-20000,l=r.testBlockingOverride,',
-        'function uMu(e,t,n,r=t,o){let i=o??Sfo(t,n),s=n.enabled?i:t,a=s-20000,l=n.testBlockingOverride,',
-      )
-      .replace(
-        'function gMu(e,t,r,n){let o=Uds(t,r,n),i=o.enabled?r:void 0,s=CSe(t,i);if(!JGe(t,r))return e>=Hds(s,o);',
-        'function gMu(e,t,n,r){let o=Uds(t,n,r),i=o.enabled?n:void 0,s=CSe(t,i);if(!JGe(t,n))return e>=Hds(s,o);',
-      )
-      .replace(
-        'function aY(e,t,r=Mv()){let n=lo(e),o=JE(e,r);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)',
-        'function aY(e,t,n=Mv()){let r=lo(e),o=JE(e,n);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)',
-      )
-      .replace(
-        'function jNr(e,t,r=!0,n){if(USe(),!r)dfr({fastMode:e});else if(r)js("userSettings",{fastMode:e});UNr({fastMode:e},t)}',
-        'function jNr(a,b,c=!0,d){if(USe(),!c)dfr({fastMode:a});else if(c)js("userSettings",{fastMode:a});UNr({fastMode:a},b)}',
-      )
-      .replace(
-        'async function Tsi(e,t,r,n,o=!0,i){let s=$Se();if(s)return`Fast mode unavailable: ${s}`;',
-        'async function Tsi(a,b,c,d,f=!0,g){let s=$Se();if(s)return`Fast mode unavailable: ${s}`;',
-      );
-
-    const result = applyClodexPatches(renamed, config);
-
-    for (const name of [
-      'PATCH X2: native context guard',
-      'PATCH X3: native precompute owner',
-      'PATCH X4: native context window',
-      'PATCH X9d: Clodex Fast session-only writes',
-      'PATCH X9e: Clodex Fast session-only status',
-    ]) {
-      expect(result.results).toContainEqual({ status: 'OK', name });
-    }
-    expect(result.content).toContain('if(process.env.CLODEX_CLAUDE_FAST_MODE==="1")c=!1');
-    expect(result.content).toContain('if(process.env.CLODEX_CLAUDE_FAST_MODE==="1")f=!1');
-  });
-
-  it('patches child command network isolation into the shared env builder', () => {
-    const result = applyClodexPatches(CLAUDE_FIXTURE, config);
-
-    expect(result.results).toContainEqual({
-      status: 'OK',
-      name: 'PATCH 10: child network environment',
-    });
-    expect(result.content).toContain('/*ccpatch:child-network-env*/');
-    expect(result.content).toContain('CLAUDE_CODE_CLODEX_NETWORK_ENV');
-  });
-
-  it('falls back to the old "Custom model (id)" description when no label is known', () => {
-    const out = runPatchScript({ 'clodex:openai-oauth:gpt-5.6-sol': { alias: 'sol', context: 272_000 } });
-    expect(out).toContain('{value:"sol",label:"Sol",description:"Custom model (clodex:openai-oauth:gpt-5.6-sol)"}');
-    expect(out).toContain('Additional custom models: sol.');
-  });
-
-  it('supports aliases that match object prototype property names', () => {
-    const out = runPatchScript({
-      'clodex:openai:model': {
-        alias: 'constructor',
-        context: 128_000,
-        display: 'Model',
-      },
-    });
-
-    expect(out).toContain('case"constructor":return "constructor";');
-    expect(out).toContain('{value:"constructor",label:"Constructor",description:"Model"}');
-  });
-
-  it('is idempotent — re-running the same patch changes nothing', () => {
-    const once = runPatchScript(config);
-    expect(runPatchScript(config, once)).toBe(once);
-  });
-
-  it('reports OK per site on a fresh run and SKIP/refresh on a re-run', () => {
-    const fresh = applyClodexPatches(CLAUDE_FIXTURE, config);
-    expect(fresh.results.map(r => [r.name, r.status])).toEqual([
-      ['PATCH 1: Agent tool model enum', 'OK'],
-      ['PATCH 3: known-alias validator list', 'OK'],
-      ['PATCH 6: alias resolver switch', 'OK'],
-      ['PATCH 5: model picker options', 'OK'],
-      ['PATCH 4: Agent tool model description', 'OK'],
-      ['PATCH 7: per-model context window', 'OK'],
-      ['PATCH X1: native context owner', 'OK'],
-      ['PATCH X2: native context guard', 'OK'],
-      ['PATCH X3: native precompute owner', 'OK'],
-      ['PATCH X4: native context window', 'OK'],
-      ['PATCH X4b: known context model', 'OK'],
-      ['PATCH X4c: known warning model', 'OK'],
-      ['PATCH X5: native Computer Use opt-in', 'OK'],
-      ['PATCH X6: native Computer Use default enable', 'OK'],
-      ['PATCH X7: Workflow agent stall timeout', 'OK'],
-      ['PATCH X8: Workflow token progress', 'OK'],
-      ['PATCH X9a: Clodex Fast provider gate', 'OK'],
-      ['PATCH X9b: Clodex Fast model capability', 'OK'],
-      ['PATCH X9c: Clodex Fast initial session state', 'OK'],
-      ['PATCH X9d: Clodex Fast session-only writes', 'OK'],
-      ['PATCH X9e: Clodex Fast session-only status', 'OK'],
-      ['PATCH X9f: Clodex Fast explicit request intent', 'OK'],
-      ['PATCH X9g: Clodex Fast model label', 'OK'],
-      ['PATCH X9h: Clodex Fast dialog copy', 'OK'],
-      ['PATCH X9i: Clodex Fast non-interactive default', 'OK'],
-      ['PATCH 8a: effort capability', 'OK'],
-      ['PATCH 8b: xhigh effort capability', 'OK'],
-      ['PATCH 8c: max effort capability', 'OK'],
-      ['PATCH 8d: daemon effort policy boundary', 'OK'],
-      ['PATCH 9: default effort', 'OK'],
-      ['PATCH 10: child network environment', 'OK'],
-    ]);
-    const rerun = applyClodexPatches(fresh.content, config);
-    expect(rerun.results.map(r => [r.name, r.status])).toEqual([
-      ['PATCH 1: Agent tool model enum', 'SKIP'],
-      ['PATCH 3: known-alias validator list', 'SKIP'],
-      ['PATCH 6: alias resolver switch', 'SKIP'],
-      ['PATCH 5: model picker options', 'SKIP'],
-      ['PATCH 4: Agent tool model description', 'SKIP'],
-      // PATCH 7 re-runs through the in-place refresh path; an unchanged config
-      // rewrites the identical table, which reports as already patched.
-      ['PATCH 7: per-model context window (refresh)', 'SKIP'],
-      ['PATCH X1: native context owner', 'SKIP'],
-      ['PATCH X2: native context guard', 'SKIP'],
-      ['PATCH X3: native precompute owner', 'SKIP'],
-      ['PATCH X4: native context window', 'SKIP'],
-      ['PATCH X4b: known context model (refresh)', 'SKIP'],
-      ['PATCH X4c: known warning model (refresh)', 'SKIP'],
-      ['PATCH X5: native Computer Use opt-in', 'SKIP'],
-      ['PATCH X6: native Computer Use default enable', 'SKIP'],
-      ['PATCH X7: Workflow agent stall timeout', 'SKIP'],
-      ['PATCH X8: Workflow token progress', 'SKIP'],
-      ['PATCH X9a: Clodex Fast provider gate', 'SKIP'],
-      ['PATCH X9b: Clodex Fast model capability', 'SKIP'],
-      ['PATCH X9c: Clodex Fast initial session state', 'SKIP'],
-      ['PATCH X9d: Clodex Fast session-only writes', 'SKIP'],
-      ['PATCH X9e: Clodex Fast session-only status', 'SKIP'],
-      ['PATCH X9f: Clodex Fast explicit request intent', 'SKIP'],
-      ['PATCH X9g: Clodex Fast model label', 'SKIP'],
-      ['PATCH X9h: Clodex Fast dialog copy', 'SKIP'],
-      ['PATCH X9i: Clodex Fast non-interactive default', 'SKIP'],
-      ['PATCH 8a: effort capability (refresh)', 'SKIP'],
-      ['PATCH 8b: xhigh effort capability (refresh)', 'SKIP'],
-      ['PATCH 8c: max effort capability (refresh)', 'SKIP'],
-      ['PATCH 8d: daemon effort policy boundary', 'SKIP'],
-      ['PATCH 9: default effort (refresh)', 'SKIP'],
-      ['PATCH 10: child network environment', 'SKIP'],
-    ]);
-  });
-
-  it('enables native Computer Use only by explicit env opt-in and preserves the HIPAA guard', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain(
-      'function Lbo(){if(lK("hipaa"))return!1;/*clodex:native-computer-use*/'
-      + 'if(process.env.CLODEX_NATIVE_COMPUTER_USE==="1")return!0;'
-      + 'return QE_()&&iEs().enabled}'
-    );
-  });
-
-  it('defaults only the built-in Computer Use MCP to enabled under the same opt-in', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain(
-      'function Fw(e){/*clodex:native-computer-use-default*/'
-      + 'if(oSs(e)&&process.env.CLODEX_NATIVE_COMPUTER_USE==="1")return!1;'
-      + 'let t=Rd();if(oSs(e))return!Syo(t.enabledMcpServers).includes(e);'
-      + 'return Syo(t.disabledMcpServers).includes(e)}'
-    );
-  });
-
-  it('defaults the Workflow watchdog to ten minutes with a bounded override', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain(
-      'sj_=/*clodex:workflow-stall-timeout*/'
-      + 'Math.min(Math.max(Number(process.env.CLODEX_WORKFLOW_STALL_TIMEOUT_MS)||600000,180000),1800000)'
-    );
-  });
-
-  it('enables native Fast only for configured OpenAI OAuth identities in a Clodex child', () => {
-    const out = runPatchScript(config);
-    const declaration = out.split('\n').find(line => line.startsWith('function T0('));
-    expect(declaration).toBeDefined();
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const isFastModel = Function(
-      '$c',
-      'O3',
-      'ls',
-      'y2',
-      'Bo',
-      `${declaration};return T0;`,
-    )(
-      () => true,
-      () => 'opus',
-      (value: string) => value,
-      () => false,
-      (value: string) => value,
-    ) as (model: string) => boolean;
-    const previous = process.env.CLODEX_CLAUDE_FAST_MODE;
-    try {
-      delete process.env.CLODEX_CLAUDE_FAST_MODE;
-      expect(isFastModel('sol')).toBe(false);
-      expect(isFastModel('claude-opus-4-8-20260601')).toBe(true);
-      process.env.CLODEX_CLAUDE_FAST_MODE = '1';
-      expect(isFastModel('sol')).toBe(true);
-      expect(isFastModel('sol[1m]')).toBe(true);
-      expect(isFastModel('gpt-5.6-sol[1m]')).toBe(true);
-      expect(isFastModel('clodex:openai-oauth:gpt-5.6-sol')).toBe(true);
-      expect(isFastModel('clodex:openai:mystery')).toBe(false);
-      expect(isFastModel('claude-opus-4-8-20260601')).toBe(false);
-    } finally {
-      if (previous === undefined) delete process.env.CLODEX_CLAUDE_FAST_MODE;
-      else process.env.CLODEX_CLAUDE_FAST_MODE = previous;
-    }
-  });
-
-  it('uses only session state for Clodex Fast and supports a launch-time default', () => {
-    const out = runPatchScript(config);
-    const initialDeclaration = out.split('\n').find(line => line.startsWith('function wEs('));
-    const writeDeclaration = out.split('\n').find(line => line.startsWith('function jNr('));
-    expect(initialDeclaration).toBeDefined();
-    expect(writeDeclaration).toBeDefined();
-
-    let sessionFlag: boolean | undefined;
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const initialFast = Function(
-      'sn',
-      `${initialDeclaration};return wEs;`,
-    )((layer: string) => layer === 'flagSettings' ? { fastMode: sessionFlag } : {}) as
-      (settings: { fastMode?: boolean; fastModePerSessionOptIn?: boolean }) => boolean;
-    const sessionWrites: unknown[] = [];
-    const userWrites: unknown[] = [];
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const setFast = Function(
-      'USe',
-      'dfr',
-      'js',
-      'UNr',
-      `${writeDeclaration};return jNr;`,
-    )(
-      () => {},
-      <T>(value: T) => sessionWrites.push(value),
-      (...value: JsonValue[]) => userWrites.push(value),
-      () => {},
-    ) as (enabled: boolean, update: () => void) => void;
-
-    const previousMode = process.env.CLODEX_CLAUDE_FAST_MODE;
-    const previousDefault = process.env.CLODEX_CLAUDE_FAST_DEFAULT;
-    try {
-      process.env.CLODEX_CLAUDE_FAST_MODE = '1';
-      delete process.env.CLODEX_CLAUDE_FAST_DEFAULT;
-      sessionFlag = undefined;
-      expect(initialFast({ fastMode: true })).toBe(false);
-      process.env.CLODEX_CLAUDE_FAST_DEFAULT = '1';
-      expect(initialFast({})).toBe(true);
-      sessionFlag = false;
-      expect(initialFast({})).toBe(false);
-      sessionFlag = true;
-      expect(initialFast({})).toBe(true);
-
-      setFast(true, () => {});
-      expect(sessionWrites).toEqual([{ fastMode: true }]);
-      expect(userWrites).toEqual([]);
-    } finally {
-      if (previousMode === undefined) delete process.env.CLODEX_CLAUDE_FAST_MODE;
-      else process.env.CLODEX_CLAUDE_FAST_MODE = previousMode;
-      if (previousDefault === undefined) delete process.env.CLODEX_CLAUDE_FAST_DEFAULT;
-      else process.env.CLODEX_CLAUDE_FAST_DEFAULT = previousDefault;
-    }
-  });
-
-  it('emits explicit per-request Fast intent and uses Clodex-specific session copy', () => {
-    const out = runPatchScript(config);
-    const requestDeclaration = out.split('\n').find(line => line.startsWith('function buildFastRequest('));
-    expect(requestDeclaration).toBeDefined();
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const buildFastRequest = Function(`${requestDeclaration};return buildFastRequest;`)() as
-      (speed?: 'standard' | 'fast') => { model: string; speed?: string };
-    const previous = process.env.CLODEX_CLAUDE_FAST_MODE;
-    try {
-      delete process.env.CLODEX_CLAUDE_FAST_MODE;
-      expect(buildFastRequest()).toEqual({ model: 'x' });
-      process.env.CLODEX_CLAUDE_FAST_MODE = '1';
-      expect(buildFastRequest()).toEqual({ model: 'x', speed: 'standard' });
-      expect(buildFastRequest('fast')).toEqual({ model: 'x', speed: 'fast' });
-    } finally {
-      if (previous === undefined) delete process.env.CLODEX_CLAUDE_FAST_MODE;
-      else process.env.CLODEX_CLAUDE_FAST_MODE = previous;
-    }
-
-    expect(out).toContain('/*ccpatch:fast-session-status*/if(process.env.CLODEX_CLAUDE_FAST_MODE==="1")o=!1;');
-    expect(out).toContain('?"current session model":"Opus 5"');
-    expect(out).toContain(
-      '?"High-speed processing for this session. The upstream provider reports the actual service tier.":',
-    );
-    expect(out).toContain(
-      '/*ccpatch:fast-sdk-default*/if(Rn()&&pfr()&&!t&&!(process.env.CLODEX_CLAUDE_FAST_MODE==="1"))',
-    );
-  });
-
-  it('delegates automatic context lifecycle to Clodex only when the child flag is set', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain(
-      'function D0(){return Boolean(Z.DISABLE_COMPACT||Z.DISABLE_AUTO_COMPACT)}'
-      + 'function JI(){/*clodex:native-context-owner*/'
-      + 'if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return!1;'
-      + 'if(D0())return!1;return Hc("autoCompactEnabled",!0).value}',
-    );
-    expect(out).toContain('/*clodex:native-context-guard*/if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{level:"ok",pctLeft:100};');
-    expect(out).toContain('/*clodex:native-precompute-owner*/if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return!1;');
-    expect(out).toContain('/*clodex:native-context-window*/if(process.env.CLODEX_NATIVE_CONTEXT_OWNER==="1")return{window:o,configured:o,source:"owner"};');
-  });
-
-  it('retains the last nonzero Workflow token sample across streaming placeholders', () => {
-    const out = runPatchScript(config);
-    expect(out).toContain(
-      '/*clodex:workflow-token-progress*/'
-      + 'let __clodexWorkflowUsage=last?countUsage(last.message.usage):0;'
-      + 'if(__clodexWorkflowUsage>0){tokens=__clodexWorkflowUsage;'
-      + 'emit("progress",{tokens:baseTokens+tokens,toolCalls:baseTools+toolCalls})}'
-      + 'continue}if(msg.type==="assistant"){'
-      + 'if(last=msg,messages?.push(msg),!msg.isApiErrorMessage){'
-      + 'responded?.responded();'
-      + 'let __clodexAssistantUsage=countUsage(msg.message.usage);'
-      + 'if(__clodexAssistantUsage>0)tokens=__clodexAssistantUsage;'
-      + 'let model=msg.message.model;'
-    );
-
-    const start = out.indexOf('function runWorkflow');
-    const end = out.indexOf('/*workflow-end*/', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const runWorkflow = new Function(`${out.slice(start, end)};return runWorkflow;`)() as
-      (events: unknown[]) => { tokens: number; progress: number[] };
-    let usageReads = 0;
-    const deferredUsage = {
-      get total() {
-        usageReads += 1;
-        return usageReads === 1 ? 0 : 120;
-      },
-    };
-    expect(runWorkflow([
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: deferredUsage, model: 'luna' } },
-      { type: 'user' },
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: { total: 0 }, model: 'luna' } },
-    ])).toEqual({ tokens: 120, progress: [0, 120, 120] });
-
-    // A native-compaction response includes hidden compaction plus visible
-    // inference usage. Later workflow turns must replace that context sample,
-    // while zero-valued streaming placeholders retain the latest real value.
-    expect(runWorkflow([
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: { total: 289 }, model: 'luna' } },
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: { total: 0 }, model: 'luna' } },
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: { total: 69 }, model: 'luna' } },
-      { type: 'assistant', isApiErrorMessage: false, message: { usage: { total: 0 }, model: 'luna' } },
-    ])).toEqual({ tokens: 69, progress: [289, 289, 69, 69] });
-  });
-
-  it('refreshes the baked context table in place when only the window changes', () => {
-    const once = runPatchScript(config);
-    const updated = runPatchScript(
-      { ...config, 'clodex:openai:mystery': { context: 131_072, display: 'Mystery (OpenAI)' } },
-      once,
-    );
-    const table = updated.match(/\/\*ccpatch:ctx\*\/var _ccw=\((\{[^}]*\})\)/)?.[1];
-    // SAFETY: The test fixture defines the asserted runtime shape.
-    const parsed = JSON.parse(table!) as Record<string, number>;
-    expect(parsed['clodex:openai:mystery']).toBe(131_072);
-    expect(parsed['sol']).toBe(272_000);
-  });
-
-  it('keeps identity and context patches when every effort anchor drifts', () => {
-    const patched = applyClodexPatches(CLAUDE_CORE_FIXTURE, config);
-
-    expect(patched.content).toContain('.enum(["sonnet","opus","haiku","fable","sol","clodex:openai:mystery"])');
-    expect(patched.content).toContain('/*ccpatch:ctx*/');
-    expect(patched.results.slice(0, 6).map(result => [result.name, result.status])).toEqual([
-      ['PATCH 1: Agent tool model enum', 'OK'],
-      ['PATCH 3: known-alias validator list', 'OK'],
-      ['PATCH 6: alias resolver switch', 'OK'],
-      ['PATCH 5: model picker options', 'OK'],
-      ['PATCH 4: Agent tool model description', 'OK'],
-      ['PATCH 7: per-model context window', 'OK'],
-    ]);
-    expect(patched.results.filter(result => result.name.startsWith('PATCH X')).every(
-      result => result.status === 'OK',
-    )).toBe(true);
-    expect(patched.results.filter(result =>
-      result.name.startsWith('PATCH 8a:')
-      || result.name.startsWith('PATCH 8b:')
-      || result.name.startsWith('PATCH 8c:')
-      || result.name.startsWith('PATCH 8d:')
-      || result.name.startsWith('PATCH 9:')
-    )).toEqual([
-      { status: 'FAIL', name: 'PATCH 8a: effort capability', extra: 'anchor not found' },
-      { status: 'FAIL', name: 'PATCH 8b: xhigh effort capability', extra: 'anchor not found' },
-      { status: 'FAIL', name: 'PATCH 8c: max effort capability', extra: 'anchor not found' },
-      { status: 'FAIL', name: 'PATCH 8d: daemon effort policy boundary', extra: 'anchor not found' },
-      { status: 'FAIL', name: 'PATCH 9: default effort', extra: 'anchor not found' },
-    ]);
-  });
-
-  it('refreshes every baked effort table when extended capabilities are removed', () => {
-    const once = runPatchScript(config);
-    const updatedConfig: Parameters<typeof applyClodexPatches>[1] = {
-      ...config,
-      'clodex:openai-oauth:gpt-5.6-sol': {
-        ...config['clodex:openai-oauth:gpt-5.6-sol'],
-        effort: {
-          levels: ['low', 'medium', 'high'],
-          defaultLevel: 'high',
-        },
-      },
-    };
-    const updated = runPatchScript(updatedConfig, once);
-
-    const base = updated.match(/\/\*ccpatch:effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const xhigh = updated.match(/\/\*ccpatch:xhigh-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const max = updated.match(/\/\*ccpatch:max-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const defaults = updated.match(/\/\*ccpatch:default-effort\*\/var _cce=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-
-    expect(JSON.parse(base!)).toEqual({
-      sol: true,
-      'sol[1m]': true,
-      'clodex:openai-oauth:gpt-5.6-sol': true,
-      'clodex:openai-oauth:gpt-5.6-sol[1m]': true,
-      'clodex:openai:mystery': false,
-      'clodex:openai:mystery[1m]': false,
-    });
-    expect(JSON.parse(xhigh!)).toEqual({
-      sol: false,
-      'sol[1m]': false,
-      'clodex:openai-oauth:gpt-5.6-sol': false,
-      'clodex:openai-oauth:gpt-5.6-sol[1m]': false,
-      'clodex:openai:mystery': false,
-      'clodex:openai:mystery[1m]': false,
-    });
-    expect(JSON.parse(max!)).toEqual({
-      sol: false,
-      'sol[1m]': false,
-      'clodex:openai-oauth:gpt-5.6-sol': false,
-      'clodex:openai-oauth:gpt-5.6-sol[1m]': false,
-      'clodex:openai:mystery': false,
-      'clodex:openai:mystery[1m]': false,
-    });
-    expect(JSON.parse(defaults!)).toEqual({
-      sol: 'high',
-      'sol[1m]': 'high',
-      'clodex:openai-oauth:gpt-5.6-sol': 'high',
-      'clodex:openai-oauth:gpt-5.6-sol[1m]': 'high',
-    });
-  });
-
-  it('keeps capability denials and clears defaults when effort is removed', () => {
-    const once = runPatchScript(config);
-    const { effort: _effort, ...withoutEffort } = config['clodex:openai-oauth:gpt-5.6-sol'];
-    const updated = runPatchScript({
-      ...config,
-      'clodex:openai-oauth:gpt-5.6-sol': withoutEffort,
-    }, once);
-
-    const base = updated.match(/\/\*ccpatch:effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const xhigh = updated.match(/\/\*ccpatch:xhigh-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const max = updated.match(/\/\*ccpatch:max-effort\*\/var _ccv=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-    const defaults = updated.match(/\/\*ccpatch:default-effort\*\/var _cce=Object\.assign\(Object\.create\(null\),(\{[^{}]*\})\)/)?.[1];
-
-    const disabledVerdicts = {
-      sol: false,
-      'sol[1m]': false,
-      'clodex:openai-oauth:gpt-5.6-sol': false,
-      'clodex:openai-oauth:gpt-5.6-sol[1m]': false,
-      'clodex:openai:mystery': false,
-      'clodex:openai:mystery[1m]': false,
-    };
-    expect(JSON.parse(base!)).toEqual(disabledVerdicts);
-    expect(JSON.parse(xhigh!)).toEqual(disabledVerdicts);
-    expect(JSON.parse(max!)).toEqual(disabledVerdicts);
-    expect(JSON.parse(defaults!)).toEqual({});
-
-    for (const { functionName } of CAPABILITY_GATES) {
-      expect(executeCapability(updated, functionName, 'sol', true)).toBe(false);
-      expect(executeCapability(updated, functionName, 'sol[1m]', true)).toBe(false);
-      expect(executeCapability(
-        updated,
-        functionName,
-        'clodex:openai-oauth:gpt-5.6-sol',
-        true,
-      )).toBe(false);
-      expect(executeCapability(
-        updated,
-        functionName,
-        'clodex:openai-oauth:gpt-5.6-sol[1m]',
-        true,
-      )).toBe(false);
-    }
-    expect(executeDefaultEffort(updated, 'sol', 'medium')).toBe('medium');
-    expect(executeDefaultEffort(updated, 'sol[1m]', 'medium')).toBe('medium');
-    expect(executeDefaultEffort(
-      updated,
-      'clodex:openai-oauth:gpt-5.6-sol',
-      'medium',
-    )).toBe('medium');
-    expect(executeDefaultEffort(
-      updated,
-      'clodex:openai-oauth:gpt-5.6-sol[1m]',
-      'medium',
-    )).toBe('medium');
-  });
+});

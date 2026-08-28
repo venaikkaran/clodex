@@ -174,7 +174,7 @@ export function resolveOpenAiCompactionThreshold(
     : Math.min(OPENAI_COMPACTION_DEFAULT_THRESHOLD, modelSafeThreshold);
 }
 
-/** Keep Hybrid native compaction ahead of Claude Code 2.1.241 readable compaction. */
+/** Keep Hybrid native compaction ahead of Claude Code's readable compaction. */
 export function resolveHybridOpenAiCompactionThreshold(
   contextWindow: number | undefined,
   env: NodeJS.ProcessEnv = process.env,

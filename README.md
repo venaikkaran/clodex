@@ -35,7 +35,7 @@ that every runtime artifact matches the checkout.
 
 ## Quick start
 
-This release supports Claude Code **2.1.241 only**. Clodex checks the installed
+This release supports Claude Code **2.1.250 only**. Clodex checks the installed
 version before it patches or launches Claude Code.
 
 Clodex targets **Bun 1.4.0**. `bun --revision` shows the exact build in use.
@@ -425,7 +425,9 @@ clodex server --proxy
 
 ### `clodex patch [--restore]`
 
-Patch the installed Claude Code binary so clodex favorites and aliases are first-class: accepted by the Agent tool's model field, listed in `/model`, resolved to their real ids, and reporting the correct context window.
+Patch the private Claude Code binary with the two compatibility changes that
+official settings cannot provide: the OpenAI-native context guard and removal
+of Clodex's local proxy from Bash, hook, and MCP child processes.
 
 | Flag | Effect |
 | --- | --- |
@@ -433,19 +435,19 @@ Patch the installed Claude Code binary so clodex favorites and aliases are first
 | `--trace` | Show the underlying tweakcc output |
 | `--help` | Help |
 
-The patch map is built from your favorites and aliases; context windows come from provider metadata. This Clodex release supports Claude Code **2.1.241 only**. `clodex patch` rejects every other version before it reads, backs up, or changes the binary. `clodex patch --restore` remains available for recovery.
+This Clodex release supports Claude Code **2.1.250 only**. `clodex patch`
+rejects every other version before it reads, backs up, or changes the binary.
+Model names, labels, context windows, and effort capabilities use Claude
+Code's supported settings instead of binary patches. `clodex patch --restore`
+remains available for recovery.
 
 A pristine content-addressed backup and `~/.clodex/patch-state.json` make unchanged re-runs no-ops. `clodex claude` checks compatibility and patch freshness at launch. Update Clodex before updating Claude Code when a newer Claude release appears.
 
-Claude Workflow normally stops an agent after 180 seconds without a semantic
-content event. Patched installations accept
-`CLODEX_WORKFLOW_STALL_TIMEOUT_MS` to increase that watchdog for models that
-spend longer generating buffered tool input. The patched default is 10 minutes;
-overrides are clamped to 3–30 minutes.
-
 ### `clodex models` / `clodex favorites`
 
-Manage favorite models (max 20) and short aliases. Favorites feed the endpoint-mode `/model` switch menu, proxy-mode routing, and the patcher. Saved to `~/.clodex/config.json`.
+Manage favorite models (max 20) and short aliases. Favorites feed the
+endpoint-mode `/model` switch menu, proxy-mode routing, and Claude's native
+model settings. Saved to `~/.clodex/config.json`.
 
 | Flag | Effect |
 | --- | --- |

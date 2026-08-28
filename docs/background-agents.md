@@ -52,7 +52,7 @@ launches. It does not install a system-wide trusted certificate.
 
 ## Setup on macOS
 
-The current checkout requires Bun 1.4.0 or newer and Claude Code 2.1.241:
+The current checkout requires Bun 1.4.0 or newer and Claude Code 2.1.250:
 
 ```bash
 cd /Users/kv/Documents/clodex

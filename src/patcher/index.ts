@@ -4,8 +4,7 @@
 // declared dependency; no npx, no network) to extract the bundled JS from the
 // Claude Code binary, applies the clodex patch sites in-process
 // (see patch-transforms.ts), and repacks. Adds:
-//  - auto-config: the patch map is built from clodex favorites + aliases,
-//    context windows resolved from registry model metadata (never asked),
+//  - a fixed compatibility patch set; model metadata uses Claude settings,
 //  - auto-apply: no confirmation, concise summary,
 //  - idempotence: a manifest (~/.clodex/patch-state.json) records the claude
 //    version + config hash; unchanged config → fast no-op,
@@ -43,6 +42,19 @@ import { loadPreferences } from '../config/config.js';
 import { loadRegistry } from '../registry/io.js';
 import { findModelsDevModel } from '../registry/models-dev.js';
 import { findClaudeBinary, getClaudeVersionForBinary } from '../runtime/launch.js';
+import {
+  resignMachOBinary,
+  restoreEntryModuleName,
+  shimEntryModuleName,
+} from '../bun-entry-module.js';
+import {
+  applyBundleWritePlan,
+  planBundleWrite,
+  readClaudeBundle,
+  splitBundleSource,
+  writableModuleIndex,
+  type ClaudeBundle,
+} from '../bun-bundle.js';
 import {
   backupDir,
   collectPristineFacts,
@@ -86,7 +98,13 @@ import {
   type PatchScriptModelConfig,
 } from './transforms.js';
 
-const SUPPORTED_CLAUDE_CODE_VERSION = '2.1.241';
+const SUPPORTED_CLAUDE_CODE_VERSION = '2.1.250';
+const COMPATIBILITY_PATCH_CONFIG: DesiredPatchConfig = {
+  config: {},
+  unknownWindows: [],
+  rejectedAliases: [],
+  rejectedAliasRejections: [],
+};
 
 function isString<Value>(value: Value): value is Value & string {
   return typeof value === 'string';
@@ -103,7 +121,7 @@ export interface PatchManifest {
   binaryPath: string;
   /** `claude --version` at patch time. */
   claudeVersion: string;
-  /** sha256 of the transform-set version and desired patch model config. */
+  /** sha256 of the transform-set version and compatibility patch config. */
   configHash: string;
   /** Size in bytes of the binary after patching (cheap staleness probe). */
   patchedSize: number;
@@ -548,19 +566,6 @@ function describePoisonedPristineSource(backupPath: string, version: string): st
     + `Delete ${backupPath}, reinstall Claude Code, then run \`clodex patch\`.`;
 }
 
-function requiredEffortPatchFailures(results: PatchSiteResult[]): PatchSiteResult[] {
-  return results.filter(result =>
-    result.status === 'FAIL'
-    && (
-      result.name.startsWith('PATCH 8a:')
-      || result.name.startsWith('PATCH 8b:')
-      || result.name.startsWith('PATCH 8c:')
-      || result.name.startsWith('PATCH 8d:')
-      || result.name.startsWith('PATCH 9:')
-    ),
-  );
-}
-
 export async function applyPatch(
   binaryPath: string,
   version: string,
@@ -594,11 +599,20 @@ export async function applyPatch(
     const candidatePath = join(candidateDir, basename(binaryPath));
     const seedCandidate = async (
       from: string,
-    ): Promise<{ installation: Installation; source: string; clearBytecode: boolean }> => {
+    ): Promise<{ installation: Installation; source: string; bundle: ClaudeBundle | null }> => {
       copyFileSync(from, candidatePath);
+      const shim = shimEntryModuleName(candidatePath);
       const installation = await tryDetectInstallation({ path: candidatePath });
-      const { content, clearBytecode } = await readContent(installation);
-      return { installation, source: content, clearBytecode };
+      const bundle = readClaudeBundle(candidatePath);
+      if (!bundle && installation.kind === 'native') {
+        p.log.warn(
+          `Could not read ${candidatePath} as a Bun module table; falling back to tweakcc's `
+          + 'single-module reader.',
+        );
+      }
+      const source = bundle ? bundle.source : await readContent(installation);
+      if (shim) restoreEntryModuleName(candidatePath, shim, { resign: false });
+      return { installation, source, bundle };
     };
 
     const facts: PristineFacts = collectPristineFacts({
@@ -611,7 +625,7 @@ export async function applyPatch(
     let loaded: {
       installation: Installation;
       source: string;
-      clearBytecode: boolean;
+      bundle: ClaudeBundle | null;
     } | null = null;
     let plan: ResolvedPristinePlan;
     if (initial.action === 'inspect') {
@@ -624,8 +638,8 @@ export async function applyPatch(
       if (looksLikeLegacyClodexPatch(loaded.source)) {
         p.log.warn(
           `${binaryPath} carries no clodex patch marker but does look like a patch from a clodex `
-          + 'older than the effort patch sites. Treating it as pristine; if `/model` shows stale '
-          + 'entries afterwards, reinstall Claude Code and run `clodex patch` again.',
+          + 'older than the current proof marker. Treating it as pristine; if Claude fails after '
+          + 'patching, reinstall Claude Code and run `clodex patch` again.',
         );
       }
       plan = planInspectedPristineSource(facts, { patched: isPatchedClaudeSource(loaded.source) });
@@ -697,16 +711,27 @@ export async function applyPatch(
 
     const patched = applyClodexPatches(loaded.source, desired.config);
     results = patched.results;
-    const failedEffortPatches = requiredEffortPatchFailures(results);
-    if (failedEffortPatches.length > 0) {
-      throw new PatchApplyError(
-        `clodex patch: required effort patches failed: ${
-          failedEffortPatches.map(result => result.name).join('; ')
-        }`,
-        results,
+    const writeShim = shimEntryModuleName(candidatePath);
+    let publishedBlob = false;
+    if (loaded.bundle) {
+      const writable = writableModuleIndex(candidatePath);
+      if (writable === null) {
+        throw new Error('no module of the patch candidate carries a name tweakcc can write to');
+      }
+      const writePlan = planBundleWrite(
+        candidatePath,
+        loaded.bundle,
+        splitBundleSource(loaded.bundle, patched.content),
+        writable,
       );
+      await writeContent(loaded.installation, writePlan.content);
+      applyBundleWritePlan(candidatePath, writePlan);
+      publishedBlob = true;
+    } else {
+      await writeContent(loaded.installation, patched.content);
     }
-    await writeContent(loaded.installation, patched.content, loaded.clearBytecode);
+    if (writeShim) restoreEntryModuleName(candidatePath, writeShim, { resign: true });
+    else if (publishedBlob) resignMachOBinary(candidatePath);
     patchedSize = statSync(candidatePath).size;
     patchedSha256 = sha256File(candidatePath);
     renameSync(candidatePath, binaryPath);
@@ -751,14 +776,9 @@ export async function applyPatch(
   };
   writePatchManifest(manifest);
 
-  const modelCount = Object.keys(desired.config).length;
-  const aliasCount = Object.values(desired.config)
-    .reduce((count, entry) => count + patchEntryAliases(entry).length, 0);
-  const windowCount = Object.values(desired.config).filter(entry => entry.context).length;
   return {
     ok: true,
-    message: `Patched claude ${version}: ${modelCount} model${modelCount === 1 ? '' : 's'}, `
-      + `${aliasCount} alias${aliasCount === 1 ? '' : 'es'}, ${windowCount} context window${windowCount === 1 ? '' : 's'}.`,
+    message: `Patched claude ${version}: native context guard and child network isolation.`,
     detailLines: summarizePatchResults(results),
   };
 }
@@ -848,16 +868,7 @@ export async function runPatchCommand(opts: {
     return 1;
   }
 
-  const desired = buildDesiredPatchConfig();
-  if (Object.keys(desired.config).length === 0) {
-    p.log.error('No favorite models to patch. Save favorites with `clodex models` first.');
-    return 1;
-  }
-  for (const id of desired.unknownWindows) {
-    p.log.warn(`No context window metadata for ${id} — Claude Code will assume the 200k default.`);
-  }
-  reportRejectedModelAliases(desired.rejectedAliasRejections);
-
+  const desired = COMPATIBILITY_PATCH_CONFIG;
   const configHash = computePatchConfigHash(desired.config);
   const manifest = readPatchManifest();
   const state = evaluatePatchState(manifest, {
@@ -868,7 +879,7 @@ export async function runPatchCommand(opts: {
   });
 
   if (state === 'current') {
-    p.log.success(`claude ${version} is already patched with the current model config — nothing to do.`);
+    p.log.success(`claude ${version} already has the current compatibility patches — nothing to do.`);
     return 0;
   }
 
@@ -913,8 +924,7 @@ export async function runPatchCommand(opts: {
  */
 export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?: boolean } = {}): Promise<void> {
   try {
-    const desired = buildDesiredPatchConfig();
-    if (Object.keys(desired.config).length === 0) return; // nothing to patch
+    const desired = COMPATIBILITY_PATCH_CONFIG;
 
     const target = resolveClaudeBinaryForPatch();
     if (!target.ok) {
@@ -951,15 +961,15 @@ export async function runLaunchPatchCheck(opts: { agentStdout?: boolean; dryRun?
       && process.stdin.isTTY && process.stdout.isTTY;
     if (!interactive) {
       if (!opts.agentStdout) {
-        console.error(pc.dim(`clodex: claude binary is ${state === 'unpatched' ? 'not patched' : 'stale-patched'} for your favorites — run \`clodex patch\`.`));
+        console.error(pc.dim(`clodex: claude binary is ${state === 'unpatched' ? 'not patched' : 'stale-patched'} — run \`clodex patch\`.`));
       }
       return;
     }
 
     const answer = await p.confirm({
       message: state === 'unpatched'
-        ? 'Claude Code is not patched for your clodex favorites. Patch now?'
-        : 'The Claude Code patch is stale (config or claude version changed). Re-patch now?',
+        ? 'Claude Code does not have the required compatibility patches. Patch now?'
+        : 'The Claude Code compatibility patch is stale. Re-patch now?',
       initialValue: false,
     });
     if (p.isCancel(answer) || !answer) return;

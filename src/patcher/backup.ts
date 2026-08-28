@@ -134,9 +134,9 @@ export function scanPristineBackups(version: string, dir = backupDir()): BackupS
  * sites inject. The text is OURS, not Claude Code's, so a false positive would
  * take a Claude Code bundle literally shipping this prefix.
  *
- * It covers every binary current clodex publishes: the required PATCH 8a-8d/9
- * sites emit effort-related markers, so at least one is always present. PATCH 7
- * adds the `ctx` variant when any model has a non-default context window.
+ * Every current binary carries PATCH 10's `ccpatch:child-network-env` marker.
+ * X2 deliberately uses a separate prefix, but PATCH 10 is required whenever X2
+ * is applied, so one proof marker is always present.
  *
  * Raw byte inspection of the native binary cannot see these (the bundle is
  * compressed inside it), so this runs on the JS `readContent` extracts.

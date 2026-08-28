@@ -64,7 +64,7 @@ export function canonicalModelAliasName(name: string): string {
   return name.trim().toLowerCase();
 }
 
-export function isReservedModelAlias(name: string): boolean {
+function isReservedModelAlias(name: string): boolean {
   return RESERVED_MODEL_ALIASES.has(
     stripOneMContextSuffix(canonicalModelAliasName(name)),
   );
