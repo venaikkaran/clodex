@@ -171,6 +171,46 @@ describe('oauth/openai', () => {
       }
     });
 
+    it('reports that all callback ports are busy without assuming another sign-in caused it', async () => {
+      const blockers = [http.createServer(), http.createServer()];
+      try {
+        await Promise.all(blockers.map(server => new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(0, '127.0.0.1', resolve);
+        })));
+        const ports = blockers.map(server => requireTcpAddress(
+          server.address(),
+          'missing blocker address',
+        ).port);
+
+        await expect(runOpenAiBrowserFlow(vi.fn(), { ports, timeoutMs: 200 }))
+          .rejects.toThrowError(new Error(
+            `Ports ${ports[0]} and ${ports[1]} are in use - browser sign-in needs one free. `
+            + 'Check for another OpenAI sign-in (for example, `codex login`), or any other process '
+            + 'holding them, then try again.',
+          ));
+      } finally {
+        await Promise.all(blockers.map(server => new Promise<void>(resolve => {
+          if (!server.listening) return resolve();
+          server.close(() => resolve());
+        })));
+      }
+    });
+
+    it('reports provider denial and does not attempt a token exchange', async () => {
+      await expect(runOpenAiBrowserFlow(({ url }) => {
+        void hitCallback(url, state => `error=access_denied&state=${encodeURIComponent(state)}`);
+      }, { ports: [0], timeoutMs: 2_000 })).rejects.toThrow(
+        'OpenAI sign-in failed: access_denied',
+      );
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not misreport a non-port listener failure as busy ports', async () => {
+      await expect(runOpenAiBrowserFlow(vi.fn(), { ports: [-1], timeoutMs: 200 }))
+        .rejects.toThrow(/Could not start the OAuth callback listener/);
+    });
+
     it('times out if the browser never completes sign-in', async () => {
       await expect(runOpenAiBrowserFlow(vi.fn(), { ports: [0], timeoutMs: 20 }))
         .rejects.toThrow(/OAuth timeout/);
