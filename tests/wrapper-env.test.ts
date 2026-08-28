@@ -169,6 +169,26 @@ describe('computeWrapperEnv', () => {
     expect(unowned['CLODEX_NATIVE_CONTEXT_OWNER']).toBeUndefined();
   });
 
+  it('carries native ownership from the validated session mode into subagents', () => {
+    const state: ServerRuntimeState = {
+      mode: 'proxy',
+      port: 17645,
+      pid: process.pid,
+      caPath: '/home/u/.clodex/http-proxy/clodex-ca.pem',
+      startedAt: '2026-07-20T00:00:00.000Z',
+    };
+    for (const mode of ['portable', 'hybrid', 'openai-locked'] as const) {
+      const env = computeWrapperEnv({
+        ...baseEnv,
+        CLODEX_COMPACTION_MODE: mode,
+        CLODEX_NATIVE_CONTEXT_OWNER: 'stale',
+      }, state);
+      expect(env['CLODEX_NATIVE_CONTEXT_OWNER']).toBe(
+        mode === 'openai-locked' ? '1' : undefined,
+      );
+    }
+  });
+
   it('treats a legacy runtime record without ownership as unowned', () => {
     const env = computeWrapperEnv({
       ...baseEnv,

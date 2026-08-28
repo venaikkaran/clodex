@@ -209,8 +209,10 @@ async function main(): Promise<void> {
       process.exit(1);
     }
   }
-  const env = computeWrapperEnv(process.env, state, launchTicket);
-  if (attachedCompactionMode) env['CLODEX_COMPACTION_MODE'] = attachedCompactionMode;
+  const wrapperBaseEnv = attachedCompactionMode
+    ? { ...process.env, CLODEX_COMPACTION_MODE: attachedCompactionMode }
+    : process.env;
+  const env = computeWrapperEnv(wrapperBaseEnv, state, launchTicket);
 
   execIntoClaude(claudePath!, claudeArgs, env);
 

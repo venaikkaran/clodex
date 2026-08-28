@@ -15,6 +15,7 @@ import {
   PROXY_ENV_VARS,
   recordNetworkEnvMutation,
 } from '../environment/network-env.js';
+import { isCompactionMode } from '../compaction-mode.js';
 
 const REQUIRE_SERVER_ENV = 'CLODEX_REQUIRE_SERVER';
 const LAUNCH_TICKET_ENV = 'CLODEX_LAUNCH_TICKET';
@@ -164,7 +165,15 @@ export function computeWrapperEnv(
   clearInheritedBuiltinOverrides(env, baseEnv);
 
   delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
-  if (state.nativeContextOwner) env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+  const inheritedCompactionMode = baseEnv['CLODEX_COMPACTION_MODE'];
+  if (isCompactionMode(inheritedCompactionMode)) {
+    if (inheritedCompactionMode === 'openai-locked') {
+      env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+    }
+  } else if (state.nativeContextOwner) {
+    // Standalone servers predating per-session modes publish ownership here.
+    env['CLODEX_NATIVE_CONTEXT_OWNER'] = '1';
+  }
   setAnthropicCustomHeader(
     env,
     NATIVE_CONTEXT_HEADER,
