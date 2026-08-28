@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2.0 (2026-08-27)
+
+- Update the isolated client to Claude Code 2.1.250.
+- Use Claude Code's native model picker settings for Clodex aliases, context
+  windows, effort levels, and subagent model names.
+- Keep only two small binary compatibility patches: OpenAI native-context
+  ownership and removal of the local proxy from shell, hook, and MCP children.
+- Preserve Claude messages exactly across provider switches.
+- Keep OpenAI native, portable, and hybrid compaction isolated per agent branch.
+- Add safe pre-compaction Claude limits and fail closed when a required binary
+  patch is missing or stale.
+- Bring in upstream 2.8.3 OAuth, nested-agent, and malformed-tool-call fixes.
+
 ## [3.1.0](https://github.com/cgasgarth/clodex/compare/v3.0.0...v3.1.0) (2026-08-13)
 
 

@@ -36,7 +36,7 @@ that every runtime artifact matches the checkout.
 ## Quick start
 
 This release supports Claude Code **2.1.250 only**. Clodex checks the installed
-version before it patches or launches Claude Code.
+version before it applies its compatibility patches or launches Claude Code.
 
 Clodex targets **Bun 1.4.0**. `bun --revision` shows the exact build in use.
 Compatibility PRs record the validated revision and run the full repository
@@ -55,8 +55,8 @@ bun run install:global
 checkout, installs a content-addressed package under `~/.clodex/packages`, and
 checks that the installed runtime matches the build.
 
-Then sign in to OpenAI, choose the models Claude should show, and patch Claude
-Code's model metadata:
+Then sign in to OpenAI, choose the models Claude should show, and apply the two
+required Claude Code compatibility patches:
 
 ```bash
 clodex providers auth openai
@@ -82,7 +82,7 @@ Closing the dashboard does not stop the daemon.
 OAuth credentials are stored in the OS credential store. Browser-based ChatGPT
 sign-in is available with `clodex providers auth openai --browser`. API-key
 users can use `clodex providers add`. Favorites and aliases feed `/model`,
-routing, subagent model selection, and patching. Routing profiles save a group
+routing, and subagent model selection. Routing profiles save a group
 of favorites, aliases, and built-in remaps. Re-run `clodex patch` after a
 supported Claude Code update, or restore the pristine binary with `clodex patch
 --restore`.
@@ -94,7 +94,7 @@ supported Claude Code update, or restore the pristine binary with `clodex patch
 | Main sessions, subagents, workflows, and agent teams | Yes |
 | Claude Code system prompt, skills, tools, and model frontmatter | Yes |
 | Anthropic, OpenAI, and Grok models in the same Claude installation | Yes |
-| Correct per-model context windows in patched Claude Code | Yes |
+| Correct per-model context windows in Claude Code | Yes |
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
 | Selectable readable or native OpenAI compaction | Hybrid is the default; policy is per launch and per agent branch |
@@ -272,7 +272,7 @@ supports active-account/all-account scope with `a`, plus day/last-7-days/last-30
 navigation with `Tab`, `Shift+Tab`, `←`, `→`, and `0`.
 Secondwind mode changes require confirmation. Secondwind processes every translated
 Clodex request before provider translation; native Claude bypasses it. The Models view enables or disables
-models in the live route catalog and the patched picker used by new Claude launches.
+models in the live route catalog and native picker settings used by new Claude launches.
 It also changes the effort fallback and saved compaction mode. Press `h` for
 hybrid, `p` for portable, or `l` for OpenAI locked, then `Enter` to confirm.
 The Diagnostics view switches between compact error-only logs and full lifecycle logs;
@@ -552,7 +552,8 @@ clodex --version    # version
 ## Known limitations
 
 - Cost display inside Claude Code is inaccurate for OpenAI and Grok models (Claude Code applies its own pricing table).
-- In the endpoint-mode switch menu, the displayed context window reflects the launch model and does not update on live `/model` switches (Claude Code fetches window metadata once at startup). Proxy mode with `clodex patch` reports correct per-model windows.
+- Claude Code reads model picker metadata when a Claudex process starts. Restart
+  Claudex after changing a model's context window or effort capabilities.
 - ChatGPT/Codex OAuth requires `store:false` upstream; some OpenAI cache controls are intentionally omitted on OAuth routes because they returned empty responses during compatibility testing.
 - An already-oversized legacy Claude transcript that never acquired a native
   compaction checkpoint may not be recoverable in place. Create a new session

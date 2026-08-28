@@ -33,7 +33,7 @@ ${pc.bold('Commands:')}
   daemon      Manage the persistent per-user Clodex service
   accounts    Manage OpenAI and SuperGrok logins (manual switching only)
   server      Run a foreground gateway (endpoint or proxy mode)
-  patch       Patch the Claude Code binary so clodex models are first-class
+  patch       Apply the two required Claude Code compatibility patches
   models      Manage favorite models and aliases (max ${MAX_MODEL_CATALOG})
   favorites   Alias for models
   profiles    Save and apply named routing snapshots
@@ -220,9 +220,9 @@ ${pc.bold('Context cost:')}
 
 ${pc.bold('How it works:')}
   claude and server use the global favorites list.
-  Favorites appear in the /model switch menu (endpoint mode) and are routable
-  by name in proxy mode. clodex patch bakes favorites + aliases into the
-  Claude Code binary so they pass model validation and report real context.
+  Favorites appear in the /model switch menu and are routable by name. Clodex
+  writes their names, context windows, and effort levels through Claude Code's
+  supported modelPicker settings.
 
 ${pc.bold('Examples:')}
   clodex favorites
@@ -233,9 +233,9 @@ ${pc.bold('Examples:')}
 
 export function patchHelpText(): string {
   return `${pc.bold('clodex patch')} v${VERSION}
-Patch the installed Claude Code binary so clodex favorites and aliases are
-first-class: accepted by the Agent tool, listed in /model, resolved to their
-real ids, and reporting the correct context window.
+Apply the two Claude Code compatibility patches that settings cannot provide:
+OpenAI native-context ownership and removal of Clodex's local proxy from shell,
+hook, and MCP child processes.
 
 ${pc.bold('Usage:')}
   clodex patch
@@ -247,12 +247,10 @@ ${pc.bold('Options:')}
   --trace      Show per-patch-site results (OK/SKIP/FAIL)
 
 ${pc.bold('Behavior:')}
-  The patch map is built automatically from your clodex favorites and aliases
-  (clodex models); context windows come from provider metadata. A pristine
-  per-version backup is kept, and a manifest (~/.clodex/patch-state.json)
-  makes re-runs no-ops until your config or Claude Code version changes —
-  then the binary is restored first and re-patched fresh.
-  Run clodex patch again after every claude update.`;
+  Claude Code 2.1.250 is required. Model names and metadata use supported
+  settings rather than binary patches. A pristine per-version backup is kept,
+  and a manifest (~/.clodex/patch-state.json) makes unchanged re-runs no-ops.
+  clodex claude refuses to launch if a required patch is missing or stale.`;
 }
 
 export function printHelp(text: string): void {
