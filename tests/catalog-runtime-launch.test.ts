@@ -103,12 +103,12 @@ describe('catalog launch native compaction ownership', () => {
     expect(state.launchEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('244800');
   });
 
-  it('disables native compaction on every route in a mixed catalog', async () => {
+  it('keeps native compaction available when the catalog also has an unrelated route', async () => {
     process.env.CLODEX_OPENAI_COMPACTION = '1';
 
     await launch([nativeRoute, anthropicRoute]);
 
-    expect(state.routes.map(route => route.nativeCompaction)).toEqual([false, false]);
+    expect(state.routes.map(route => route.nativeCompaction)).toEqual([true, false]);
     expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
   });
 

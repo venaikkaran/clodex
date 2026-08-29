@@ -598,6 +598,62 @@ describe('catalog model aliases', () => {
     }
   });
 
+  it('resolves a launch-pinned native compaction identity without exposing credentials', async () => {
+    const route: ProxyRoute = {
+      aliasId: 'clodex:openai-oauth:gpt-5.6-sol',
+      realModelId: 'gpt-5.6-sol',
+      displayName: 'Sol',
+      upstreamUrl: '',
+      apiKey: 'boot-token',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai',
+      providerId: 'openai-oauth',
+      authType: 'oauth',
+      compHash: 'family-56',
+    };
+    const resolveRoute = vi.fn(async (configured: ProxyRoute, context: {
+      launchTicket?: string;
+    }) => ({
+      ...configured,
+      apiKey: 'live-secret-token',
+      oauthAccountId: context.launchTicket === 'signed-ticket' ? 'account-one' : undefined,
+    }));
+    const handle = await startProxyCatalog(
+      [route],
+      route.aliasId,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      [{ name: 'sol', routeId: route.aliasId }],
+      resolveRoute,
+    );
+
+    try {
+      expect(await handle.resolveNativeCompactionIdentity?.('sol', 'signed-ticket', 'high'))
+        .toEqual({
+          accountId: 'account-one',
+          endpoint: 'wss://chatgpt.com/backend-api/codex/responses',
+          modelId: 'gpt-5.6-sol',
+          resolvedEffort: 'high',
+          compHash: 'family-56',
+        });
+      expect(resolveRoute).toHaveBeenCalledWith(route, { launchTicket: 'signed-ticket' });
+
+      handle.replaceCatalog(
+        [{ ...route, compHash: undefined }],
+        route.aliasId,
+        [{ name: 'sol', routeId: route.aliasId }],
+      );
+      expect(await handle.resolveNativeCompactionIdentity?.('sol', 'signed-ticket', 'high'))
+        .toMatchObject({ modelId: 'gpt-5.6-sol', resolvedEffort: 'high' });
+      expect(await handle.resolveNativeCompactionIdentity?.('sol', 'signed-ticket'))
+        .toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('rejects unresolved configured model ids without using the default route', async () => {
     const route: ProxyRoute = {
       aliasId: 'clodex:test:default-model',
@@ -755,7 +811,7 @@ describe('catalog model aliases', () => {
     }
   });
 
-  it('routes only the canonical alias and blocks every equivalent saved spelling', async () => {
+  it('routes alias case variants while stale aliases and inexact route ids fail closed', async () => {
     const defaultRoute: ProxyRoute = {
       aliasId: 'clodex:test:default-model',
       realModelId: 'default-model',
@@ -767,19 +823,37 @@ describe('catalog model aliases', () => {
     };
     const aliasRoute: ProxyRoute = {
       ...defaultRoute,
-      aliasId: 'clodex:test:alias-model',
-      realModelId: 'alias-model',
+      aliasId: 'clodex:Test-Provider:Alias-Model',
+      realModelId: 'Alias-Model',
       displayName: 'Alias Model',
-      upstreamUrl: 'https://alias.example',
+      upstreamUrl: '',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai-compatible',
+      baseURL: 'https://alias.example/v1',
+      providerId: 'Test-Provider',
     };
     const modelAliases = resolveCatalogModelAliases([
-      { name: 'LuNa', providerId: 'test-provider', modelId: 'alias-model' },
-      { name: 'LUNA', providerId: 'test-provider', modelId: 'alias-model' },
-    ], (_providerId, modelId) => (
-      modelId === 'alias-model' ? aliasRoute : undefined
+      { name: 'LuNa', providerId: 'Test-Provider', modelId: 'Alias-Model' },
+      { name: 'LUNA', providerId: 'Test-Provider', modelId: 'Alias-Model' },
+      { name: 'stale', providerId: 'Test-Provider', modelId: 'Missing-Model' },
+    ], (providerId, modelId) => (
+      providerId === 'Test-Provider' && modelId === 'Alias-Model'
+        ? aliasRoute
+        : undefined
     ));
     const fetchMock = vi.fn(async () => new Response(
-      JSON.stringify({ type: 'message', model: 'alias-model' }),
+      JSON.stringify({
+        id: 'chatcmpl_alias',
+        object: 'chat.completion',
+        created: 1,
+        model: 'Alias-Model',
+        choices: [{
+          index: 0,
+          message: { role: 'assistant', content: 'alias result' },
+          finish_reason: 'stop',
+        }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     ));
     stubTestGlobal('fetch', fetchMock);
@@ -794,25 +868,40 @@ describe('catalog model aliases', () => {
     );
 
     try {
-      const canonical = await postToProxy(handle.port, handle.token, {
-        model: 'luna',
-        max_tokens: 100,
-        messages: [{ role: 'user', content: 'hi' }],
-        stream: false,
-      });
-      expect(canonical.status).toBe(200);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      for (const savedName of ['LuNa', 'LUNA']) {
-        const blocked = await postToProxy(handle.port, handle.token, {
-          model: savedName,
+      for (const model of [
+        'luna',
+        'LuNa',
+        'LUNA',
+        'CLODEX:Test-Provider:Alias-Model',
+      ]) {
+        const response = await postToProxy(handle.port, handle.token, {
+          model,
           max_tokens: 100,
           messages: [{ role: 'user', content: 'hi' }],
           stream: false,
         });
-        expect(blocked.status, savedName).toBe(400);
+        expect(response.status, model).toBe(200);
       }
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock.mock.calls.map(call => String(call[0]))).toEqual(
+        Array(4).fill('https://alias.example/v1/chat/completions'),
+      );
+
+      for (const model of [
+        'stale',
+        'StAlE',
+        'CLODEX:test-provider:Alias-Model',
+        'CLODEX:Test-Provider:alias-model',
+      ]) {
+        const response = await postToProxy(handle.port, handle.token, {
+          model,
+          max_tokens: 100,
+          messages: [{ role: 'user', content: 'hi' }],
+          stream: false,
+        });
+        expect(response.status, model).toBe(400);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     } finally {
       await handle.close();
       restoreTestGlobals();
@@ -1290,9 +1379,7 @@ describe('translated request cancellation', () => {
   }, 20_000);
 });
 
-it('returns an HTTP error when request translation throws instead of leaving the client pending', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'clodex-sdk-translation-error-'));
-    const inferenceLogPath = join(dir, 'inference.jsonl');
+it('rejects malformed translated requests before provider dispatch', async () => {
     const route: ProxyRoute = {
       aliasId: 'clodex:test:translated-model',
       realModelId: 'translated-model',
@@ -1304,7 +1391,7 @@ it('returns an HTTP error when request translation throws instead of leaving the
       baseURL: 'http://127.0.0.1:1/v1',
       providerId: 'test-provider',
     };
-    const handle = await startProxyCatalog([route], route.aliasId, false, inferenceLogPath);
+    const handle = await startProxyCatalog([route], route.aliasId);
 
     try {
       const res = await postToProxy(handle.port, handle.token, {
@@ -1314,19 +1401,18 @@ it('returns an HTTP error when request translation throws instead of leaving the
         stream: true,
       }, 'req-translate-error');
 
-      expect(res.status).toBe(502);
-      expect(res.body).toContain('error');
-      const entries = (await readFlushedLog(inferenceLogPath)).trim().split('\n').map(line => JSON.parse(line));
-      expect(entries).toContainEqual(expect.objectContaining({
-        event: 'translation_failed',
-        requestId: 'req-translate-error',
-        phase: 'preparing_translation',
-        sdkParts: 0,
-        translatedBytes: 0,
-      }));
+      expect(res.status).toBe(400);
+      expect(res.body).toContain('Invalid JSON body');
+
+      const unsupportedSystem = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        system: [{ type: 'future_system_block', text: 'future instruction' }],
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      expect(unsupportedSystem.status).toBe(400);
+      expect(unsupportedSystem.body).toContain('Invalid Anthropic request body');
     } finally {
       await handle.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -1454,6 +1540,61 @@ it('returns an HTTP error when request translation throws instead of leaving the
     } finally {
       await handle.close();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  }, 20_000);
+
+  it('does not replay an exhausted plan', async () => {
+    const previousMaxRetries = process.env.CLODEX_UPSTREAM_MAX_RETRIES;
+    process.env.CLODEX_UPSTREAM_MAX_RETRIES = '0';
+    let requestCount = 0;
+    const upstream = http.createServer((req, res) => {
+      requestCount += 1;
+      req.resume();
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Connection': 'close' });
+      res.end(JSON.stringify({
+        error: {
+          type: 'usage_limit_reached',
+          code: 'usage_limit_reached',
+          message: 'Weekly plan allowance exhausted',
+          retry_after_seconds: 21_600,
+        },
+      }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      upstream.once('error', reject);
+      upstream.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = requireTcpAddress(upstream.address(), 'test upstream did not bind');
+    const route: ProxyRoute = {
+      aliasId: 'clodex:test:plan-limited',
+      realModelId: 'plan-limited',
+      displayName: 'Plan Limited',
+      upstreamUrl: '',
+      apiKey: 'provider-key',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai-compatible',
+      baseURL: `http://127.0.0.1:${address.port}/v1`,
+      providerId: 'test-provider',
+    };
+    const handle = await startProxyCatalog([route], route.aliasId, false);
+
+    try {
+      const response = await postToProxy(handle.port, handle.token, {
+        model: route.aliasId,
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'do not replay this' }],
+        stream: true,
+      }, 'req-plan-limit', '/v1/messages', undefined, 'plan-limited-agent');
+
+      expect(requestCount).toBe(1);
+      expect(response.status).toBe(429);
+      expect(response.headers['retry-after']).toBeUndefined();
+      expect(response.body).toContain('Weekly plan allowance exhausted');
+    } finally {
+      await handle.close();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+      if (previousMaxRetries === undefined) delete process.env.CLODEX_UPSTREAM_MAX_RETRIES;
+      else process.env.CLODEX_UPSTREAM_MAX_RETRIES = previousMaxRetries;
     }
   }, 20_000);
 

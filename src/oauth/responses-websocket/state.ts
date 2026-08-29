@@ -20,6 +20,10 @@ import type {
 } from './types.js';
 import { conversationItemKind, conversationItemHash } from './continuation.js';
 import { isString } from '../../runtime/type-guards.js';
+import {
+  dualCompactionPairAsCheckpoint,
+  loadStoredDualCompactionPairs,
+} from '../dual-compaction.js';
 
 // A Claude session partition can have multiple valid conversation heads at
 // once: rewinds/branches, hidden title-generation requests, and stop hooks can
@@ -150,14 +154,21 @@ function upsertCompactionCheckpoint(
   }
 }
 
-export function saveCompactionCheckpoint(entry: ConnectionEntry): void {
+export interface SavedCompactionCheckpoint {
+  checkpoint: HydratedCompactionCheckpoint;
+  persistence: PersistCompactionCheckpointResult;
+}
+
+export function buildCompactionCheckpoint(
+  entry: ConnectionEntry,
+): HydratedCompactionCheckpoint | undefined {
   if (
     !entry.checkpointKey
     || !entry.requestInput
     || !entry.expectedAssistant
     || !entry.compactedInput
-  ) return;
-  const checkpoint: HydratedCompactionCheckpoint = {
+  ) return undefined;
+  return {
     connectionId: entry.debugId,
     lineageId: entry.lineageId,
     lineageKey: entry.lineageKey,
@@ -187,7 +198,14 @@ export function saveCompactionCheckpoint(entry: ConnectionEntry): void {
     retention: entry.checkpointRetention ?? 'cache',
     markerId: entry.checkpointMarkerId,
   };
-  persistCompactionCheckpoint(checkpoint, entry.debug);
+}
+
+export function saveCompactionCheckpoint(
+  entry: ConnectionEntry,
+): SavedCompactionCheckpoint | undefined {
+  const checkpoint = buildCompactionCheckpoint(entry);
+  if (!checkpoint) return undefined;
+  return { checkpoint, persistence: persistCompactionCheckpoint(checkpoint, entry.debug) };
 }
 
 export type PersistCompactionCheckpointResult = SaveStoredResponsesCheckpointResult
@@ -196,6 +214,7 @@ export type PersistCompactionCheckpointResult = SaveStoredResponsesCheckpointRes
 export function persistCompactionCheckpoint(
   checkpoint: HydratedCompactionCheckpoint,
   debug: (message: string) => void,
+  supersededLineageKey?: string,
 ): PersistCompactionCheckpointResult {
   if (!checkpoint.checkpointStoreDir) {
     if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
@@ -219,7 +238,8 @@ export function persistCompactionCheckpoint(
         claudeCompactionSummaryHash: checkpoint.claudeCompactionSummaryHash,
         promptFieldHashes: checkpoint.promptFieldHashes,
         lastUsedAt: checkpoint.lastUsedAt,
-    }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION, MAX_COMPACTION_CHECKPOINTS);
+    }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION, MAX_COMPACTION_CHECKPOINTS,
+    supersededLineageKey);
     if (!persisted.ok) {
       debug(`compact checkpoint persistence refused: ${persisted.reason}`);
       if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
@@ -227,6 +247,12 @@ export function persistCompactionCheckpoint(
     }
     // Keep only a small hot set. Older durable payloads are hydrated after
     // their lightweight lineage metadata matches.
+    if (supersededLineageKey !== undefined) {
+      const partition = (compactionCheckpoints.get(checkpoint.key) ?? [])
+        .filter(candidate => candidate.lineageKey !== supersededLineageKey);
+      if (partition.length) compactionCheckpoints.set(checkpoint.key, partition);
+      else compactionCheckpoints.delete(checkpoint.key);
+    }
     upsertCompactionCheckpoint(checkpoint);
     return persisted;
   } catch (error) {
@@ -420,6 +446,11 @@ export function loadCompactionCheckpointStore(
       checkpointStoreNextScanAt.set(directory, now + CHECKPOINT_STORE_RESCAN_INTERVAL_MS);
     }
     if (requestedCheckpointKey) {
+      // Rewinds and branches can resume any retained Hybrid checkpoint, not
+      // only the newest one. The durable store already caps each partition.
+      for (const pair of loadStoredDualCompactionPairs(directory, requestedCheckpointKey, now)) {
+        upsertCompactionCheckpoint(dualCompactionPairAsCheckpoint(pair, directory, now));
+      }
       for (const checkpoint of checkpointEntries(requestedCheckpointKey)) {
         if (checkpoint.requestInputHashes.length > 0 || checkpoint.checkpointStoreDir !== directory) continue;
         const stored = loadStoredResponsesCheckpoint(directory, checkpoint.key, checkpoint.lineageKey);

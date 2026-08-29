@@ -11,7 +11,7 @@ export const CANONICAL_EFFORT_LEVELS = [
   'max',
 ] as const;
 
-type CanonicalEffortLevel = (typeof CANONICAL_EFFORT_LEVELS)[number];
+export type CanonicalEffortLevel = (typeof CANONICAL_EFFORT_LEVELS)[number];
 
 export const UNSUPPORTED_EFFORT_POLICIES = [
   'provider-default',
@@ -21,7 +21,7 @@ export const UNSUPPORTED_EFFORT_POLICIES = [
 ] as const;
 
 export type UnsupportedEffortPolicy = (typeof UNSUPPORTED_EFFORT_POLICIES)[number];
-export const DEFAULT_UNSUPPORTED_EFFORT_POLICY: UnsupportedEffortPolicy = 'provider-default';
+export const DEFAULT_UNSUPPORTED_EFFORT_POLICY: UnsupportedEffortPolicy = 'down';
 export const EFFORT_RESOLUTION_HEADER = 'x-clodex-effort-resolution';
 export const MAX_EFFORT_RESOLUTION_WARNINGS = 32;
 const MAX_EFFORT_DIAGNOSTIC_LENGTH = 256;
@@ -63,7 +63,7 @@ const EFFORT_RANK = {
   max: 6,
 } satisfies Readonly<Record<CanonicalEffortLevel, number>>;
 
-function isCanonicalEffortLevel(value: string): value is CanonicalEffortLevel {
+export function isCanonicalEffortLevel(value: string): value is CanonicalEffortLevel {
   return EFFORT_LEVEL_SET.has(value);
 }
 

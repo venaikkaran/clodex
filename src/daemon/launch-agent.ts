@@ -6,8 +6,9 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { getAppHome, getDaemonLaunchAgentPath } from '../config/paths.js';
+import { applyClodexClaudeConfigDir } from '../runtime/claude-isolation.js';
 
 const DAEMON_LAUNCH_AGENT_LABEL = 'com.clodex.daemon';
 const DAEMON_ENV_PASSTHROUGH = [
@@ -18,11 +19,21 @@ const DAEMON_ENV_PASSTHROUGH = [
   'CLODEX_TRACE',
 ] as const;
 const DAEMON_ABSOLUTE_PATH_ENV = [
-  'CLAUDE_CONFIG_DIR',
   'CLODEX_CREDENTIAL_HELPER',
-  'TWEAKCC_CC_INSTALLATION_PATH',
-  'TWEAKCC_CONFIG_DIR',
 ] as const;
+
+export function isDefaultDaemonHome(env: NodeJS.ProcessEnv): boolean {
+  const defaultHome = getAppHome({ ...env, CLODEX_HOME: undefined });
+  return resolve(getAppHome(env)) === resolve(defaultHome);
+}
+
+function assertDefaultDaemonHome(env: NodeJS.ProcessEnv): void {
+  if (!isDefaultDaemonHome(env)) {
+    throw new Error(
+      'LaunchAgent changes are disabled for a non-default CLODEX_HOME; run the candidate daemon in the foreground',
+    );
+  }
+}
 
 function xmlEscape(value: string): string {
   return value
@@ -39,6 +50,7 @@ export function daemonLaunchAgentPlist(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const appHome = getAppHome(env);
+  const claudeConfigDir = applyClodexClaudeConfigDir({ ...env })['CLAUDE_CONFIG_DIR']!;
   const daemonPort = env['CLODEX_DAEMON_PORT']?.trim();
   const inherited = [
     ...DAEMON_ABSOLUTE_PATH_ENV.flatMap(name => {
@@ -68,6 +80,8 @@ export function daemonLaunchAgentPlist(
   <dict>
     <key>CLODEX_HOME</key>
     <string>${xmlEscape(appHome)}</string>
+    <key>CLAUDE_CONFIG_DIR</key>
+    <string>${xmlEscape(claudeConfigDir)}</string>
     ${daemonPort ? `<key>CLODEX_DAEMON_PORT</key>
     <string>${xmlEscape(daemonPort)}</string>` : ''}
 ${inherited}
@@ -108,6 +122,7 @@ export function installDaemonLaunchAgent(
   if (process.platform !== 'darwin') {
     throw new Error('Automatic daemon supervision currently supports macOS launchd only');
   }
+  assertDefaultDaemonHome(env);
   const path = getDaemonLaunchAgentPath(env);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   mkdirSync(`${getAppHome(env)}/logs`, { recursive: true, mode: 0o700 });
@@ -126,6 +141,7 @@ export function installDaemonLaunchAgent(
 export function uninstallDaemonLaunchAgent(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  assertDefaultDaemonHome(env);
   const path = getDaemonLaunchAgentPath(env);
   try {
     readFileSync(path);

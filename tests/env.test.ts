@@ -85,11 +85,11 @@ describe('detectConflicts', () => {
     expect(conflicts.some(c => c.name === 'ANTHROPIC_API_KEY' && c.value === 'old-key')).toBe(true);
   });
 
-  it('does not report explicit built-in model overrides that launches preserve', () => {
-    process.env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = 'user-sonnet';
-    process.env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = 'user-opus';
-    process.env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = 'user-haiku';
-    process.env['ANTHROPIC_DEFAULT_FABLE_MODEL'] = 'user-fable';
+  it('does not report explicit native built-in model targets that launches preserve', () => {
+    process.env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = 'claude-sonnet-4-6';
+    process.env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = 'claude-opus-4-6';
+    process.env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = 'claude-haiku-4-5';
+    process.env['ANTHROPIC_DEFAULT_FABLE_MODEL'] = 'fable';
 
     expect(detectConflicts()).toEqual([]);
   });
@@ -285,6 +285,7 @@ describe('buildHttpProxyChildEnv', () => {
       ANTHROPIC_MODEL: process.env['ANTHROPIC_MODEL'],
       ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
       CLAUDE_CODE_USE_VERTEX: process.env['CLAUDE_CODE_USE_VERTEX'],
+      ANTHROPIC_DEFAULT_OPUS_MODEL: process.env['ANTHROPIC_DEFAULT_OPUS_MODEL'],
       NO_PROXY: process.env['NO_PROXY'],
       no_proxy: process.env['no_proxy'],
     };
@@ -293,6 +294,7 @@ describe('buildHttpProxyChildEnv', () => {
     process.env['ANTHROPIC_MODEL'] = 'sonnet';
     process.env['ANTHROPIC_BASE_URL'] = 'https://old-gateway.example';
     process.env['CLAUDE_CODE_USE_VERTEX'] = '1';
+    process.env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = 'claude-opus-4-6[1m]';
     process.env['NO_PROXY'] = 'localhost,api.anthropic.com,.internal.example';
     delete process.env['no_proxy'];
     try {
@@ -307,6 +309,7 @@ describe('buildHttpProxyChildEnv', () => {
       expect(env['ANTHROPIC_API_KEY']).toBe('normal-api-key');
       expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('normal-auth-token');
       expect(env['ANTHROPIC_MODEL']).toBe('sonnet');
+      expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL']).toBe('claude-opus-4-6[1m]');
       expect(env['CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK']).toBe('1');
       expect(env['CLODEX_CLAUDE_FAST_MODE']).toBe('1');
       expect(env['CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK']).toBe('1');

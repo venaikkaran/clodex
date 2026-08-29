@@ -5,7 +5,14 @@ import * as net from 'node:net';
 import type { AddressInfo, Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { URL } from 'node:url';
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import {
+  brotliDecompressSync,
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  gunzipSync,
+  inflateSync,
+} from 'node:zlib';
 import type {
   ProxyHandle,
   ProxyModelAlias,
@@ -13,8 +20,12 @@ import type {
   ProxyRequestOptimizer,
   ProxyRouteRequestResolver,
 } from '../proxy/index.js';
-import { proxyModelAliasLookupNames, startProxyCatalog } from '../proxy/index.js';
-import { getPatchReasoningCapabilities } from '../provider-factory.js';
+import {
+  proxyModelAliasLookupId,
+  proxyModelAliasLookupNames,
+  startProxyCatalog,
+} from '../proxy/index.js';
+import { getClientReasoningCapabilities } from '../provider-factory.js';
 import {
   DEFAULT_UNSUPPORTED_EFFORT_POLICY,
   EFFORT_RESOLUTION_HEADER,
@@ -42,11 +53,14 @@ import {
   isClaudeCodeCompactRequest,
   stripOpenAiPrivateStateForAnthropic,
   validatedAnthropicEffortFromRequest,
+  isAnthropicRequest,
+  isTranslatableAnthropicRequest,
   type AnthropicRequest,
 } from '../sdk-adapter.js';
 import {
   anthropicMessagesEndpoint,
   estimateAnthropicInputTokens,
+  normalizeAnthropicGatewayPath,
   type AnthropicMessagesEndpoint,
 } from '../providers/anthropic-endpoints.js';
 import {
@@ -61,7 +75,7 @@ import {
   type InferenceFailureSource,
   type InferenceResponsePhase,
 } from '../observability/trace-log.js';
-import type { JsonValue } from '../oauth/responses-websocket/types.js';
+import type { JsonObject, JsonValue } from '../oauth/responses-websocket/types.js';
 import { hasClodexNativeCompactionMarkerInAnthropicBody } from '../oauth/responses-websocket/continuation.js';
 import { supportsOpenAiNativeCompactionRoute } from '../oauth/responses-compaction.js';
 import {
@@ -70,6 +84,24 @@ import {
 } from '../anthropic-beta-policy.js';
 import type { CompactionMode } from '../compaction-mode.js';
 import { resolveContextWindow } from '../models/context-window.js';
+import { getResponsesCheckpointsPath } from '../config/paths.js';
+import {
+  beginDualCompaction,
+  cancelDualCompaction,
+  dualCompactionCursorFromAnthropicRequest,
+  readableSummaryFromAnthropicResponse,
+  runDualCompaction,
+} from '../oauth/dual-compaction.js';
+import type { OpenAiCompactionIdentity } from '../oauth/responses-compaction-compatibility.js';
+import {
+  formatAnthropicModelEntry,
+  formatAnthropicModelList,
+  type ModelDisplayEntry,
+} from '../server/models.js';
+import {
+  isAllowedGatewayHost,
+  isDisallowedGatewayOrigin,
+} from '../server/auth.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
@@ -77,6 +109,7 @@ const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_USAGE_SSE_BLOCK_BYTES = 64 * 1024;
 const MAX_LAUNCH_TICKET_BYTES = 4 * 1024;
 const CLAUDE_PRECOMPACT_RATIO = 0.9;
+const HYBRID_READABLE_CLAUDE_MODEL = 'claude-fable-5';
 
 type ResponseUsage = {
   usageStage: 'message_start' | 'message_delta';
@@ -235,6 +268,8 @@ export interface HttpProxyOptions {
   resolveRouteForRequest?: ProxyRouteRequestResolver;
   /** Resolve only the signed launch mode for native Anthropic passthrough. */
   compactionModeForLaunchTicket?: (ticket: string | undefined) => CompactionMode | undefined;
+  /** Serve only the authenticated Anthropic endpoint; do not create a MITM proxy or CA. */
+  endpointMode?: boolean;
   /** Snapshotted global unsupported-effort behavior for this proxy process. */
   effortPolicy?: UnsupportedEffortPolicy;
   /** Optionally rewrite a translated request before it reaches the local adapter. */
@@ -318,6 +353,12 @@ export interface HttpProxyHandle {
   port: number;
   caCertPath: string;
   modelIds: string[];
+  supportsNativeCompactionModel: (modelId: string) => boolean;
+  resolveNativeCompactionIdentity: (
+    modelId: string,
+    launchTicket: string,
+    requestedEffort?: string,
+  ) => Promise<OpenAiCompactionIdentity | undefined>;
   inferenceLogPath?: string;
   webSocketDiagnosticsLogPath?: string;
   /** Atomically replace both translated-adapter and outer selective routes. */
@@ -429,11 +470,13 @@ function copyResponse(
 function requestHeadersWithoutProxyHeaders(
   req: http.IncomingMessage,
   rewrittenBody?: Buffer,
+  stripLocalHeaders = false,
 ): string[] {
   const headers: string[] = [];
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!;
     if (/^proxy-(authorization|connection)$/i.test(name)) continue;
+    if (stripLocalHeaders && (/^x-clodex-/i.test(name) || /^host$/i.test(name))) continue;
     if (rewrittenBody && /^(content-encoding|content-length|transfer-encoding)$/i.test(name)) continue;
     headers.push(name, req.rawHeaders[i + 1] ?? '');
   }
@@ -523,10 +566,15 @@ function forwardRawAnthropicRequest(
       port: origin.port || 443,
       method: req.method,
       path: req.url,
-      headers: requestHeadersWithoutProxyHeaders(
-        req,
-        rewrittenBody ? rawBody : undefined,
-      ),
+      headers: [
+        ...requestHeadersWithoutProxyHeaders(
+          req,
+          rewrittenBody ? rawBody : undefined,
+          true,
+        ),
+        'Host',
+        origin.host,
+      ],
       servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
       rejectUnauthorized,
       agent,
@@ -632,6 +680,269 @@ function forwardRawAnthropicRequest(
     });
     upstream.end(rawBody);
   });
+}
+
+interface BufferedAnthropicResponse {
+  statusCode: number;
+  statusMessage?: string;
+  rawHeaders: string[];
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+function bufferRawAnthropicRequest(
+  req: http.IncomingMessage,
+  rawBody: Buffer,
+  origin: URL,
+  rejectUnauthorized: boolean,
+  agent?: https.Agent,
+  rewrittenBody = false,
+): Promise<BufferedAnthropicResponse> {
+  return new Promise((resolve, reject) => {
+    const upstream = https.request({
+      protocol: 'https:',
+      hostname: origin.hostname,
+      port: origin.port || 443,
+      method: req.method,
+      path: req.url,
+      headers: [
+        ...requestHeadersWithoutProxyHeaders(
+          req,
+          rewrittenBody ? rawBody : undefined,
+          true,
+        ),
+        'Host',
+        origin.host,
+      ],
+      servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
+      rejectUnauthorized,
+      agent,
+    }, response => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          response.destroy(new Error('Anthropic compact response body too large'));
+          return;
+        }
+        chunks.push(Buffer.from(chunk));
+      });
+      response.once('end', () => resolve({
+        statusCode: response.statusCode ?? 502,
+        statusMessage: response.statusMessage,
+        rawHeaders: response.rawHeaders,
+        headers: response.headers,
+        body: Buffer.concat(chunks),
+      }));
+      response.once('error', reject);
+    });
+    upstream.once('error', reject);
+    upstream.end(rawBody);
+  });
+}
+
+function decodedBufferedAnthropicBody(response: BufferedAnthropicResponse): string {
+  const rawEncoding = response.headers['content-encoding'];
+  const encoding = (Array.isArray(rawEncoding) ? rawEncoding[0] : rawEncoding)
+    ?.trim()
+    .toLowerCase();
+  const options = { maxOutputLength: MAX_BODY_BYTES };
+  const body = !encoding || encoding === 'identity'
+    ? response.body
+    : encoding === 'gzip'
+      ? gunzipSync(response.body, options)
+      : encoding === 'br'
+        ? brotliDecompressSync(response.body, options)
+        : encoding === 'deflate'
+          ? inflateSync(response.body, options)
+          : undefined;
+  if (!body) throw new Error(`Unsupported Anthropic compact response encoding: ${encoding}`);
+  return body.toString('utf8');
+}
+
+function writeBufferedAnthropicResponse(
+  res: http.ServerResponse,
+  response: BufferedAnthropicResponse,
+): void {
+  res.writeHead(response.statusCode, response.statusMessage, response.rawHeaders);
+  res.end(response.body);
+}
+
+function sendCompactionError(
+  res: http.ServerResponse,
+  statusCode: number,
+  message: string,
+  type = 'api_error',
+): void {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({
+    type: 'error',
+    error: { type, message },
+  }));
+}
+
+function handleAnthropicRequestError(res: http.ServerResponse, error: Error): void {
+  if (res.headersSent) {
+    res.destroy(error);
+    return;
+  }
+  res.writeHead(500, { 'Content-Type': 'text/plain' });
+  res.end(error.message);
+}
+
+function applyNativeAnthropicEffort(
+  request: AnthropicRequest,
+  policy: UnsupportedEffortPolicy,
+) {
+  const npm = '@ai-sdk/anthropic';
+  const reasoningMetadata = { upstreamModelId: request.model };
+  const capabilities = getClientReasoningCapabilities(
+    npm,
+    request.model,
+    reasoningMetadata,
+  );
+  const resolution = resolveRequestEffort(
+    validatedAnthropicEffortFromRequest(request),
+    capabilities,
+    policy,
+  );
+  return {
+    request: applyAnthropicRequestEffort(
+      request,
+      resolution,
+      npm,
+      request.model,
+      reasoningMetadata,
+    ),
+    diagnostic: effortResolutionDiagnostic(resolution, capabilities),
+  };
+}
+
+async function handleHybridClaudeCompaction(context: {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  request: AnthropicRequest;
+  routed: boolean;
+  adapter: ProxyHandle | null;
+  launchTicket?: string;
+  claudeSessionId?: string;
+  claudeAgentId?: string;
+  anthropicOrigin: URL;
+  anthropicRejectUnauthorized: boolean;
+  anthropicAgent?: https.Agent;
+  effortPolicy: UnsupportedEffortPolicy;
+  reportEffortDiagnostic: (diagnostic: string | undefined) => string | undefined;
+  compactionModeForLaunchTicket?: HttpProxyOptions['compactionModeForLaunchTicket'];
+}): Promise<boolean> {
+  if (context.claudeAgentId
+    || context.compactionModeForLaunchTicket?.(context.launchTicket) !== 'hybrid'
+    || !isClaudeCodeCompactRequest(context.request)) return false;
+  if (!context.claudeSessionId) {
+    sendCompactionError(context.res, 503, 'Hybrid compaction needs a stable Claude session id');
+    return true;
+  }
+  if (!context.adapter?.compactForHybrid) {
+    sendCompactionError(
+      context.res,
+      503,
+      'Hybrid compaction is unavailable because the native OpenAI compactor is not ready',
+    );
+    return true;
+  }
+
+  let readableRequest = stripOpenAiPrivateStateForAnthropic(context.request);
+  if (context.routed) {
+    readableRequest = { ...readableRequest, model: HYBRID_READABLE_CLAUDE_MODEL };
+  }
+  try {
+    const prepared = applyNativeAnthropicEffort(readableRequest, context.effortPolicy);
+    readableRequest = prepared.request;
+    const reported = context.reportEffortDiagnostic(prepared.diagnostic);
+    if (reported) context.res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
+  } catch (error) {
+    if (!(error instanceof EffortResolutionError)) throw error;
+    sendCompactionError(context.res, error.statusCode, error.message, 'invalid_request_error');
+    return true;
+  }
+
+  const rawBody = Buffer.from(JSON.stringify(readableRequest));
+  const cursorInput = dualCompactionCursorFromAnthropicRequest(readableRequest);
+  const reservation = beginDualCompaction({
+    directory: getResponsesCheckpointsPath(),
+    sessionId: context.claudeSessionId,
+    cursorInput,
+  });
+  try {
+    const readablePromise = bufferRawAnthropicRequest(
+      context.req,
+      rawBody,
+      context.anthropicOrigin,
+      context.anthropicRejectUnauthorized,
+      context.anthropicAgent,
+      true,
+    );
+    const nativePromise = context.adapter.compactForHybrid({
+      body: readableRequest,
+      launchTicket: context.launchTicket,
+      claudeSessionId: context.claudeSessionId,
+    });
+    const [readableResult, nativeResult] = await Promise.allSettled([
+      readablePromise,
+      nativePromise,
+    ]);
+    if (readableResult.status === 'rejected') {
+      sendCompactionError(
+        context.res,
+        502,
+        `Anthropic readable compaction failed: ${
+          readableResult.reason instanceof Error
+            ? readableResult.reason.message
+            : String(readableResult.reason)
+        }`,
+      );
+      return true;
+    }
+    if (readableResult.value.statusCode >= 400) {
+      writeBufferedAnthropicResponse(context.res, readableResult.value);
+      return true;
+    }
+    if (nativeResult.status === 'rejected') {
+      sendCompactionError(
+        context.res,
+        503,
+        `OpenAI native compaction failed: ${
+          nativeResult.reason instanceof Error
+            ? nativeResult.reason.message
+            : String(nativeResult.reason)
+        }`,
+      );
+      return true;
+    }
+
+    const summary = readableSummaryFromAnthropicResponse(
+      decodedBufferedAnthropicBody(readableResult.value),
+    );
+    const paired = await runDualCompaction({
+      directory: getResponsesCheckpointsPath(),
+      checkpointKey: nativeResult.value.checkpoint.key,
+      sessionId: context.claudeSessionId,
+      cursorInput,
+      reservation,
+      createReadable: () => Promise.resolve({ summary, value: readableResult.value }),
+      createNative: () => Promise.resolve(nativeResult.value),
+    });
+    writeBufferedAnthropicResponse(context.res, paired.readable);
+  } catch (error) {
+    sendCompactionError(
+      context.res,
+      503,
+      `Hybrid compaction did not commit: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    cancelDualCompaction(reservation);
+  }
+  return true;
 }
 
 function forwardToAdapter(
@@ -1085,6 +1396,63 @@ interface HttpProxyCatalogState {
   reservedModelIds: ReadonlySet<string>;
   unavailableAliasReasons: ReadonlyMap<string, string>;
   modelIds: string[];
+  models: Array<{ id: string; name: string; contextWindow?: number }>;
+}
+
+function lookupHttpProxyRoute(
+  catalog: HttpProxyCatalogState,
+  id: string,
+): ProxyRoute | undefined {
+  const route = catalog.routesById.get(normalizeRouteLookupId(id));
+  if (route) return route;
+  const aliasId = proxyModelAliasLookupId(id);
+  return catalog.reservedModelIds.has(aliasId)
+    ? catalog.routesById.get(aliasId)
+    : undefined;
+}
+
+function handleEndpointModelRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  pathname: string,
+  catalog: HttpProxyCatalogState,
+): boolean {
+  if (req.method !== 'GET') return false;
+  if (pathname === '/v1/models') {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(formatAnthropicModelList(catalog.models)));
+    return true;
+  }
+  if (!pathname.startsWith('/v1/models/')) return false;
+
+  req.resume();
+  let modelId: string | undefined;
+  try {
+    modelId = decodeURIComponent(pathname.slice('/v1/models/'.length));
+  } catch {
+    // Invalid path encoding cannot identify a catalog model.
+  }
+  const model = modelId === undefined
+    ? undefined
+    : catalog.models.find(entry =>
+        normalizeRouteLookupId(entry.id) === normalizeRouteLookupId(modelId),
+      );
+  if (!model) {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      type: 'error',
+      error: { type: 'not_found_error', message: `Model '${modelId ?? ''}' not found` },
+    }));
+    return true;
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(formatAnthropicModelEntry(
+    model.id,
+    model.name,
+    model.contextWindow,
+  )));
+  return true;
 }
 
 function createHttpProxyCatalogState(
@@ -1096,7 +1464,7 @@ function createHttpProxyCatalogState(
     routes.map(route => [normalizeRouteLookupId(route.aliasId), route] as const),
   );
   const reservedModelIds = new Set(
-    additionalReservedModelIds.map(normalizeRouteLookupId),
+    additionalReservedModelIds.map(proxyModelAliasLookupId),
   );
   const unavailableAliasReasons = new Map<string, string>();
   const activeAliasNames: string[] = [];
@@ -1113,21 +1481,31 @@ function createHttpProxyCatalogState(
     if (alias.routeId === undefined) continue;
     const route = routesById.get(normalizeRouteLookupId(alias.routeId));
     if (!route) continue;
-    routesById.set(normalizeRouteLookupId(alias.name), route);
+    routesById.set(proxyModelAliasLookupId(alias.name), route);
     activeAliasNames.push(alias.name);
   }
 
+  const modelIds = [...activeAliasNames, ...routes.map(route => route.aliasId)];
   return {
     routesById,
     reservedModelIds,
     unavailableAliasReasons,
-    modelIds: [...activeAliasNames, ...routes.map(route => route.aliasId)],
+    modelIds,
+    models: modelIds.map(id => {
+      const route = routesById.get(normalizeRouteLookupId(id));
+      const model: ModelDisplayEntry = {
+        id,
+        name: route?.displayName ?? id,
+      };
+      if (route?.contextWindow !== undefined) model.contextWindow = route.contextWindow;
+      return model;
+    }),
   };
 }
 
 export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpProxyHandle> {
   const reportEffortDiagnostic = createEffortDiagnosticReporter();
-  const certificates = ensureHttpProxyCertificates();
+  const certificates = options.endpointMode ? undefined : ensureHttpProxyCertificates();
   let catalog = createHttpProxyCatalogState(
     options.routes,
     options.modelAliases,
@@ -1162,9 +1540,10 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   const shutdownController = new AbortController();
   const launchTicketsByClient = new Map<string, string>();
 
-  const handleMitmRequest = async (
+  const handleAnthropicRequest = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
+    endpointLaunchTicket?: string,
   ): Promise<void> => {
     options.onMitmResponse?.(res);
     const requestCatalog = catalog;
@@ -1190,8 +1569,9 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
     const messagesEndpoint = anthropicMessagesEndpoint(req.url);
     if (req.method === 'POST' && messagesEndpoint) {
       const requestId = randomUUID();
-      const launchTicket = launchTicketsByClient.get(socketIdentity(req.socket));
-      let parsed: AnthropicRequest | null = null;
+      const launchTicket = endpointLaunchTicket
+        ?? launchTicketsByClient.get(socketIdentity(req.socket));
+      let parsed: (AnthropicRequest & JsonObject) | null = null;
       let route: ProxyRoute | undefined;
       let adapterBody = rawBody;
       const contentEncoding = (Array.isArray(req.headers['content-encoding'])
@@ -1200,20 +1580,21 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       const encodedRequestBody = contentEncoding !== '' && contentEncoding !== 'identity';
       try {
         const decodedBody = decodeRequestBody(rawBody, req.headers['content-encoding']);
-        const request: AnthropicRequest = JSON.parse(decodedBody);
+        const request: JsonValue = JSON.parse(decodedBody);
+        if (!isAnthropicRequest(request)) throw new Error('Invalid Anthropic request body');
         parsed = request;
         if (encodedRequestBody) adapterBody = Buffer.from(decodedBody);
-        if (isString(request.model)) {
-          route = requestCatalog.routesById.get(normalizeRouteLookupId(request.model));
-        }
+        route = lookupHttpProxyRoute(requestCatalog, request.model);
       } catch {
-        if (encodedRequestBody) {
+        if (options.endpointMode || encodedRequestBody) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             type: 'error',
             error: {
               type: 'invalid_request_error',
-              message: 'Unable to inspect compressed request body',
+              message: encodedRequestBody
+                ? 'Unable to inspect compressed request body'
+                : 'Invalid Anthropic request body',
             },
           }));
           return;
@@ -1231,13 +1612,13 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       const requestedModel = isString(parsed?.model) ? parsed.model : undefined;
       const unresolvedRoutedModel = !route && requestedModel !== undefined && (
         normalizeRouteLookupId(requestedModel).startsWith(HTTP_PROXY_MODEL_PREFIX)
-        || requestCatalog.reservedModelIds.has(normalizeRouteLookupId(requestedModel))
+        || requestCatalog.reservedModelIds.has(proxyModelAliasLookupId(requestedModel))
       );
 
       if (unresolvedRoutedModel) {
         const message = routeUnavailableMessage(
           requestedModel,
-          requestCatalog.unavailableAliasReasons.get(normalizeRouteLookupId(requestedModel)),
+          requestCatalog.unavailableAliasReasons.get(proxyModelAliasLookupId(requestedModel)),
         );
         if (messagesEndpoint === 'messages' && options.inferenceLogPath) {
           writeInferenceRouteUnavailableLog(options.inferenceLogPath, {
@@ -1250,6 +1631,18 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         res.end(JSON.stringify({
           type: 'error',
           error: { type: 'invalid_request_error', message },
+        }));
+        return;
+      }
+
+      if (route
+        && route.modelFormat !== 'anthropic'
+        && parsed
+        && !isTranslatableAnthropicRequest(parsed)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: 'Invalid Anthropic request body' },
         }));
         return;
       }
@@ -1292,6 +1685,24 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         }));
         return;
       }
+
+      if (messagesEndpoint === 'messages' && parsed
+        && await handleHybridClaudeCompaction({
+          req,
+          res,
+          request: parsed,
+          routed: Boolean(route),
+          adapter,
+          launchTicket,
+          claudeSessionId,
+          claudeAgentId: claudeAgentIdHeader,
+          anthropicOrigin,
+          anthropicRejectUnauthorized: options.anthropicRejectUnauthorized ?? true,
+          anthropicAgent,
+          effortPolicy: options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+          reportEffortDiagnostic,
+          compactionModeForLaunchTicket: options.compactionModeForLaunchTicket,
+        })) return;
 
       if (messagesEndpoint === 'messages' && options.inferenceLogPath) {
         const provider = route
@@ -1344,7 +1755,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         // for this local hop, but their JSON model value is not rewritten.
         // Claude Code resolves context windows from the response model field, so
         // substituting the canonical route id here breaks its window lookup for
-        // patched/alias model ids (wrong auto-compact threshold → agent death).
+        // custom alias model ids (wrong auto-compact threshold → agent death).
         const routeHandoff = adapter.createRouteHandoff?.(route);
         try {
           await forwardToAdapter(
@@ -1384,36 +1795,17 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         anthropicBody = Buffer.from(JSON.stringify(forwardedAnthropicRequest));
         rewrittenAnthropicBody = true;
       }
-      if (forwardedAnthropicRequest && isString(forwardedAnthropicRequest.model)) {
-        const npm = '@ai-sdk/anthropic';
-        const reasoningMetadata = {
-          upstreamModelId: forwardedAnthropicRequest.model,
-        };
-        const capabilities = getPatchReasoningCapabilities(
-          npm,
-          forwardedAnthropicRequest.model,
-          reasoningMetadata,
-        );
+      if (forwardedAnthropicRequest) {
         try {
-          const resolution = resolveRequestEffort(
-            validatedAnthropicEffortFromRequest(forwardedAnthropicRequest),
-            capabilities,
+          const prepared = applyNativeAnthropicEffort(
+            forwardedAnthropicRequest,
             options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
           );
-          const reported = reportEffortDiagnostic(
-            effortResolutionDiagnostic(resolution, capabilities),
-          );
+          const reported = reportEffortDiagnostic(prepared.diagnostic);
           if (reported) res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
-          const transformed = applyAnthropicRequestEffort(
-            forwardedAnthropicRequest,
-            resolution,
-            npm,
-            forwardedAnthropicRequest.model,
-            reasoningMetadata,
-          );
-          if (transformed !== forwardedAnthropicRequest) {
-            forwardedAnthropicRequest = transformed;
-            anthropicBody = Buffer.from(JSON.stringify(transformed));
+          if (prepared.request !== forwardedAnthropicRequest) {
+            forwardedAnthropicRequest = prepared.request;
+            anthropicBody = Buffer.from(JSON.stringify(prepared.request));
             rewrittenAnthropicBody = true;
           }
         } catch (error) {
@@ -1484,24 +1876,19 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       false,
     );
   };
-  const mitmServer = https.createServer({
+  const mitmServer = certificates ? https.createServer({
     key: certificates.serverKey,
     cert: certificates.serverCert,
     minVersion: 'TLSv1.2',
   }, (req, res) => {
-    void handleMitmRequest(req, res).catch(error => {
-      if (res.headersSent) {
-        res.destroy(error instanceof Error ? error : new Error(String(error)));
-        return;
-      }
-      res.writeHead(500, { 'Content-Type': 'text/plain' });
-      res.end(error instanceof Error ? error.message : String(error));
+    void handleAnthropicRequest(req, res).catch(error => {
+      handleAnthropicRequestError(res, error instanceof Error ? error : new Error(String(error)));
     });
-  });
+  }) : undefined;
 
   const sockets = new Set<Socket>();
   const mitmSocketsByClientPort = new Map<number, Socket>();
-  mitmServer.on('connection', socket => {
+  mitmServer?.on('connection', socket => {
     sockets.add(socket);
     if (socket.remotePort !== undefined) {
       mitmSocketsByClientPort.set(socket.remotePort, socket);
@@ -1513,13 +1900,82 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       }
     });
   });
-  const mitmAddress = await listenTcpServer(mitmServer, 0, '127.0.0.1');
-  const proxyServer = http.createServer(forwardPlainHttp);
+  const mitmAddress = mitmServer
+    ? await listenTcpServer(mitmServer, 0, '127.0.0.1')
+    : undefined;
+  const proxyServer = http.createServer((req, res) => {
+    if (!options.endpointMode) {
+      forwardPlainHttp(req, res);
+      return;
+    }
+    const pathname = new URL(req.url ?? '/', 'http://clodex.local').pathname;
+    if (!isAllowedGatewayHost(req.headers.host)
+      || isDisallowedGatewayOrigin(
+        isString(req.headers.origin) ? req.headers.origin : undefined,
+      )) {
+      req.resume();
+      res.shouldKeepAlive = false;
+      res.writeHead(403, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({
+        type: 'error',
+        error: { type: 'permission_error', message: 'Forbidden local endpoint request' },
+      }));
+      return;
+    }
+    if (req.method === 'HEAD' && (pathname === '/' || pathname === '/api/hello')) {
+      req.resume();
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+    const rawTicket = req.headers['x-clodex-launch-ticket'];
+    const launchTicket = isString(rawTicket)
+      && rawTicket.length > 0
+      && Buffer.byteLength(rawTicket) <= MAX_LAUNCH_TICKET_BYTES
+      ? rawTicket
+      : undefined;
+    if (!launchTicket || !options.compactionModeForLaunchTicket?.(launchTicket)) {
+      req.resume();
+      res.shouldKeepAlive = false;
+      res.writeHead(401, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({
+        type: 'error',
+        error: { type: 'authentication_error', message: 'A valid signed Clodex launch ticket is required' },
+      }));
+      return;
+    }
+    if (handleEndpointModelRequest(req, res, pathname, catalog)) return;
+    const endpoint = anthropicMessagesEndpoint(req.url);
+    if (req.method !== 'POST' || !endpoint) {
+      req.resume();
+      res.shouldKeepAlive = false;
+      res.writeHead(req.method === 'POST' ? 404 : 405, {
+        'Content-Type': 'application/json',
+        Connection: 'close',
+      });
+      res.end(JSON.stringify({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: req.method === 'POST' ? 'Unknown Clodex endpoint' : 'Method not allowed',
+        },
+      }));
+      return;
+    }
+    req.url = normalizeAnthropicGatewayPath(req.url ?? '/');
+    void handleAnthropicRequest(req, res, launchTicket).catch(error => {
+      handleAnthropicRequestError(res, error instanceof Error ? error : new Error(String(error)));
+    });
+  });
   proxyServer.on('connection', socket => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
   proxyServer.on('connect', (req, clientSocket, head) => {
+    if (!mitmAddress) {
+      clientSocket.end('HTTP/1.1 405 Method Not Allowed\r\n\r\n');
+      return;
+    }
     if (shouldInterceptConnect(req.url ?? '')) {
       const authorization = Array.isArray(req.headers['proxy-authorization'])
         ? req.headers['proxy-authorization'][0]
@@ -1609,7 +2065,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
     );
   } catch (err) {
     adapterAgent?.destroy();
-    mitmServer.close();
+    mitmServer?.close();
     if (ownsAdapter) await adapter?.close();
     throw err;
   }
@@ -1627,10 +2083,18 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   return {
     host: options.host ?? '127.0.0.1',
     port: address.port,
-    caCertPath: certificates.caCertPath,
+    caCertPath: certificates?.caCertPath ?? '',
     get modelIds() {
       return catalog.modelIds;
     },
+    supportsNativeCompactionModel: modelId => {
+      const route = lookupHttpProxyRoute(catalog, modelId);
+      return route !== undefined && supportsOpenAiNativeCompactionRoute(route);
+    },
+    resolveNativeCompactionIdentity: (modelId, launchTicket, requestedEffort) => (
+      adapter?.resolveNativeCompactionIdentity?.(modelId, launchTicket, requestedEffort)
+        ?? Promise.resolve(undefined)
+    ),
     inferenceLogPath: options.inferenceLogPath,
     webSocketDiagnosticsLogPath: options.webSocketDiagnosticsLogPath,
     replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases, nextReservedModelIds) => {
@@ -1651,7 +2115,9 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       shutdownController.abort(new Error('Local proxy shutdown'));
       for (const socket of sockets) socket.destroy();
       await new Promise<void>(resolve => proxyServer.close(() => resolve()));
-      await new Promise<void>(resolve => mitmServer.close(() => resolve()));
+      if (mitmServer) {
+        await new Promise<void>(resolve => mitmServer.close(() => resolve()));
+      }
       anthropicAgent?.destroy();
       if (ownsAdapter) await adapter?.close();
     },

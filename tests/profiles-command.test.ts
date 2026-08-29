@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe('clodex profiles', () => {
-  it('explains that changed built-in remaps require a new launch', async () => {
+  it('explains that changed built-in remaps need a new launch', async () => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
       expect(await runProfilesCommand(['--help'])).toBe(0);

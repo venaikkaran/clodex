@@ -59,7 +59,10 @@ describe('registry/refresh-models', () => {
       const result = await refreshProviderModels('openai-oauth', 'mock_token', mockRegistry);
 
       expect(global.fetch).toHaveBeenCalledTimes(1);
-      expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('https://chatgpt.com/backend-api/codex/models?client_version='), expect.anything());
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://chatgpt.com/backend-api/codex/models?client_version=0.150.1',
+        expect.objectContaining({ redirect: 'manual' }),
+      );
       
       expect(result.ok).toBe(true);
       expect(result.modelCount).toBe(1);
@@ -258,11 +261,11 @@ describe('registry/refresh-models', () => {
       });
       expect(terra?.contextWindow).toBe(272_000);
       expect(terra?.maxContextWindow).toBe(872_000);
-      // A model the backend does not flag stays on the HTTP path.
-      expect(sol?.useResponsesLite).toBeUndefined();
+      expect(sol?.useResponsesLite).toBe(true);
+      expect(terra?.useResponsesLite).toBe(true);
     });
 
-    it('Tier 3: static seed carries Luna capability flags so a discovery outage does not regress it', async () => {
+    it('Tier 3: static seed carries GPT-5.6 Responses-Lite flags during an outage', async () => {
       const mockRegistry: ProviderRegistry = {
         version: 1,
         providers: [{
@@ -285,10 +288,13 @@ describe('registry/refresh-models', () => {
 
       // SAFETY: The test fixture defines the asserted runtime shape.
       const savedRegistry = asMocked(io.saveRegistry).mock.calls[0]?.[0] as ProviderRegistry;
-      const luna = savedRegistry.providers[0]?.modelsCache?.models.find(m => m.id === 'gpt-5.6-luna');
+      const models = savedRegistry.providers[0]?.modelsCache?.models ?? [];
+      const luna = models.find(m => m.id === 'gpt-5.6-luna');
       expect(luna?.contextWindow).toBe(272_000);
       expect(luna?.maxContextWindow).toBe(872_000);
       expect(luna?.useResponsesLite).toBe(true);
+      expect(models.find(m => m.id === 'gpt-5.6-sol')?.useResponsesLite).toBe(true);
+      expect(models.find(m => m.id === 'gpt-5.6-terra')?.useResponsesLite).toBe(true);
     });
 
     it('returns error if OAuth token is missing', async () => {

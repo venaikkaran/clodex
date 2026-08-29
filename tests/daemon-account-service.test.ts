@@ -110,7 +110,7 @@ describe('DaemonAccountService launch tickets', () => {
     await expect(service.routeForTicket({
       ...route,
       realModelId: 'gpt-future-unproven',
-    }, enabled.ticket)).resolves.toEqual(expect.objectContaining({ nativeCompaction: false }));
+    }, enabled.ticket)).resolves.toEqual(expect.objectContaining({ nativeCompaction: true }));
     const locked = service.createLaunchTicket(undefined, 'standard', 'openai-locked')!;
     expect(service.compactionModeForTicket(locked.ticket)).toBe('openai-locked');
     expect(service.compactionModeForTicket('invalid-ticket')).toBeUndefined();
@@ -119,7 +119,7 @@ describe('DaemonAccountService launch tickets', () => {
       realModelId: 'gpt-future-unproven',
     }, locked.ticket)).resolves.toEqual(expect.objectContaining({
       compactionMode: 'openai-locked',
-      nativeCompaction: false,
+      nativeCompaction: true,
     }));
 
     const previousCompaction = process.env['CLODEX_OPENAI_COMPACTION'];

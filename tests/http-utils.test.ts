@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import { EventEmitter } from 'node:events';
-import { gzipSync, zstdCompressSync } from 'node:zlib';
+import {
+  brotliCompressSync,
+  deflateSync,
+  gzipSync,
+  zstdCompressSync,
+} from 'node:zlib';
 import type { IncomingMessage } from 'node:http';
-import { readBody } from '../src/transport/http-utils.js';
+import { decodeRequestBody, readBody } from '../src/transport/http-utils.js';
 
 function mockRequest(body: Buffer, headers: Record<string, string> = {}): IncomingMessage {
   // SAFETY: The test fixture defines the asserted runtime shape.
@@ -33,8 +38,19 @@ describe('readBody content-encoding decoding', () => {
     expect(JSON.parse(out)).toEqual({ model: 'gpt-4o', input: 'hello' });
   });
 
+  it('decompresses deflate and Brotli request bodies', () => {
+    expect(decodeRequestBody(deflateSync(payload), 'deflate')).toBe(payload);
+    expect(decodeRequestBody(brotliCompressSync(payload), 'br')).toBe(payload);
+  });
+
   it('treats identity encoding as plain text', async () => {
     const out = await readBody(mockRequest(Buffer.from(payload), { 'content-encoding': 'identity' }));
     expect(JSON.parse(out)).toEqual({ model: 'gpt-4o', input: 'hello' });
+  });
+
+  it('rejects unsupported and chained content encodings', () => {
+    expect(() => decodeRequestBody(Buffer.from(payload), 'compress')).toThrow('Unsupported Content-Encoding');
+    expect(() => decodeRequestBody(Buffer.from(payload), 'gzip, br')).toThrow('Chained Content-Encoding');
+    expect(() => decodeRequestBody(Buffer.from(payload), ['gzip', 'br'])).toThrow('Chained Content-Encoding');
   });
 });

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   applyModelProfile,
+  clearBuiltinOverridesTargeting,
   clearSavedServerPassword,
   getAppPathOverride,
   getSavedServerPassword,
@@ -16,6 +17,7 @@ import {
   setFavoriteModelEnabled,
   setModelProfile,
   setAppPathOverride,
+  setBuiltinModelOverride,
   setSavedServerPassword,
   setServerListenMode,
 } from '../src/config/config.js';
@@ -162,6 +164,29 @@ describe('dotfolder config', () => {
     expect(readFileSync(getConfigPath(), 'utf8')).toBe(legacyPayload);
   });
 
+  it('loads built-in remaps without mutating their stored form', () => {
+    const payload = JSON.stringify({
+      favoriteModels: [{ providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' }],
+      builtinModelOverrides: { sonnet: 'sol', fable: 'luna' },
+    });
+    savePreferences({ lastModel: 'seed' });
+    writeFileSync(getConfigPath(), payload);
+
+    expect(loadPreferences().builtinModelOverrides).toEqual({ sonnet: 'sol', fable: 'luna' });
+    expect(readFileSync(getConfigPath(), 'utf8')).toBe(payload);
+  });
+
+  it('sets, trims, clears, and follows built-in alias remaps', () => {
+    setBuiltinModelOverride('sonnet', ' sol ');
+    setBuiltinModelOverride('fable', 'luna');
+
+    expect(clearBuiltinOverridesTargeting('SOL')).toEqual([['sonnet', 'sol']]);
+    expect(loadPreferences().builtinModelOverrides).toEqual({ fable: 'luna' });
+
+    setBuiltinModelOverride('fable', null);
+    expect(loadPreferences().builtinModelOverrides).toBeUndefined();
+  });
+
   it('saves and clears app path overrides', () => {
     setAppPathOverride('claude', '/tmp/custom-claude');
 
@@ -216,12 +241,12 @@ describe('dotfolder config', () => {
   });
 
   it('persists a valid effort policy and ignores a malformed saved value', () => {
-    expect(loadPreferences().effortPolicy).toBe('provider-default');
+    expect(loadPreferences().effortPolicy).toBe('down');
     savePreferences({ effortPolicy: 'down' });
     expect(loadPreferences().effortPolicy).toBe('down');
 
     writeFileSync(getConfigPath(), JSON.stringify({ effortPolicy: 'nearest' }));
-    expect(loadPreferences().effortPolicy).toBe('provider-default');
+    expect(loadPreferences().effortPolicy).toBe('down');
   });
 
   it('defaults, validates, and saves the compaction mode', () => {

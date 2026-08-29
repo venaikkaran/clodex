@@ -7,13 +7,22 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { CompactionMode } from '../compaction-mode.js';
+import {
+  safeClodexClaudeChildPath,
+  safeClodexClaudeConfigDir,
+} from './claude-isolation.js';
+import { PRE_MODEL_SWITCH_HOOK_COMMAND } from './model-switch-hook.js';
 import {
   normalizeRouteLookupId,
   stripOneMContextSuffix,
 } from '../models/context-model-id.js';
 import { DEFAULT_CONTEXT_WINDOW } from '../models/context-window.js';
+import {
+  isCanonicalEffortLevel,
+  type CanonicalEffortLevel,
+} from '../models/effort-policy.js';
 import { withRegistryWriteLockSync } from '../registry/lock.js';
 import { isObject, isString } from './type-guards.js';
 
@@ -42,8 +51,14 @@ export interface ClaudeModelPickerOption {
   description: string;
 }
 
+interface ClaudeHookCommand {
+  command: string;
+  args: string[];
+}
+
 interface SyncClaudeSettingsOptions {
   env?: NodeJS.ProcessEnv;
+  modelSwitchHook?: ClaudeHookCommand;
 }
 
 const AUTO_COMPACT_CONTEXT_RATIO = 0.9;
@@ -107,8 +122,10 @@ export function buildClaudeModelPickerOptions(
 export function getClaudeSettingsPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const configDir = env['CLAUDE_CONFIG_DIR']?.trim();
-  return configDir ? join(configDir, 'settings.json') : undefined;
+  const configDir = safeClodexClaudeConfigDir(env);
+  if (!configDir) return undefined;
+  safeClodexClaudeChildPath(configDir, 'settings.json');
+  return join(configDir, 'settings.json');
 }
 
 function readClaudeSettings(path: string): ClaudeSettings {
@@ -126,6 +143,16 @@ function readClaudeSettings(path: string): ClaudeSettings {
       { cause: error },
     );
   }
+}
+
+/** Read only a verified effort selection from the isolated Claude settings. */
+export function readClaudeEffortLevel(
+  env: NodeJS.ProcessEnv = process.env,
+): CanonicalEffortLevel | undefined {
+  const path = getClaudeSettingsPath(env);
+  if (!path) return undefined;
+  const effort = readClaudeSettings(path)['effortLevel'];
+  return isString(effort) && isCanonicalEffortLevel(effort) ? effort : undefined;
 }
 
 function existingFileMode(path: string): number {
@@ -213,6 +240,43 @@ function isClodexPickerOption(
     || (model !== undefined && generatedModels.has(normalizeRouteLookupId(model).toLowerCase()));
 }
 
+function isGeneratedModelSwitchHook(value: ClaudeSettingValue): boolean {
+  if (!isObject(value) || Array.isArray(value) || value['type'] !== 'command') return false;
+  const args = value['args'];
+  return Array.isArray(args) && args.at(-1) === PRE_MODEL_SWITCH_HOOK_COMMAND;
+}
+
+function modelSwitchHooks(
+  current: ClaudeSettingValue | undefined,
+  command: ClaudeHookCommand,
+): ClaudeSettings {
+  const hooks: ClaudeSettings = isObject(current) && !Array.isArray(current)
+    ? { ...current }
+    : {};
+  const configured = hooks['PreModelSwitch'];
+  const existing = Array.isArray(configured) ? configured : [];
+  const retained = existing.flatMap(group => {
+    if (!isObject(group) || Array.isArray(group) || !Array.isArray(group['hooks'])) {
+      return [group];
+    }
+    const handlers = group['hooks'].filter(handler => !isGeneratedModelSwitchHook(handler));
+    return handlers.length > 0 ? [{ ...group, hooks: handlers }] : [];
+  });
+  hooks['PreModelSwitch'] = [
+    ...retained,
+    {
+      matcher: '',
+      hooks: [{
+        type: 'command',
+        command: command.command,
+        args: command.args,
+        timeout: 5,
+      }],
+    },
+  ];
+  return hooks;
+}
+
 /** Update Clodex-owned picker rows without touching the normal Claude home. */
 export function syncClaudeModelPickerSettings(
   routes: readonly ModelPickerRoute[],
@@ -228,6 +292,7 @@ export function syncClaudeModelPickerSettings(
     pickerOptions.map(option => normalizeRouteLookupId(option.model).toLowerCase()),
   );
   return withRegistryWriteLockSync(() => {
+    getClaudeSettingsPath(env);
     const current = readClaudeSettings(path);
     const currentPicker = current['modelPicker'];
     const picker = isObject(currentPicker) && !Array.isArray(currentPicker)
@@ -246,6 +311,9 @@ export function syncClaudeModelPickerSettings(
         replaceBuiltInOptions: false,
       },
     };
+    if (options.modelSwitchHook) {
+      next['hooks'] = modelSwitchHooks(current['hooks'], options.modelSwitchHook);
+    }
 
     const currentModel = current['model'];
     if (isString(currentModel)) {
@@ -260,13 +328,14 @@ export function syncClaudeModelPickerSettings(
     const nextText = `${JSON.stringify(next, null, 2)}\n`;
     if (currentText === nextText) return false;
 
-    mkdirSync(env['CLAUDE_CONFIG_DIR']!.trim(), {
+    mkdirSync(dirname(path), {
       recursive: true,
       mode: 0o700,
     });
     const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporaryPath, nextText, { mode: existingFileMode(path) });
+      getClaudeSettingsPath(env);
       renameSync(temporaryPath, path);
     } catch (error) {
       try {

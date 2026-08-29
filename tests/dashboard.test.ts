@@ -5,6 +5,8 @@ import {
   cyclePeriod,
   deviceCodeInstruction,
   diagnosticLines,
+  diagnosticHeadline,
+  diagnosticOverviewLine,
   formatUsd,
   lineChart,
   loadDashboardPanels,
@@ -126,7 +128,7 @@ describe('dashboard device-code login', () => {
 
 describe('dashboard controls', () => {
   it('explicitly tells users to press the numbered view keys', () => {
-    expect(VIEW_SWITCH_HINT).toBe('Press 1–6 to switch views');
+    expect(VIEW_SWITCH_HINT).toBe('Press a number key to switch views');
   });
 
   it('explains each compaction choice in plain language', () => {
@@ -184,11 +186,33 @@ describe('dashboard controls', () => {
         durationMs: 93_897,
       },
     })).toEqual([
-      expect.stringContaining('compaction completed · stage 1'),
-      'thread typing cleanup efforts continued · 10a1f5d9-490e-4444-911d-ecc365a07bad',
+      expect.stringContaining('compaction finished · stage 1'),
+      'title typing cleanup efforts continued · session 10a1f5d9-490e-4444-911d-ecc365a07bad',
       'input 194.4K · compact output 4.6K · resulting context 684.3K · raw transcript 910.2K',
       'duration 1m 34s · responses_compact_endpoint · known_oversized',
     ]);
+  });
+
+  it('labels compaction start and stage zero clearly in dashboard summaries', () => {
+    expect(diagnosticHeadline({
+      timestamp: '2026-08-06T06:09:39.288Z',
+      kind: 'ws_compaction',
+      detail: { outcome: 'started', stage: 0 },
+    })).toBe('compaction started · stage 0');
+  });
+
+  it('shows a compaction session title or a short session ID in overview rows', () => {
+    const diagnostic = {
+      timestamp: '2026-08-06T06:09:39.288Z',
+      kind: 'ws_compaction',
+      sessionId: '10a1f5d9-490e-4444-911d-ecc365a07bad',
+      detail: { outcome: 'completed' },
+    };
+    expect(diagnosticOverviewLine({
+      ...diagnostic,
+      threadName: 'typing cleanup efforts continued',
+    })).toContain('compaction finished · session typing cleanup efforts continued');
+    expect(diagnosticOverviewLine(diagnostic)).toContain('compaction finished · session 10a1f5d9');
   });
 
   it('labels native Secondwind token accounting as measured', () => {

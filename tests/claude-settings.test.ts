@@ -3,15 +3,19 @@ import {
   applyClaudeCompactionModeEnv,
   buildClaudeModelPickerOptions,
   getClaudeSettingsPath,
+  readClaudeEffortLevel,
   syncClaudeModelPickerSettings,
 } from '../src/runtime/claude-settings.js';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +39,15 @@ function isolatedEnv(root: string): NodeJS.ProcessEnv {
 }
 
 describe('native Claude model picker settings', () => {
+  it('reads only a valid effort from the isolated Claude settings', () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-claude-settings-'));
+    const path = join(root, 'settings.json');
+    writeFileSync(path, JSON.stringify({ effortLevel: 'high' }));
+    expect(readClaudeEffortLevel(isolatedEnv(root))).toBe('high');
+    writeFileSync(path, JSON.stringify({ effortLevel: 'turbo' }));
+    expect(readClaudeEffortLevel(isolatedEnv(root))).toBeUndefined();
+  });
+
   it('lists every active alias, adds [1m] identities, and keeps unaliased routes', () => {
     expect(buildClaudeModelPickerOptions(routes, [
       { name: 'sol', routeId: routes[0]!.aliasId },
@@ -54,6 +67,41 @@ describe('native Claude model picker settings', () => {
   it('does nothing without the isolated CLAUDE_CONFIG_DIR', () => {
     expect(getClaudeSettingsPath({})).toBeUndefined();
     expect(syncClaudeModelPickerSettings(routes, [], { env: {} })).toBe(false);
+  });
+
+  it('refuses a settings path symlinked into normal Claude state', () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-settings-isolation-'));
+    const normal = join(root, '.claude');
+    const custom = join(root, 'custom');
+    mkdirSync(normal);
+    symlinkSync(normal, custom);
+    try {
+      expect(() => syncClaudeModelPickerSettings([], [], {
+        env: { HOME: root, CLAUDE_CONFIG_DIR: custom },
+      })).toThrow('must not resolve inside the normal ~/.claude directory');
+      expect(existsSync(join(normal, 'settings.json'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a settings file symlink that leaves isolated state', () => {
+    const home = mkdtempSync(join(tmpdir(), 'clodex-settings-file-isolation-'));
+    const isolated = join(home, 'isolated');
+    const normal = join(home, '.claude');
+    mkdirSync(isolated);
+    mkdirSync(normal);
+    const normalSettings = join(normal, 'settings.json');
+    writeFileSync(normalSettings, '{"normal":true}\n');
+    symlinkSync(normalSettings, join(isolated, 'settings.json'));
+    try {
+      expect(() => syncClaudeModelPickerSettings(routes, [], {
+        env: { HOME: home, CLAUDE_CONFIG_DIR: isolated },
+      })).toThrow('must stay inside its isolated configuration');
+      expect(readFileSync(normalSettings, 'utf8')).toBe('{"normal":true}\n');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('preserves unrelated settings and built-in picker rows atomically', () => {
@@ -136,6 +184,58 @@ describe('native Claude model picker settings', () => {
       DISABLE_AUTO_COMPACT: '1',
     });
     expect(locked.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
+  });
+
+  it('adds one generated switch guard and preserves user hooks', () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-claude-settings-'));
+    const path = join(root, 'settings.json');
+    writeFileSync(path, JSON.stringify({
+      hooks: {
+        PreModelSwitch: [
+          { matcher: 'opus', hooks: [{ type: 'command', command: '/user/check' }] },
+          {
+            matcher: '',
+            hooks: [{
+              type: 'command',
+              command: '/old/bun',
+              args: ['/old/clodex.js', '__pre-model-switch'],
+              timeout: 5,
+            }],
+          },
+        ],
+        PostModelSwitch: [
+          { matcher: '', hooks: [{ type: 'command', command: '/user/observe' }] },
+        ],
+      },
+    }));
+
+    const options = {
+      env: isolatedEnv(root),
+      modelSwitchHook: {
+        command: '/new/bun',
+        args: ['/new/clodex.js', '__pre-model-switch'],
+      },
+    };
+    expect(syncClaudeModelPickerSettings(routes, [], options)).toBe(true);
+    const settings = JSON.parse(readFileSync(path, 'utf8'));
+    expect(settings.hooks).toEqual({
+      PreModelSwitch: [
+        { matcher: 'opus', hooks: [{ type: 'command', command: '/user/check' }] },
+        {
+          matcher: '',
+          hooks: [{
+            type: 'command',
+            command: '/new/bun',
+            args: ['/new/clodex.js', '__pre-model-switch'],
+            timeout: 5,
+          }],
+        },
+      ],
+      PostModelSwitch: [
+        { matcher: '', hooks: [{ type: 'command', command: '/user/observe' }] },
+      ],
+    });
+    expect(syncClaudeModelPickerSettings(routes, [], options)).toBe(false);
   });
 
   it('serializes settings read-modify-write across processes', async () => {

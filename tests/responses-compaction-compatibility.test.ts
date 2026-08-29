@@ -4,6 +4,7 @@ import { isOpenAiCompactionCompatible } from '../src/oauth/responses-compaction-
 describe('isOpenAiCompactionCompatible', () => {
   const source = {
     accountId: 'account-a',
+    endpoint: 'https://chatgpt.com/backend-api/codex',
     modelId: 'gpt-5.6-sol',
     resolvedEffort: 'high',
   };
@@ -16,6 +17,13 @@ describe('isOpenAiCompactionCompatible', () => {
     expect(isOpenAiCompactionCompatible(
       { ...source, accountId: '' },
       { ...source, accountId: '' },
+    )).toBe(false);
+  });
+
+  it('always requires the same endpoint', () => {
+    expect(isOpenAiCompactionCompatible(
+      { ...source, compHash: 'family-56' },
+      { ...source, endpoint: 'https://api.openai.com/v1', compHash: 'family-56' },
     )).toBe(false);
   });
 
@@ -36,6 +44,6 @@ describe('isOpenAiCompactionCompatible', () => {
     expect(isOpenAiCompactionCompatible(
       { ...source, compHash: 'family-56' },
       { ...source },
-    )).toBe(true);
+    )).toBe(false);
   });
 });

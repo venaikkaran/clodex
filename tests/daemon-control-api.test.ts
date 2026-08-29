@@ -131,6 +131,11 @@ describe('daemon control API', () => {
       version: 'test',
     });
     const requestRestart = vi.fn();
+    const checkModelSwitch = vi.fn((request: { toModel: string }) => (
+      request.toModel === 'fable'
+        ? { decision: 'deny' as const, reason: 'OpenAI-locked context' }
+        : { decision: 'allow' as const }
+    ));
     const handle = await startDaemonControlApi({
       socketPath,
       runtime,
@@ -160,6 +165,7 @@ describe('daemon control API', () => {
         setEffortPolicy,
       },
       nativeCompactionCapable: true,
+      checkModelSwitch,
       requestRestart,
       requestStop,
     });
@@ -198,6 +204,55 @@ describe('daemon control API', () => {
         running: true,
         port: 12346,
       });
+      expect(await daemonControlRequest('/v1/model-switch/check', {
+        socketPath,
+        method: 'POST',
+        headers: { 'x-clodex-launch-ticket': 'signed-ticket' },
+        body: {
+          sessionId: 'd8ed1ffc-d497-4f76-9d32-46d941e6a22e',
+          transcriptPath: '/tmp/transcript.jsonl',
+          fromModel: 'fable',
+          toModel: 'sol',
+        },
+      })).toEqual({ decision: 'allow' });
+      expect(checkModelSwitch).toHaveBeenCalledWith({
+        launchTicket: 'signed-ticket',
+        sessionId: 'd8ed1ffc-d497-4f76-9d32-46d941e6a22e',
+        transcriptPath: '/tmp/transcript.jsonl',
+        fromModel: 'fable',
+        toModel: 'sol',
+      });
+      for (const invalidBody of [
+        {
+          sessionId: 'not-a-session-uuid',
+          transcriptPath: '/tmp/transcript.jsonl',
+          fromModel: 'fable',
+          toModel: 'sol',
+        },
+        {
+          sessionId: 'd8ed1ffc-d497-4f76-9d32-46d941e6a22e',
+          transcriptPath: 'relative/transcript.jsonl',
+          fromModel: 'fable',
+          toModel: 'sol',
+        },
+      ]) {
+        await expect(daemonControlRequest('/v1/model-switch/check', {
+          socketPath,
+          method: 'POST',
+          headers: { 'x-clodex-launch-ticket': 'signed-ticket' },
+          body: invalidBody,
+        })).rejects.toThrow('Invalid model-switch check request');
+      }
+      await expect(daemonControlRequest('/v1/model-switch/check', {
+        socketPath,
+        method: 'POST',
+        body: {
+          sessionId: 'd8ed1ffc-d497-4f76-9d32-46d941e6a22e',
+          transcriptPath: '/tmp/transcript.jsonl',
+          fromModel: 'fable',
+          toModel: 'sol',
+        },
+      })).rejects.toThrow('A valid Clodex launch ticket is required');
       const metrics = await daemonControlRequest<{
         accountId: string;
         buckets: Array<{ requests: number; inputTokens: number }>;

@@ -1,5 +1,6 @@
 export interface OpenAiCompactionIdentity {
   accountId: string;
+  endpoint: string;
   modelId: string;
   resolvedEffort?: string;
   compHash?: string;
@@ -11,7 +12,9 @@ export function isOpenAiCompactionCompatible(
   target: OpenAiCompactionIdentity,
 ): boolean {
   if (!source.accountId || source.accountId !== target.accountId) return false;
+  if (!source.endpoint || source.endpoint !== target.endpoint) return false;
   if (source.compHash && target.compHash) return source.compHash === target.compHash;
+  if (source.compHash || target.compHash) return false;
   return source.modelId === target.modelId
     && source.resolvedEffort === target.resolvedEffort;
 }

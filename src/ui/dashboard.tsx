@@ -9,7 +9,6 @@ import {
 import type { ManagedOAuthProviderId } from '../daemon/account-store.js';
 import {
   API_PRICING_AS_OF,
-  API_PRICING_SOURCE,
 } from '../daemon/api-pricing.js';
 import type { SecondwindSnapshot } from '../daemon/secondwind.js';
 import type { DiagnosticLogMode, SecondwindMode } from '../types.js';
@@ -21,6 +20,7 @@ import {
   cyclePeriod,
   deviceCodeInstruction,
   diagnosticLines,
+  diagnosticOverviewLine,
   formatUsd,
   lineChart,
   loadDashboardPanels,
@@ -59,7 +59,6 @@ type DashboardView =
 const VIEWS: DashboardView[] = [
   'overview',
   'usage',
-  'accounts',
   'diagnostics',
   'secondwind',
   'models',
@@ -250,7 +249,7 @@ function ModelsPanel({
       <Box borderStyle="round" paddingX={1} flexDirection="column">
         <Text bold>Claude OpenAI model list</Text>
         <Text dimColor>
-          Routes change immediately; the patched picker changes for new Claude launches.
+          Routes change immediately; the model picker changes for new Claude launches.
         </Text>
         {models.length === 0
           ? <Text dimColor>No OpenAI models are available in the provider registry.</Text>
@@ -323,7 +322,7 @@ function ModelsPanel({
             <Text bold>{pendingModelChange.name}</Text>?
           </Text>
           <Text dimColor>
-            This updates the live route catalog and repatches Claude. Press Enter to confirm;
+            This updates the live route catalog and Claude settings. Press Enter to confirm;
             {' '}any other key cancels.
           </Text>
         </Box>
@@ -347,7 +346,7 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
   const { exit } = useApp();
   const [view, setView] = useState<DashboardView>('overview');
   const [period, setPeriod] = useState<UsagePeriod>('day');
-  const [usageAccountScope, setUsageAccountScope] = useState<UsageAccountScope>('active');
+  const [usageAccountScope] = useState<UsageAccountScope>('active');
   const [periodOffset, setPeriodOffset] = useState(0);
   const [rangeNow, setRangeNow] = useState(() => new Date());
   const range = useMemo(
@@ -638,8 +637,9 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
       exit();
       return;
     }
-    if (/^[1-6]$/.test(input)) {
-      setView(VIEWS[Number(input) - 1]!);
+    const requestedView = /^\d$/.test(input) ? VIEWS[Number(input) - 1] : undefined;
+    if (requestedView) {
+      setView(requestedView);
       setPendingLogoutId(undefined);
       setPendingRestart(false);
       setPendingSecondwindMode(undefined);
@@ -654,12 +654,6 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
       return;
     }
     if (view === 'usage') {
-      if (input === 'a') {
-        refreshSequence.current += 1;
-        setMetrics([]);
-        setUsageAccountScope(current => current === 'active' ? 'all' : 'active');
-        return;
-      }
       if (key.tab) {
         refreshSequence.current += 1;
         setMetrics([]);
@@ -866,7 +860,9 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
     fastCost: 0,
   }), [metrics]);
   const logicalInput = totals.input + totals.cached + totals.cacheWrite;
-  const selectedAccounts = accounts.filter(account => account.selected);
+  const selectedAccounts = accounts.filter(account => (
+    account.selected && account.providerId === 'openai-oauth'
+  ));
   const activeAccount = selectedAccounts[0];
   const accountGroups = (['openai-oauth', 'xai-oauth'] as const).map(providerId => ({
     providerId,
@@ -928,9 +924,9 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
           <Text dimColor>{ws.partitions} partitions · {ws.checkpoints} compact checkpoints · {status.activeSessions} active sessions</Text>
         </Box>
         <Box borderStyle="round" paddingX={1} flexDirection="column">
-          <Text bold>Selected provider accounts</Text>
+          <Text bold>OpenAI account</Text>
           {selectedAccounts.length === 0
-            ? <Text dimColor>No managed subscription accounts.</Text>
+            ? <Text dimColor>No OpenAI account selected.</Text>
             : selectedAccounts.map(account => (
                 <Box key={account.id} flexDirection="column">
                   <Text color="cyan">
@@ -947,16 +943,14 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
             ? <Text dimColor>No recent failures or compaction warnings.</Text>
             : diagnostics.slice(0, 3).map((diagnostic, index) => (
                 <Text key={`${diagnostic.timestamp}-${index}`} color="yellow">
-                  {new Date(diagnostic.timestamp).toLocaleTimeString()} · {diagnostic.kind}
-                  {diagnostic.statusCode ? ` · HTTP ${diagnostic.statusCode}` : ''}
-                  {diagnostic.code ? ` · ${diagnostic.code}` : ''}
+                  {diagnosticOverviewLine(diagnostic)}
                 </Text>
               ))}
         </Box>
       </>
     );
   } else if (view === 'usage') {
-    controls = `a active/all accounts · Tab/Shift+Tab day · last 7 days · last 30 days · ←/→ period · 0 current · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
+    controls = `Tab/Shift+Tab day · last 7 days · last 30 days · ←/→ period · 0 current · ${VIEW_SWITCH_HINT} · r refresh · q quit`;
     const tokenValues = metrics.map(bucket =>
       bucket.inputTokens
       + bucket.cachedInputTokens
@@ -971,10 +965,7 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
             <Text bold color="cyan">{usagePeriodLabel(period)}</Text> · {range.label}
           </Text>
           <Text>
-            {usageAccountScope === 'all'
-              ? 'All accounts'
-              : activeAccount ? accountDisplayName(activeAccount) : 'No active account'}
-            {' · '}<Text dimColor>press a to toggle</Text>
+            {activeAccount ? accountDisplayName(activeAccount) : 'No OpenAI account'}
           </Text>
         </Box>
         <Box borderStyle="round" paddingX={1} flexDirection="column">
@@ -1011,15 +1002,15 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
             {' · '}fast {formatUsd(totals.fastCost)} ({totals.fastRequests} req)
           </Text>
           <Text dimColor>
-            Sol, Terra, Luna, and Grok · token-only estimate · rates as of {API_PRICING_AS_OF}
+            Sol, Terra, and Luna · token-only estimate · rates as of {API_PRICING_AS_OF}
           </Text>
           <Text dimColor>
-            {API_PRICING_SOURCE}{' · '}Grok 4.6 estimated at published Grok 4.5 rates
+            OpenAI API pricing
             {totals.unpricedRequests > 0 ? ` · ${totals.unpricedRequests} other-model requests excluded` : ''}
           </Text>
         </Box>
         {usageAccountScope === 'active' && !activeAccount && (
-          <Text color="yellow">Select an account or press a to view all-account history.</Text>
+          <Text color="yellow">Sign in with clodex providers auth openai.</Text>
         )}
         {usageAccountScope === 'active' && activeAccount && totals.requests === 0 && (
           <Text dimColor>Account-scoped history begins when this dashboard version records new requests; legacy rows remain unattributed.</Text>

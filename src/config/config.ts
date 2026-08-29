@@ -174,9 +174,7 @@ function normalizedBuiltinOverrides<Value>(value: Value): BuiltinModelOverrides 
   if (!isRecord(value)) return null;
   const result: BuiltinModelOverrides = {};
   for (const [alias, target] of Object.entries(value)) {
-    if (!isBuiltinAliasName(alias) || !isString(target) || !target.trim()) {
-      return null;
-    }
+    if (!isBuiltinAliasName(alias) || !isString(target) || !target.trim()) return null;
     result[alias] = target.trim();
   }
   return result;
@@ -214,7 +212,15 @@ export function setModelProfile(name: string, profile: ModelProfile): void {
   updateConfig(config => {
     const profiles: Record<string, ModelProfile> = Object.create(null);
     if (isRecord(config.modelProfiles)) Object.assign(profiles, config.modelProfiles);
-    profiles[name] = profile;
+    const saved: ModelProfile = {
+      savedAt: profile.savedAt,
+      favoriteModels: structuredClone(profile.favoriteModels),
+      modelAliases: structuredClone(profile.modelAliases),
+    };
+    if (profile.builtinModelOverrides && Object.keys(profile.builtinModelOverrides).length) {
+      saved.builtinModelOverrides = structuredClone(profile.builtinModelOverrides);
+    }
+    profiles[name] = saved;
     config.modelProfiles = profiles;
     config.activeModelProfile = name;
   });

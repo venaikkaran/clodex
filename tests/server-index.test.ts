@@ -238,7 +238,7 @@ describe('runServerCommand', () => {
     }));
   });
 
-  it('does not advertise native ownership for a mixed catalog', async () => {
+  it('advertises native ownership for multiple compatible OpenAI routes', async () => {
     state.registryProviders = [{
       id: 'openai-oauth',
       name: 'OpenAI (ChatGPT)',
@@ -273,10 +273,11 @@ describe('runServerCommand', () => {
     process.emit('SIGINT');
 
     await expect(result).resolves.toBe(0);
-    expect(state.startServerOptions.nativeContextToken).toBeUndefined();
+    const nativeContextToken = state.startServerOptions.nativeContextToken;
+    expect(nativeContextToken).toEqual(expect.any(String));
     expect(discovery.register).toHaveBeenCalledWith(expect.objectContaining({
-      nativeContextOwner: false,
-      nativeContextToken: undefined,
+      nativeContextOwner: true,
+      nativeContextToken,
     }));
   });
 
@@ -304,9 +305,9 @@ describe('runServerCommand', () => {
         + '  "Orbit" — conflicting targets\n'
         + '  "ORBIT" — conflicting targets\n'
         + '  "default" — reserved client name\n'
+        + '  "CLAUDE-TEST" — native Claude name always routes to Anthropic\n'
         + '  "ArChIvEd" — target unavailable\n'
-        + '  "ARCHIVED" — target unavailable\n'
-        + '  "CLAUDE-TEST" — conflicts with a catalog model id',
+        + '  "ARCHIVED" — target unavailable',
       );
       expect(state.startServerOptions.aliasNames).toEqual(new Set(['active']));
       expect(state.startServerOptions.catalog.get('active')).toMatchObject({

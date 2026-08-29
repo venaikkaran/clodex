@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  clodexNativeCompactionMarkerId,
   conversationItemHash,
   conversationItemKind,
+  hasClodexNativeCompactionMarker,
+  hasClodexNativeCompactionMarkerInAnthropicBody,
   historyContinuationMatch,
   prepareConversationItems,
   type ContinuationSource,
@@ -16,7 +19,41 @@ function cachedSource(requestInput: unknown[], expectedAssistant: unknown[]): Co
   };
 }
 
+function nativeMarkerPayload(text: string) {
+  return { input: [{ role: 'user', content: [{ type: 'input_text', text }] }] };
+}
+
 describe('prepared conversation continuation matching', () => {
+  it('recognizes only an exact native compaction marker with its UUID', () => {
+    const markerId = '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb';
+    const marker = '<summary>Context compacted natively by OpenAI and retained in Clodex '
+      + `checkpoint ${markerId}. Continue from the attached native context.</summary>`;
+    const prefix = 'This session is being continued from a previous conversation that ran out of context. '
+      + 'The summary below covers the earlier portion of the conversation.\n\n';
+    expect(clodexNativeCompactionMarkerId(marker)).toBe(markerId);
+    expect(hasClodexNativeCompactionMarker(nativeMarkerPayload(`${prefix}${marker}`))).toBe(true);
+    expect(hasClodexNativeCompactionMarker(nativeMarkerPayload(
+      `${prefix}Summary:\n${marker.slice('<summary>'.length, -'</summary>'.length)}`,
+    ))).toBe(true);
+    expect(hasClodexNativeCompactionMarker(nativeMarkerPayload(
+      `${prefix}${marker}\n${prefix}${marker}`,
+    ))).toBe(true);
+    expect(hasClodexNativeCompactionMarkerInAnthropicBody({
+      messages: [{ role: 'user', content: `${prefix}${marker}` }],
+    })).toBe(true);
+
+    for (const text of [
+      `${prefix}The user quoted this marker: ${marker}`,
+      `${prefix}<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test. Continue from the attached native context.</summary>`,
+      `${prefix}<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint ${markerId}.</summary>`,
+    ]) {
+      expect(hasClodexNativeCompactionMarker(nativeMarkerPayload(text))).toBe(false);
+      expect(hasClodexNativeCompactionMarkerInAnthropicBody({
+        messages: [{ role: 'user', content: text }],
+      })).toBe(false);
+    }
+  });
+
   it('reuses one prepared conversation across candidate heads', () => {
     const user = { role: 'user', content: [{ type: 'input_text', text: 'start' }] };
     const assistant = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] };

@@ -8,7 +8,7 @@ export const PROXY_ENV_VARS = [
   'http_proxy',
 ] as const;
 
-export const CHILD_NETWORK_ENV_VARS = [
+const CHILD_NETWORK_ENV_VARS = [
   ...PROXY_ENV_VARS,
   'NO_PROXY',
   'no_proxy',

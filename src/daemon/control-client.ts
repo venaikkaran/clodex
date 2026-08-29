@@ -6,6 +6,7 @@ export interface DaemonControlRequestOptions {
   socketPath?: string;
   method?: 'GET' | 'POST' | 'DELETE';
   body?: unknown;
+  headers?: Record<string, string>;
   timeoutMs?: number;
 }
 
@@ -23,7 +24,10 @@ export async function daemonControlRequest<T>(
     response = await fetch(`http://clodex.local${path}`, {
       unix: options.socketPath ?? getDaemonControlSocketPath(),
       method,
-      headers: body ? { 'content-type': 'application/json' } : undefined,
+      headers: {
+        ...options.headers,
+        ...(body && { 'content-type': 'application/json' }),
+      },
       body,
       signal: timeout,
     });

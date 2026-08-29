@@ -34,7 +34,7 @@ describe('effort policy', () => {
       'off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
     ]);
     expect(UNSUPPORTED_EFFORT_POLICIES).toEqual(['provider-default', 'up', 'down', 'exact']);
-    expect(DEFAULT_UNSUPPORTED_EFFORT_POLICY).toBe('provider-default');
+    expect(DEFAULT_UNSUPPORTED_EFFORT_POLICY).toBe('down');
   });
 
   it('rejects unknown effort without reflecting untrusted input', () => {

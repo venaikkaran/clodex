@@ -39,16 +39,21 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
 ### Hybrid (default)
 
-- Compatible GPT routes create native checkpoints automatically near their
-  context limit.
-- Claude `/compact` still creates a readable Claude Code summary.
+- Every manual or automatic main-thread Claude compact boundary covers one
+  completed conversation prefix.
+- Claude creates a readable summary while OpenAI compacts that exact prefix
+  into opaque native state.
+- Clodex publishes the pair only after both halves are valid and durable.
 - You may switch between Claude and GPT after a response and its tool work have
   finished.
-- Automatic native checkpoints do not lock the branch.
+- Hybrid checkpoints do not lock the branch.
+- The hidden native half uses the first compatible enabled OpenAI OAuth favorite
+  in saved favorite order. It does not require a favorite or alias named `sol`.
 
-This is the normal daily-use mode. Claude Code's readable transcript remains
-the shared record. Each compatible GPT route can also keep private OpenAI state
-behind that record.
+This is the normal daily-use mode. Claude continues from the readable half plus
+new turns. A compatible GPT route continues from the opaque half plus those
+same turns. If either half fails, Clodex keeps the previous valid state and
+returns a clear compaction error instead of publishing a half-pair.
 
 ### Portable
 
@@ -75,17 +80,20 @@ After that successful manual compact, only a compatible OpenAI route may
 continue that agent branch. The lock does not cover the whole Claude session,
 the daemon, or sibling agents.
 
-The current native routes are ChatGPT OAuth `gpt-5.6-sol` with full Responses
-and `gpt-5.6-luna` with Responses Lite. Terra is readable/portable only.
+Sol, Terra, and Luna use current OpenAI route metadata rather than a hard-coded
+compatibility list. Opaque state may cross between them only when the live
+catalog supplies the same `comp_hash`. Without that hash, reuse requires the
+same model and resolved effort.
 
 ## Model switching
 
 Switch only at a completed turn boundary. Do not change models while a response
 or its tool calls are still running.
 
-For example, one readable thread can use Fable for one turn, Sol for the next,
-then Fable again. When Sol returns later in hybrid mode, Clodex can recover its
-matching checkpoint and add readable turns produced since Sol last ran.
+For example, one thread can use Fable for one turn, Sol for the next, then
+Fable again. After a hybrid compact, Fable receives the readable half and Sol
+receives the matching opaque half. Both receive the same newer turns after the
+compact boundary.
 
 Checkpoint reuse always requires the same OpenAI account and the same Claude
 session and agent branch. If OpenAI model metadata supplies `comp_hash`, Clodex
@@ -101,8 +109,8 @@ portable.
 
 ## Main agents and child agents
 
-Clodex uses Claude Code's normal Agent tool, workflows, and agent teams. It does
-not add a second workflow engine.
+Clodex uses Claude Code's normal Agent and Workflow tools. It does not add a
+second workflow engine or change the stock runner's timeouts and limits.
 
 Each main or child agent has its own transcript identity. Compatible GPT agents
 also have separate native checkpoint state. A GPT parent can dispatch a native
@@ -116,12 +124,13 @@ depth and concurrency still apply.
 
 ## Automatic trigger and overflow recovery
 
-Hybrid mode starts early enough to stay ahead of Claude Code's readable
-compaction. It uses the lowest of the configured threshold, 80 percent of the
-model window, and 8,000 tokens before Claude's compaction point. For example,
-a 258,400-token standard window triggers at 206,720 tokens. OpenAI-locked mode
-uses the provider-safe 90 percent limit, or 232,560 tokens for that window. A
-positive integer can lower either trigger:
+Hybrid mode can prepare native state before Claude Code reaches its readable
+compaction point. It uses the lowest of the configured threshold, 80 percent
+of the model window, and 8,000 tokens before Claude's compaction point. The
+manual or automatic Claude compact that follows publishes the synchronized
+readable/native pair. For example, a 258,400-token standard window prepares at
+206,720 tokens. OpenAI-locked mode uses the provider-safe 90 percent limit, or
+232,560 tokens for that window. A positive integer can lower either trigger:
 
 ```bash
 CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex daemon install
@@ -140,14 +149,16 @@ the untouched tail, and verifies the rebuilt request fits. It never truncates a
 Responses item, drops a tool result, or borrows state from another agent.
 
 If no dependency-safe recovery exists, Clodex returns a context error. In
-hybrid mode, failure of an optional automatic checkpoint does not replace a
-valid normal request. In OpenAI locked mode, failure of manual native `/compact`
-is explicit because a readable fallback would violate the selected policy.
+hybrid mode, failure of an optional early native checkpoint does not replace a
+valid normal request. Failure to create or store a required pair is explicit.
+In OpenAI-locked mode, failure of manual native `/compact` is also explicit
+because a readable fallback would violate the selected policy.
 
 ## Durable checkpoints
 
-Native checkpoints live under `~/.clodex/responses-checkpoints`. A file can
-contain retained messages, tool state, and opaque OpenAI state.
+Native and paired checkpoints live under `~/.clodex/responses-checkpoints`. A
+file can contain retained messages, tool state, a readable summary, and opaque
+OpenAI state. A paired record binds both halves to the same transcript cursor.
 
 - The directory is mode `0700`; checkpoint files are mode `0600`.
 - Symlinked stores and malformed files are rejected.
@@ -156,11 +167,13 @@ contain retained messages, tool state, and opaque OpenAI state.
   first.
 - A successful manual native checkpoint is marked `locked`. It has no time
   expiry and is never silently evicted.
-- The store allows at most 16 checkpoints per partition and 256 total. If
-  locked entries fill a quota, a new locked compact fails instead of deleting
-  an old one.
-- Store version 4 separates cache and locked files. Valid version 3 files are
-  migrated conservatively; invalid or unscoped old state is not reused.
+- Hybrid store version 5 keeps at most 16 synchronized pairs per partition and
+  removes the oldest pair only after a newer complete pair is durable.
+- Native store version 4 separates cache and locked files and allows at most 16
+  checkpoints per partition and 256 total. If locked entries fill a quota, a
+  new locked compact fails instead of deleting an old one.
+- Valid version 3 native files are migrated conservatively; invalid or
+  unscoped old state is not reused.
 
 The native marker in Claude's transcript contains no conversation content. It
 is useful only while its exact opaque checkpoint remains available. Deleting
@@ -185,8 +198,12 @@ CLODEX_LIVE_COMPACTION_PROBE=1 \
 bun run scripts/probe-openai-compaction.ts
 ```
 
-Unit tests do not prove that a provider currently exposes the endpoint. Run a
-guarded live probe only when current provider validation is required.
+Automated tests do not prove that a provider currently exposes the endpoint.
+Paid routing, switching, and one named child in each provider direction passed
+for this candidate. Parallel children, long silent Workflows, and paid
+context-filling compaction were not run. Run the guarded live probe only when
+current endpoint validation is worth that cost, and record the exact account,
+model, and direction tested.
 
 ## Protocol references
 

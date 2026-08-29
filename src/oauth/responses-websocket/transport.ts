@@ -4,6 +4,7 @@ import {
   anthropicErrorType,
   clampRetryAfterSeconds,
   frameStatusCode,
+  MAX_RETRY_AFTER_SECONDS,
 } from '../../transport/upstream-error.js';
 import { deleteStoredResponsesCheckpoint } from '../responses-checkpoint-store.js';
 import { resolveOpenAiCompactionRearmThreshold } from '../responses-compaction.js';
@@ -27,6 +28,7 @@ import {
   allocateLineageDebugId,
   connectionEntries,
   connectionCountByGeneration,
+  buildCompactionCheckpoint,
   saveCompactionCheckpoint,
   registerEntry,
   unregisterEntry,
@@ -46,6 +48,7 @@ import {
   responseRetryAfterSeconds,
   responseErrorStatus,
   responseErrorMessage,
+  responsePlanLimitType,
   responseIsContextLengthError,
   boundedDiagnosticIdentifier,
   diagnosticTextFingerprint,
@@ -133,6 +136,7 @@ export function failContext(
   diagnosticDetails: JsonObject,
   statusCode?: number,
   retryAfterSeconds?: number,
+  planLimitType?: string,
 ): void {
   if (ctx.closed || entry.current !== ctx) return;
   entry.debug(`fail: ${message}`);
@@ -142,7 +146,8 @@ export function failContext(
   });
   flushPending(ctx);
   const error: JsonObject = {
-    type: statusCode === undefined ? 'transport_error' : anthropicErrorType(statusCode),
+    type: planLimitType
+      ?? (statusCode === undefined ? 'transport_error' : anthropicErrorType(statusCode)),
     code: statusCode === undefined ? 'websocket_transport_error' : String(statusCode),
     message,
     param: null,
@@ -563,11 +568,16 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
     // a real `retry-after` header downstream. Worse on a plan-level limit,
     // where the reason says hours: a prose-only "retry after 1800s" would get
     // "; retry after 5s" appended, and the client reads the first match.
-    const statedRetryAfter = errorStatus === 429 ? responseRetryAfterSeconds(event) : undefined;
+    const planLimitType = responsePlanLimitType(event);
+    const planLimited = planLimitType !== undefined;
+    const statusCode = planLimited && errorStatus >= 500 ? 429 : errorStatus;
+    const statedRetryAfter = statusCode === 429 ? responseRetryAfterSeconds(event) : undefined;
     const retryAfterSeconds = statedRetryAfter === undefined
+      || statedRetryAfter < 0
+      || (planLimited && statedRetryAfter > MAX_RETRY_AFTER_SECONDS)
       ? undefined
       : clampRetryAfterSeconds(statedRetryAfter);
-    const reason = responseErrorMessage(event) ?? `OpenAI rejected the request (HTTP ${errorStatus})`;
+    const reason = responseErrorMessage(event) ?? `OpenAI rejected the request (HTTP ${statusCode})`;
     failContext(
       entry,
       ctx,
@@ -582,16 +592,19 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
         // file's diagnostics. The connection-limit branch can pass its code raw
         // only because it has just been compared `===` to a known constant.
         errorCode: boundedDiagnosticIdentifier(errorCode),
-        mappedStatusCode: errorStatus,
+        mappedStatusCode: statusCode,
         retryAfterSeconds,
       },
-      errorStatus,
+      statusCode,
       retryAfterSeconds,
+      planLimitType,
     );
     return;
   }
 
   if (emptyFailureTerminal) {
+    const planLimitType = responsePlanLimitType(event);
+    const planLimited = planLimitType !== undefined;
     const details = responseFailureDetails(event);
     const named = [details.errorType, details.errorCode, details.incompleteReason]
       .filter(isString);
@@ -607,13 +620,18 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
     const classified = classifiedCode !== undefined || discriminator
       ? frameStatusCode(classifiedCode, discriminator)
       : 500;
-    const statusCode = classified !== 500
+    const classifiedStatusCode = classified !== 500
       ? classified
       : settledReason ? 400 : 502;
+    const statusCode = planLimited && classifiedStatusCode >= 500
+      ? 429
+      : classifiedStatusCode;
     const statedRetryAfter = statusCode === 429
       ? responseRetryAfterSeconds(event)
       : undefined;
     const retryAfterSeconds = statedRetryAfter === undefined
+      || statedRetryAfter < 0
+      || (planLimited && statedRetryAfter > MAX_RETRY_AFTER_SECONDS)
       ? undefined
       : clampRetryAfterSeconds(statedRetryAfter);
     failContext(
@@ -628,15 +646,18 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
       },
       statusCode,
       retryAfterSeconds,
+      planLimitType,
     );
     return;
   }
 
+  const terminalEvent = TERMINAL_EVENT_TYPES.has(type ?? '') || type === 'error';
+  const deferTerminal = terminalEvent && ctx.requireDurableCompactionCheckpoint === true;
   ctx.pendingEvents.push(event);
-  if (isModelDataEvent(type)) flushPending(ctx);
+  if (isModelDataEvent(type) && !deferTerminal) flushPending(ctx);
 
-  if (TERMINAL_EVENT_TYPES.has(type ?? '') || type === 'error') {
-    flushPending(ctx);
+  if (terminalEvent) {
+    if (!deferTerminal) flushPending(ctx);
     const failed = FAILURE_EVENT_TYPES.has(type ?? '');
     if (!failed && ctx.responseId && entry.persistent) {
       const now = entry.options.now();
@@ -692,8 +713,35 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
       entry.lastUsedAt = now;
       entry.inFlight = false;
       entry.current = undefined;
-      saveCompactionCheckpoint(entry);
-      retireSupersededEntry(ctx);
+      if (ctx.stageCompactionCheckpoint) {
+        const checkpoint = buildCompactionCheckpoint(entry);
+        if (checkpoint) ctx.onCompactionCheckpoint?.(checkpoint);
+        // The dual coordinator publishes this only after the readable half
+        // succeeds. Do not expose a selectable v4 checkpoint in the meantime.
+        deleteEntry(entry, true, false);
+      } else {
+        const savedCheckpoint = saveCompactionCheckpoint(entry);
+        if (ctx.requireDurableCompactionCheckpoint && !savedCheckpoint?.persistence.ok) {
+          const failureReason = savedCheckpoint && !savedCheckpoint.persistence.ok
+            ? savedCheckpoint.persistence.reason
+            : 'checkpoint-missing';
+          // The response transaction has not seen its completion event yet.
+          // Drop it, keep the previous checkpoint active, and fail the turn.
+          ctx.pendingEvents = [];
+          entry.compactedInput = undefined;
+          entry.current = ctx;
+          entry.inFlight = true;
+          failContext(entry, ctx, `Hybrid compaction could not save its paired checkpoint (${failureReason})`, {
+            source: 'hybrid_checkpoint_persistence',
+          }, 507);
+          return;
+        }
+        if (savedCheckpoint?.persistence.ok) {
+          ctx.onCompactionCheckpoint?.(savedCheckpoint.checkpoint);
+        }
+        retireSupersededEntry(ctx);
+      }
+      if (deferTerminal) flushPending(ctx);
       entry.debug(`chain head updated; socket retained (${ctx.frameCount} frame(s))`);
     } else {
       if (!failed) retireSupersededEntry(ctx);

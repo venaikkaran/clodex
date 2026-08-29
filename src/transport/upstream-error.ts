@@ -25,16 +25,17 @@ export interface SdkUpstreamErrorDetails {
   /** Client backoff hint (seconds); only present on rate-limit (429) failures. */
   retryAfterSeconds?: number;
   transportCode?: 'websocket_transport_error';
+  /** True for a subscription/plan allowance, which Clodex must not replay. */
+  planUsageLimit?: true;
 }
 
 /** Default downstream backoff hint when the upstream throttle gives none. */
 const DEFAULT_RETRY_AFTER_SECONDS = 5;
 /**
- * Upper bound for any retry-after hint clodex produces or forwards. Keeps the
- * AI SDK's bounded backoff (default maxRetries=2) and downstream clients well
- * clear of clodex's 120s no-event stream abort.
+ * Ordinary throttle hints cap here. A longer plan reset is omitted rather than
+ * being misreported as this short retry window.
  */
-const MAX_RETRY_AFTER_SECONDS = 60;
+export const MAX_RETRY_AFTER_SECONDS = 60;
 
 /** Clamp a retry-after hint to [0, 60]s; missing/invalid values become the 5s default. */
 export function clampRetryAfterSeconds(value?: number): number {
@@ -55,9 +56,26 @@ function retryAfterFromText(message: DiagnosticValue): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function structuredErrorPayload(inner: InstanceType<typeof APICallError>): DiagnosticRecord | undefined {
+  const data = asRecord(inner.data);
+  const fromData = asRecord(data?.error);
+  if (fromData) return fromData;
+  if (!isString(inner.responseBody)) return undefined;
+  try {
+    return asRecord(asRecord(JSON.parse(inner.responseBody))?.error);
+  } catch {
+    return undefined;
+  }
+}
+
+function recordIsPlanUsageLimit(record: DiagnosticRecord | undefined): boolean {
+  return [record?.type, record?.code].some(value => (
+    isString(value) && value.toLowerCase().includes('usage_limit')
+  ));
+}
+
 function numericRetryAfterSeconds(inner: InstanceType<typeof APICallError>): number | undefined {
-  const data = inner.data && isObject(inner.data) ? diagnosticRecord(inner.data) : undefined;
-  const error = asRecord(data?.error);
+  const error = structuredErrorPayload(inner);
   const fromBody = error?.retry_after_seconds;
   if (isNumber(fromBody) && Number.isFinite(fromBody) && fromBody >= 0) return fromBody;
   const fromHeader = inner.responseHeaders?.['retry-after'];
@@ -104,6 +122,7 @@ interface ProviderErrorFrame {
   contextLengthExceeded: boolean;
   retryAfterSeconds?: number;
   transportCode?: 'websocket_transport_error';
+  planUsageLimit: boolean;
   /** Full payload, for the diagnostic log only — never the user-facing message. */
   serialized: string;
 }
@@ -245,13 +264,19 @@ function providerErrorFrame(cause: unknown): ProviderErrorFrame | undefined {
   const rawType = nonEmptyString(payload, 'type');
   const type = rawType !== undefined && CHUNK_DISCRIMINATOR_TYPES.has(rawType) ? undefined : rawType;
   const discriminator = [code, type].filter(value => value !== undefined).join(' ').toLowerCase();
-  const statusCode = frameStatusCode(code, discriminator);
+  const planUsageLimit = discriminator.includes('usage_limit');
+  const classifiedStatus = frameStatusCode(code, discriminator);
+  const statusCode = planUsageLimit && classifiedStatus >= 500 ? 429 : classifiedStatus;
 
   const rawRetryAfter = statusCode === 429
     ? (isNumber(payload.retry_after_seconds) && Number.isFinite(payload.retry_after_seconds)
       && payload.retry_after_seconds >= 0
         ? payload.retry_after_seconds
         : retryAfterFromText(message))
+    : undefined;
+  const retryAfterSeconds = rawRetryAfter !== undefined
+    && (!planUsageLimit || rawRetryAfter <= MAX_RETRY_AFTER_SECONDS)
+    ? clampRetryAfterSeconds(rawRetryAfter)
     : undefined;
 
   let serialized: string;
@@ -267,9 +292,10 @@ function providerErrorFrame(cause: unknown): ProviderErrorFrame | undefined {
     message,
     statusCode,
     contextLengthExceeded: frameIsContextLengthExceeded(discriminator, message),
+    planUsageLimit,
     serialized,
   };
-  if (rawRetryAfter !== undefined) frame.retryAfterSeconds = clampRetryAfterSeconds(rawRetryAfter);
+  if (retryAfterSeconds !== undefined) frame.retryAfterSeconds = retryAfterSeconds;
   if (code === 'websocket_transport_error') frame.transportCode = 'websocket_transport_error';
   return frame;
 }
@@ -305,6 +331,7 @@ export function sdkUpstreamErrorDetails(cause: unknown): SdkUpstreamErrorDetails
     };
     if (frame.retryAfterSeconds !== undefined) details.retryAfterSeconds = frame.retryAfterSeconds;
     if (frame.transportCode !== undefined) details.transportCode = frame.transportCode;
+    if (frame.planUsageLimit) details.planUsageLimit = true;
     return details;
   }
 
@@ -317,20 +344,26 @@ export function sdkUpstreamErrorDetails(cause: unknown): SdkUpstreamErrorDetails
     }
   }
 
-  const rawRetryAfter = inner.statusCode === 429 ? numericRetryAfterSeconds(inner) : undefined;
-  const retryAfterSeconds = rawRetryAfter === undefined
-    ? undefined
-    : clampRetryAfterSeconds(rawRetryAfter);
+  const planUsageLimit = recordIsPlanUsageLimit(structuredErrorPayload(inner));
+  const statusCode = planUsageLimit && inner.statusCode !== undefined && inner.statusCode >= 500
+    ? 429
+    : inner.statusCode;
+  const rawRetryAfter = statusCode === 429 ? numericRetryAfterSeconds(inner) : undefined;
+  const retryAfterSeconds = rawRetryAfter !== undefined
+    && (!planUsageLimit || rawRetryAfter <= MAX_RETRY_AFTER_SECONDS)
+    ? clampRetryAfterSeconds(rawRetryAfter)
+    : undefined;
   const transportCode = boundedTransportCode(inner.data);
 
   const details: SdkUpstreamErrorDetails = {
-    statusCode: inner.statusCode,
+    statusCode,
     errorContent: errorContent || inner.message,
     isRetryable: inner.isRetryable,
     attemptCount: retry?.errors.length ?? 1,
   };
   if (retryAfterSeconds !== undefined) details.retryAfterSeconds = retryAfterSeconds;
   if (transportCode !== undefined) details.transportCode = transportCode;
+  if (planUsageLimit) details.planUsageLimit = true;
   return details;
 }
 
@@ -382,9 +415,11 @@ export function formatUpstreamError(cause: unknown): string {
     return `${short} (HTTP ${frame.statusCode})`;
   }
 
+  const normalizedStatus = sdkUpstreamErrorDetails(cause)?.statusCode ?? rec.statusCode;
+
   if (rec.data?.error?.message) {
     const short = sanitizeMessage(rec.data.error.message);
-    return rec.statusCode ? `${short} (HTTP ${rec.statusCode})` : short;
+    return normalizedStatus ? `${short} (HTTP ${normalizedStatus})` : short;
   }
 
   if (rec.responseBody) {
@@ -392,14 +427,14 @@ export function formatUpstreamError(cause: unknown): string {
       const parsed: { error?: { message?: string } } = JSON.parse(rec.responseBody);
       if (parsed.error?.message) {
         const short = sanitizeMessage(parsed.error.message);
-        return rec.statusCode ? `${short} (HTTP ${rec.statusCode})` : short;
+        return normalizedStatus ? `${short} (HTTP ${normalizedStatus})` : short;
       }
     } catch { /* ignore */ }
   }
 
   const last = rec.lastError;
   if (last?.message) {
-    const code = last.statusCode;
+    const code = normalizedStatus ?? last.statusCode;
     const short = sanitizeMessage(last.message);
     return code ? `${short} (HTTP ${code})` : short;
   }
@@ -413,7 +448,7 @@ export function formatUpstreamError(cause: unknown): string {
   if (rec.message) {
     const short = sanitizeMessage(rec.message);
     if (short && !short.includes('file://') && !short.includes('APICallError') && short.length < 240) {
-      return rec.statusCode ? `${short} (HTTP ${rec.statusCode})` : short;
+      return normalizedStatus ? `${short} (HTTP ${normalizedStatus})` : short;
     }
   }
 

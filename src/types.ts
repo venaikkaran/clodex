@@ -106,6 +106,7 @@ export interface ModelProfile {
   savedAt: string;
   favoriteModels: FavoriteModel[];
   modelAliases: ModelAlias[];
+  /** Explicit remaps from Claude's built-in selectors to configured Clodex routes. */
   builtinModelOverrides?: BuiltinModelOverrides;
 }
 
@@ -117,6 +118,7 @@ export interface UserPreferences {
   modelAliases?: ModelAlias[];
   modelProfiles?: Record<string, ModelProfile>;
   activeModelProfile?: string;
+  /** Explicit remaps from Claude's built-in selectors to configured Clodex routes. */
   builtinModelOverrides?: BuiltinModelOverrides;
   /** Saved context stop per `<provider-id>:<model-id>`. */
   modelContextModes?: Record<string, 'standard' | 'max' | number>;
@@ -196,7 +198,7 @@ export interface ParsedArgs {
   /** Save a model context stop (`<model-ref>=standard|max|default|<tokens>`). */
   contextStop?: string;
   contextSave?: boolean;
-  /** clodex patch: restore the pristine Claude Code binary. */
+  /** Legacy clodex patch compatibility flag; current releases never mutate binaries. */
   patchRestore?: boolean;
   error?: string;
 }

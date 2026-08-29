@@ -2,6 +2,7 @@
 // Adapted from cucoleadan/opencode-cowork-proxy (MIT)
 import { isFunction, isString } from '../runtime/type-guards.js';
 import { appendFileSync, openSync, writeSync, closeSync } from 'node:fs';
+import { request as httpRequest, type OutgoingHttpHeaders } from 'node:http';
 import { decodeRequestBody, sendJson, type HttpResponseWriter } from '../transport/http-utils.js';
 import { formatAnthropicModelEntry, formatAnthropicModelList } from '../server/models.js';
 import {
@@ -36,7 +37,7 @@ import {
 } from '../anthropic-beta-policy.js';
 import {
   createLanguageModel,
-  getPatchReasoningCapabilities,
+  getClientReasoningCapabilities,
   isSdkMigratedNpm,
   maxToolsForNpm,
   type ReasoningMetadata,
@@ -51,7 +52,12 @@ import {
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
 import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
-import type { JsonValue, ResponsesWebSocketDiagnosticEvent } from '../oauth/responses-websocket/types.js';
+import type {
+  HydratedCompactionCheckpoint,
+  JsonObject,
+  JsonValue,
+  ResponsesWebSocketDiagnosticEvent,
+} from '../oauth/responses-websocket/types.js';
 import type { ProviderDataValue } from '../types.js';
 import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
@@ -64,6 +70,7 @@ import {
   extractClaudeSessionId,
   anthropicEffortFromRequest,
   isAnthropicRequest,
+  isTranslatableAnthropicRequest,
   validatedAnthropicEffortFromRequest,
   isClaudeCodeCompactRequest,
   sdkTranslationErrorSignature,
@@ -91,7 +98,7 @@ import type { OpenAiPrivateStateTarget } from './shared.js';
 import {
   resolveHybridOpenAiCompactionThreshold,
   resolveOpenAiCompactionThreshold,
-  supportsOpenAiNativeCompaction,
+  supportsOpenAiNativeCompactionRoute,
 } from '../oauth/responses-compaction.js';
 import { resolveContextWindow } from '../models/context-window.js';
 import { getOrCreateProxyToken } from './token.js';
@@ -108,6 +115,10 @@ import {
   shouldRetryResponseStream,
   waitForResponseStreamRetry,
 } from '../agents/stream-transaction.js';
+import { NATIVE_COMPACTION_TIMEOUT_MS } from '../config/timeouts.js';
+import type { DualCompactionNativeHalf } from '../oauth/dual-compaction.js';
+import { CODEX_RESPONSES_LITE_WS_URL } from '../constants.js';
+import type { OpenAiCompactionIdentity } from '../oauth/responses-compaction-compatibility.js';
 
 type ProxyLog = (message: string | (() => string)) => void;
 
@@ -179,6 +190,28 @@ function openAiPrivateStateTarget(
   };
 }
 
+function resolvedRouteEffort(
+  route: ProxyRoute,
+  requestedEffort: string | undefined,
+  effortPolicy: UnsupportedEffortPolicy,
+): string | undefined {
+  if (!route.npm || requestedEffort === undefined) return undefined;
+  const reasoningMetadata: ReasoningMetadata = {
+    providerId: route.providerId,
+    apiBaseUrl: route.baseURL,
+    supportedParameters: route.supportedParameters,
+    reasoning: route.reasoning,
+    interleavedReasoningField: route.interleavedReasoningField,
+    upstreamModelId: route.realModelId,
+    compatibility: route.compatibility,
+  };
+  return resolveRequestEffort(
+    requestedEffort,
+    getClientReasoningCapabilities(route.npm, route.realModelId, reasoningMetadata),
+    effortPolicy,
+  )?.resolved;
+}
+
 function sdkRouteReasoningContext(
   route: ProxyRoute,
   body: AnthropicRequest,
@@ -194,11 +227,11 @@ function sdkRouteReasoningContext(
     upstreamModelId: route.realModelId,
     compatibility: route.compatibility,
   };
-  const effort = resolveRequestEffort(
+  const effort = resolvedRouteEffort(
+    route,
     validatedAnthropicEffortFromRequest(body),
-    getPatchReasoningCapabilities(route.npm!, route.realModelId, reasoningMetadata),
     effortPolicy,
-  )?.resolved;
+  );
   return {
     reasoningMetadata,
     privateStateTarget: openAiPrivateStateTarget(route, apiKey, effort),
@@ -210,7 +243,7 @@ function routeNativeCompactionThreshold(
   mode: CompactionMode,
 ): number | undefined {
   if (mode === 'portable'
-    || !supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite)) return undefined;
+    || !supportsOpenAiNativeCompactionRoute(route)) return undefined;
   return mode === 'hybrid'
     ? resolveHybridOpenAiCompactionThreshold(route.contextWindow, process.env)
     : resolveOpenAiCompactionThreshold(route.contextWindow, process.env);
@@ -443,6 +476,14 @@ export interface ProxyHandle {
     token: string;
     release: () => void;
   };
+  /** Produce one durable OpenAI half for a Hybrid compact request. */
+  compactForHybrid?: (request: HybridNativeCompactionRequest) => Promise<DualCompactionNativeHalf>;
+  /** Resolve one launch-pinned route without exposing its credential. */
+  resolveNativeCompactionIdentity?: (
+    modelId: string,
+    launchTicket: string,
+    requestedEffort?: string,
+  ) => Promise<OpenAiCompactionIdentity | undefined>;
   /** Atomically replace the live model catalog without interrupting in-flight requests. */
   replaceCatalog: (
     routes: ProxyRoute[],
@@ -450,6 +491,13 @@ export interface ProxyHandle {
     modelAliases?: ProxyModelAlias[],
   ) => void;
   close: () => Promise<void>;
+}
+
+interface HybridNativeCompactionRequest {
+  body: AnthropicRequest;
+  launchTicket?: string;
+  claudeSessionId?: string;
+  claudeAgentId?: string;
 }
 
 /**
@@ -517,7 +565,7 @@ function applyProxyRouteEffort(
       compatibility: route.compatibility,
     };
     const npm = route.npm ?? '@ai-sdk/anthropic';
-    const capabilities = getPatchReasoningCapabilities(
+    const capabilities = getClientReasoningCapabilities(
       npm,
       route.realModelId,
       reasoningMetadata,
@@ -640,10 +688,11 @@ export function proxyModelAliasLookupNames(alias: ProxyModelAlias): string[] {
     ...(alias.savedName === undefined ? [] : [alias.savedName]),
     ...(alias.sourceNames ?? []),
   ];
-  return [...new Set(sourceNames.flatMap(name => {
-    const trimmed = name.trim();
-    return trimmed === name ? [name] : [name, trimmed];
-  }))].map(normalizeRouteLookupId);
+  return [...new Set(sourceNames.map(proxyModelAliasLookupId))];
+}
+
+export function proxyModelAliasLookupId(name: string): string {
+  return normalizeRouteLookupId(name).trim().toLowerCase();
 }
 
 interface ProxyCatalogState {
@@ -652,6 +701,18 @@ interface ProxyCatalogState {
   unavailableAliasReasons: Map<string, string>;
   defaultRoute: ProxyRoute;
   modelsPayload: string;
+}
+
+function lookupConfiguredRoute(
+  catalog: ProxyCatalogState,
+  id: string,
+): ProxyRoute | undefined {
+  const route = lookupRoute(catalog.byAlias, id);
+  if (route) return route;
+  const aliasId = proxyModelAliasLookupId(id);
+  return catalog.configuredAliasNames.has(aliasId)
+    ? catalog.byAlias.get(aliasId)
+    : undefined;
 }
 
 function createProxyCatalogState(
@@ -674,7 +735,7 @@ function createProxyCatalogState(
   for (const alias of modelAliases) {
     if (alias.routeId === undefined || alias.unavailableReason !== undefined) continue;
     const route = lookupRoute(byAlias, alias.routeId);
-    const aliasId = normalizeRouteLookupId(alias.name);
+    const aliasId = proxyModelAliasLookupId(alias.name);
     if (route && !byAlias.has(aliasId)) byAlias.set(aliasId, route);
   }
   const defaultRoute = lookupRoute(byAlias, defaultAliasId) ?? routes[0]!;
@@ -718,7 +779,7 @@ function resolveProxyRequestRoute(
     const handedOff = handoffs.resolve(handoffToken);
     if (handedOff) return handedOff;
   }
-  return lookupRoute(catalog.byAlias, requestedModel);
+  return lookupConfiguredRoute(catalog, requestedModel);
 }
 
 /** Multi-model proxy: routes each request by body.model to the correct upstream. */
@@ -838,6 +899,210 @@ async function forwardAnthropicTokenCount({
   }
 }
 
+function nativeCompactionIdentity(
+  route: ProxyRoute,
+  requestedEffort: string | undefined,
+  effortPolicy: UnsupportedEffortPolicy,
+): OpenAiCompactionIdentity | undefined {
+  if (!supportsOpenAiNativeCompactionRoute(route)) return undefined;
+  const accountId = route.oauthAccountId
+    ?? extractOpenAiAccountId({ access_token: route.apiKey });
+  if (!accountId) return undefined;
+  const resolvedEffort = resolvedRouteEffort(route, requestedEffort, effortPolicy);
+  // A compatibility hash makes effort irrelevant. Without one, never guess a provider default.
+  if (!route.compHash && !resolvedEffort) return undefined;
+  return {
+    accountId,
+    endpoint: CODEX_RESPONSES_LITE_WS_URL,
+    modelId: route.realModelId,
+    ...(resolvedEffort && { resolvedEffort }),
+    compHash: route.compHash,
+  };
+}
+
+/** Node's direct loopback transport never consults HTTP_PROXY/HTTPS_PROXY. */
+function postInternalAdapter(
+  port: number,
+  headers: OutgoingHttpHeaders,
+  body: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      hostname: '127.0.0.1',
+      port,
+      path: '/v1/messages',
+      method: 'POST',
+      headers: {
+        ...headers,
+        'content-length': Buffer.byteLength(body),
+      },
+    }, response => {
+      const statusCode = response.statusCode ?? 0;
+      let errorBody = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        if (statusCode >= 400 && errorBody.length < 512) {
+          errorBody += String(chunk).slice(0, 512 - errorBody.length);
+        }
+      });
+      response.once('error', reject);
+      response.once('end', () => {
+        if (statusCode >= 200 && statusCode < 300) {
+          resolve();
+          return;
+        }
+        reject(new Error(`Hybrid OpenAI compaction failed (HTTP ${statusCode}): ${errorBody}`));
+      });
+    });
+    request.once('error', reject);
+    request.end(body);
+  });
+}
+
+function createHybridCompactor({
+  getCatalog,
+  resolveRouteForRequest,
+  checkpointCaptures,
+  routeHandoffs,
+  proxyToken,
+  port,
+  effortPolicy,
+}: {
+  getCatalog: () => ProxyCatalogState;
+  resolveRouteForRequest?: ProxyRouteRequestResolver;
+  checkpointCaptures: Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>;
+  routeHandoffs: ReturnType<typeof createRouteHandoffs>;
+  proxyToken: string;
+  port: number;
+  effortPolicy: UnsupportedEffortPolicy;
+}): NonNullable<ProxyHandle['compactForHybrid']> {
+  return async request => {
+    const configuredRoute = [...getCatalog().byAlias.values()]
+      .find(supportsOpenAiNativeCompactionRoute);
+    if (!configuredRoute) {
+      throw new Error(
+        'Hybrid compaction requires at least one enabled OpenAI OAuth model with native compaction',
+      );
+    }
+    const route = resolveRouteForRequest
+      ? await resolveRouteForRequest(configuredRoute, { launchTicket: request.launchTicket })
+      : configuredRoute;
+    if (!supportsOpenAiNativeCompactionRoute(route)) {
+      throw new Error('The selected Hybrid OpenAI route does not support native compaction');
+    }
+
+    const captureId = randomUUID();
+    let resolveCheckpoint!: (checkpoint: HydratedCompactionCheckpoint) => void;
+    let rejectCheckpoint!: (error: Error) => void;
+    const captured = new Promise<HydratedCompactionCheckpoint>((resolve, reject) => {
+      resolveCheckpoint = resolve;
+      rejectCheckpoint = reject;
+    });
+    const timer = setTimeout(() => {
+      rejectCheckpoint(new Error('Hybrid native checkpoint was not committed before timeout'));
+    }, NATIVE_COMPACTION_TIMEOUT_MS);
+    timer.unref();
+    checkpointCaptures.set(captureId, resolveCheckpoint);
+    const handoff = routeHandoffs.create(route);
+    try {
+      const headers: OutgoingHttpHeaders = {
+        'content-type': 'application/json',
+        'x-api-key': proxyToken,
+        'x-clodex-checkpoint-capture': captureId,
+        'x-clodex-route-handoff': handoff.token,
+      };
+      if (request.launchTicket) headers['x-clodex-launch-ticket'] = request.launchTicket;
+      if (request.claudeSessionId) {
+        headers['x-claude-code-session-id'] = request.claudeSessionId;
+      }
+      if (request.claudeAgentId) headers['x-claude-code-agent-id'] = request.claudeAgentId;
+      const responseComplete = postInternalAdapter(
+        port,
+        headers,
+        JSON.stringify({ ...request.body, model: route.aliasId, stream: false }),
+      );
+      const [, checkpoint] = await Promise.all([responseComplete, captured]);
+      const identity = nativeCompactionIdentity(
+        route,
+        validatedAnthropicEffortFromRequest(request.body),
+        effortPolicy,
+      );
+      if (!identity) throw new Error('Hybrid compaction could not identify its OpenAI account');
+      return {
+        checkpoint,
+        accountId: identity.accountId,
+        modelId: identity.modelId,
+        effort: identity.resolvedEffort,
+        compHash: identity.compHash,
+      };
+    } finally {
+      clearTimeout(timer);
+      checkpointCaptures.delete(captureId);
+      handoff.release();
+    }
+  };
+}
+
+function createCatalogProxyHandle({
+  port,
+  token,
+  routeHandoffs,
+  checkpointCaptures,
+  resolveRouteForRequest,
+  getCatalog,
+  replaceCatalog,
+  close,
+  effortPolicy,
+}: {
+  port: number;
+  token: string;
+  routeHandoffs: ReturnType<typeof createRouteHandoffs>;
+  checkpointCaptures: Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>;
+  resolveRouteForRequest?: ProxyRouteRequestResolver;
+  getCatalog: () => ProxyCatalogState;
+  replaceCatalog: ProxyHandle['replaceCatalog'];
+  close: () => Promise<void>;
+  effortPolicy: UnsupportedEffortPolicy;
+}): ProxyHandle {
+  return {
+    port,
+    token,
+    createRouteHandoff: routeHandoffs.create,
+    compactForHybrid: createHybridCompactor({
+      getCatalog,
+      resolveRouteForRequest,
+      checkpointCaptures,
+      routeHandoffs,
+      proxyToken: token,
+      port,
+      effortPolicy,
+    }),
+    resolveNativeCompactionIdentity: async (modelId, launchTicket, requestedEffort) => {
+      const configured = lookupConfiguredRoute(getCatalog(), modelId);
+      if (!configured) return undefined;
+      const route = resolveRouteForRequest
+        ? await resolveRouteForRequest(configured, { launchTicket })
+        : configured;
+      return nativeCompactionIdentity(route, requestedEffort, effortPolicy);
+    },
+    replaceCatalog,
+    close,
+  };
+}
+
+async function readAnthropicProxyRequest(req: Request): Promise<{
+  decodedBody: Buffer;
+  body: AnthropicRequest & JsonObject;
+}> {
+  const rawBytes = Buffer.from(await req.arrayBuffer());
+  if (rawBytes.length > 50 * 1024 * 1024) throw new Error('Request body too large');
+  const raw = decodeRequestBody(rawBytes, req.headers.get('content-encoding') ?? undefined);
+  // SAFETY: JSON.parse returns a JSON value or throws before assignment.
+  const body = JSON.parse(raw) as JsonValue;
+  if (!isAnthropicRequest(body)) throw new Error('Invalid Anthropic request body');
+  return { decodedBody: Buffer.from(raw), body };
+}
+
 export async function startProxyCatalog(
   routes: ProxyRoute[],
   defaultAliasId: string,
@@ -861,15 +1126,12 @@ export async function startProxyCatalog(
   silenceSdkWarnings();
   let catalog = createProxyCatalogState(routes, defaultAliasId, modelAliases);
   const routeHandoffs = createRouteHandoffs();
+  const checkpointCaptures = new Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>();
   const plog = makeProxyLog(debug, debugLogPath);
   const reportEffortDiagnostic = createEffortDiagnosticReporter(diagnostic => plog(() => `effort-resolution ${diagnostic}`));
 
-  const onRejection = (cause: unknown) => {
-    plog(() => `Unhandled Rejection: ${cause instanceof Error ? cause.stack || cause.message : String(cause)}`);
-  };
-  const onException = (error: Error) => {
-    plog(() => `Uncaught Exception: ${error.stack || error.message}`);
-  };
+  const onRejection = (cause: unknown) => plog(() => `Unhandled Rejection: ${cause instanceof Error ? cause.stack || cause.message : String(cause)}`);
+  const onException = (error: Error) => plog(() => `Uncaught Exception: ${error.stack || error.message}`);
   process.on('unhandledRejection', onRejection);
   process.on('uncaughtException', onException);
 
@@ -901,7 +1163,7 @@ export async function startProxyCatalog(
       const modelPathMatch = protocolPath.match(/^\/v1\/models\/([^?]+)/);
       if (modelPathMatch) {
         const id = decodeURIComponent(modelPathMatch[1]!);
-        const route = lookupRoute(requestCatalog.byAlias, id);
+        const route = lookupConfiguredRoute(requestCatalog, id);
         if (route) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(formatAnthropicModelEntry(route.aliasId, route.displayName, route.contextWindow)));
@@ -941,13 +1203,9 @@ export async function startProxyCatalog(
       response.setClientCancelHandler(abortForClientDisconnect);
 
       let decodedBody: Buffer;
-      let anthropicBody: AnthropicRequest;
+      let anthropicBody: AnthropicRequest & JsonObject;
       try {
-        const rawBytes = Buffer.from(await req.arrayBuffer());
-        if (rawBytes.length > 50 * 1024 * 1024) throw new Error('Request body too large');
-        const raw = decodeRequestBody(rawBytes, req.headers.get('content-encoding') ?? undefined);
-        decodedBody = Buffer.from(raw);
-        anthropicBody = JSON.parse(raw);
+        ({ decodedBody, body: anthropicBody } = await readAnthropicProxyRequest(req));
       } catch {
         anthropicError(res, 400, 'Invalid JSON body');
         return;
@@ -964,7 +1222,7 @@ export async function startProxyCatalog(
       const configuredModelUnavailable = isString(originalModel)
         && (
           normalizeRouteLookupId(originalModel).startsWith('clodex:')
-          || requestCatalog.configuredAliasNames.has(normalizeRouteLookupId(originalModel))
+          || requestCatalog.configuredAliasNames.has(proxyModelAliasLookupId(originalModel))
         );
       if (
         !resolvedRoute
@@ -976,7 +1234,7 @@ export async function startProxyCatalog(
           400,
           routeUnavailableMessage(
             originalModel,
-            requestCatalog.unavailableAliasReasons.get(normalizeRouteLookupId(originalModel)),
+            requestCatalog.unavailableAliasReasons.get(proxyModelAliasLookupId(originalModel)),
           ),
         );
         return;
@@ -999,9 +1257,14 @@ export async function startProxyCatalog(
       }
       const claudeSessionIdHeader = req.headers.get('x-claude-code-session-id') ?? undefined;
       const claudeAgentIdHeader = req.headers.get('x-claude-code-agent-id') ?? undefined;
+      const checkpointCapture = checkpointCaptures.get(
+        req.headers.get('x-clodex-checkpoint-capture') ?? '',
+      );
       const claudeSessionId = extractClaudeSessionId(anthropicBody, claudeSessionIdHeader);
       const processingMode = requestedProcessingMode(route, anthropicBody);
-      if (optimizeRequest) {
+      // The readable Fable half sees the exact inbound prefix. Its hidden
+      // native partner must not let Secondwind rewrite that prefix underneath it.
+      if (optimizeRequest && !checkpointCapture) {
         try {
           const optimizedBody = await optimizeRequest({
             requestId: relayRequestId,
@@ -1022,6 +1285,8 @@ export async function startProxyCatalog(
           // Optional optimization must not block or alter the original request.
         }
       }
+      if (route.modelFormat !== 'anthropic' && !isTranslatableAnthropicRequest(anthropicBody))
+        return anthropicError(res, 400, 'Invalid Anthropic request body');
       if (
         messagesEndpoint === 'count_tokens'
         && (route.modelFormat !== 'anthropic' || route.compatibility?.supportsCountTokens === false)
@@ -1170,7 +1435,7 @@ export async function startProxyCatalog(
           const onPromptTokens = (total: number): void => reportRoutePricingBoundary(route, total);
           const claudeCompactionRequest = openAiOAuth && isClaudeCodeCompactRequest(anthropicBody);
           const compactionMode = routeCompactionMode(route);
-          const forceCompaction = claudeCompactionRequest && compactionMode === 'openai-locked';
+          const forceCompaction = claudeCompactionRequest && compactionMode !== 'portable';
           const { reasoningMetadata, privateStateTarget } = sdkRouteReasoningContext(
             route, anthropicBody, apiKey, effortPolicy,
           );
@@ -1245,6 +1510,8 @@ export async function startProxyCatalog(
                   estimatedInputTokens,
                   claudeCompactionRequest,
                   forceCompaction,
+                  onCompactionCheckpoint: checkpointCapture,
+                  stageCompactionCheckpoint: Boolean(checkpointCapture),
                 },
                 () => streamAnthropicResponse(
                   model,
@@ -1289,6 +1556,8 @@ export async function startProxyCatalog(
                 estimatedInputTokens,
                 claudeCompactionRequest,
                 forceCompaction,
+                onCompactionCheckpoint: checkpointCapture,
+                stageCompactionCheckpoint: Boolean(checkpointCapture),
               },
               () => generateAnthropicResponse(model, params, originalModel, {
                   forceStream: openAiOAuth,
@@ -1337,7 +1606,7 @@ export async function startProxyCatalog(
           const clientRetryable = details?.isRetryable
             ?? isTransientUpstreamStatus(upstreamStatus);
           const daemonRetryable = isResponseStreamRetryEligible(
-            clientRetryable,
+            clientRetryable && details?.planUsageLimit !== true,
             details?.retryAfterSeconds,
           );
           if (shouldRetryResponseStream(
@@ -1453,13 +1722,10 @@ export async function startProxyCatalog(
     throw error;
   }
   const boundPort = await requireReachableProxyServer(server, onRejection, onException);
-  plog(() =>
-    `started on port ${boundPort}, catalog=${routes.length} model(s), default=${catalog.defaultRoute.aliasId}`,
-  );
-  return {
-    port: boundPort,
-    token: proxyToken,
-    createRouteHandoff: routeHandoffs.create,
+  plog(() => `started on port ${boundPort}, catalog=${routes.length} model(s), default=${catalog.defaultRoute.aliasId}`);
+  return createCatalogProxyHandle({
+    port: boundPort, token: proxyToken, routeHandoffs, checkpointCaptures, resolveRouteForRequest, effortPolicy,
+    getCatalog: () => catalog,
     replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases) => {
       catalog = createProxyCatalogState(
         nextRoutes,
@@ -1475,7 +1741,7 @@ export async function startProxyCatalog(
       process.off('uncaughtException', onException);
       await server.stop(true);
     },
-  };
+  });
 }
 
 /** Single-model proxy — backward-compatible wrapper around startProxyCatalog. */

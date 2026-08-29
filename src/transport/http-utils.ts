@@ -2,27 +2,33 @@
 import type { IncomingMessage } from 'node:http';
 import * as zlib from 'node:zlib';
 
+export const MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024;
+
 /**
  * Decode a request body honoring Content-Encoding. Codex Desktop's built-in
  * `openai` provider zstd-compresses request bodies; without this they reach the
  * proxy as binary and JSON.parse fails with "Invalid JSON body".
  */
 export function decodeRequestBody(raw: Buffer, encoding?: string | string[]): string {
-  const enc = (Array.isArray(encoding) ? encoding.join(',') : encoding ?? '').toLowerCase().trim();
+  const encodings = (Array.isArray(encoding) ? encoding : [encoding ?? ''])
+    .flatMap(value => value.split(','))
+    .map(value => value.trim().toLowerCase());
+  if (encodings.length > 1) throw new Error('Chained Content-Encoding is not supported');
+  const enc = encodings[0] ?? '';
   if (!enc || enc === 'identity') return raw.toString();
+  const options = { maxOutputLength: MAX_REQUEST_BODY_BYTES };
   switch (enc) {
     case 'gzip':
     case 'x-gzip':
-      return zlib.gunzipSync(raw).toString();
+      return zlib.gunzipSync(raw, options).toString();
     case 'deflate':
-      return zlib.inflateSync(raw).toString();
+      return zlib.inflateSync(raw, options).toString();
     case 'br':
-      return zlib.brotliDecompressSync(raw).toString();
+      return zlib.brotliDecompressSync(raw, options).toString();
     case 'zstd':
-      return zlib.zstdDecompressSync(raw).toString();
+      return zlib.zstdDecompressSync(raw, options).toString();
     default:
-      // Unknown/unsupported encoding — best-effort raw decode.
-      return raw.toString();
+      throw new Error(`Unsupported Content-Encoding: ${enc}`);
   }
 }
 
@@ -32,7 +38,7 @@ export function readBody(req: IncomingMessage): Promise<string> {
     let totalSize = 0;
     req.on('data', (c: Buffer) => {
       totalSize += c.length;
-      if (totalSize > 50 * 1024 * 1024) {
+      if (totalSize > MAX_REQUEST_BODY_BYTES) {
         reject(new Error('Request body too large'));
         req.destroy();
         return;

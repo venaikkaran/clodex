@@ -4,7 +4,7 @@ import {
   createLanguageModel,
   deepMergeProviderOptions,
   effortProviderOptions,
-  getPatchReasoningCapabilities,
+  getClientReasoningCapabilities,
   getReasoningCapabilities,
   isSdkMigratedNpm,
   maxToolsForNpm,
@@ -226,14 +226,14 @@ describe('getReasoningCapabilities', () => {
     expect(caps.defaultLevel).toBe('medium');
   });
 
-  it('retains every GPT-5.6 effort level in patched-client metadata', () => {
-    const caps = getPatchReasoningCapabilities('@ai-sdk/openai', 'gpt-5.6-sol');
+  it('retains every GPT-5.6 effort level in Claude client metadata', () => {
+    const caps = getClientReasoningCapabilities('@ai-sdk/openai', 'gpt-5.6-sol');
     expect(caps.levels).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
     expect(caps.defaultLevel).toBe('medium');
   });
 
-  it('does not advertise GPT-5.5 levels that change on the patched-client wire', () => {
-    const caps = getPatchReasoningCapabilities('@ai-sdk/openai', 'gpt-5.5');
+  it('does not advertise GPT-5.5 levels that collapse on the client wire', () => {
+    const caps = getClientReasoningCapabilities('@ai-sdk/openai', 'gpt-5.5');
     expect(caps.levels).toEqual(['low', 'medium', 'high']);
     expect(caps.defaultLevel).toBe('medium');
   });
@@ -241,7 +241,7 @@ describe('getReasoningCapabilities', () => {
   it.each(['gpt-5', 'o1'])(
     'does not advertise effort when %s emits no provider option',
     modelId => {
-      const caps = getPatchReasoningCapabilities('@ai-sdk/openai', modelId, {
+      const caps = getClientReasoningCapabilities('@ai-sdk/openai', modelId, {
         reasoning: true,
       });
       expect(caps.levels).toEqual([]);
@@ -249,7 +249,7 @@ describe('getReasoningCapabilities', () => {
   );
 
   it('does not advertise a Kimi level that duplicates another wire option', () => {
-    const caps = getPatchReasoningCapabilities(
+    const caps = getClientReasoningCapabilities(
       '@ai-sdk/openai-compatible',
       'kimi-k2-thinking',
     );
@@ -258,7 +258,7 @@ describe('getReasoningCapabilities', () => {
   });
 
   it('does not advertise effort when model metadata explicitly disables reasoning', () => {
-    const caps = getPatchReasoningCapabilities(
+    const caps = getClientReasoningCapabilities(
       '@ai-sdk/openai-compatible',
       'kimi-k2',
       { reasoning: false },
@@ -268,7 +268,7 @@ describe('getReasoningCapabilities', () => {
   });
 
   it('honors an explicit effort parameter even when broad reasoning metadata is false', () => {
-    const caps = getPatchReasoningCapabilities(
+    const caps = getClientReasoningCapabilities(
       '@ai-sdk/openai-compatible',
       'custom-model',
       {

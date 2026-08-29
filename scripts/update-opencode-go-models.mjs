@@ -196,11 +196,9 @@ const PATCHES = Object.assign(Object.create(null), {
     //
     // DISTINCT values, not one repeated. Collapsing them to a single value is
     // tempting — the grades are cosmetic while the upstream control is a
-    // boolean — but getPatchReasoningCapabilities dedups identical provider
-    // options, and `projectNativeEffort` in patch-transforms.ts discards any
-    // capability missing low/medium/high. A one-level capability therefore
-    // leaves a patched client with NO effort control at all, which is worse
-    // than cosmetic grades. The upstream ignores the string either way.
+    // boolean — but the client capability projection dedups identical provider
+    // options. Distinct values preserve the full effort control even though the
+    // upstream ignores the string.
     //
     // Grading this for real means sending enable_thinking + thinking_budget
     // and dropping reasoning_effort. That changes the wire and needs a live
@@ -392,7 +390,7 @@ async function main() {
   }
 
   // Validate at ingest, before anything is written. contextWindow flows into
-  // the patched client's context map, where a bad value breaks auto-compaction
+  // Claude Code's configured context map, where a bad value breaks auto-compaction
   // silently rather than failing here; a name with control characters or
   // newlines corrupts every list that renders it.
   const invalid = [];

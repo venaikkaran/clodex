@@ -11,17 +11,20 @@ import {
   resolveHybridOpenAiCompactionThreshold,
   ResponsesCompactionError,
   responsesCompactUrl,
-  supportsOpenAiNativeCompaction,
+  supportsOpenAiNativeCompactionRoute,
 } from '../src/oauth/responses-compaction.js';
 
 describe('Responses standalone compaction', () => {
-  it('admits only the proven standard and Responses-Lite model contracts', () => {
-    expect(supportsOpenAiNativeCompaction('gpt-5.6-sol')).toBe(true);
-    expect(supportsOpenAiNativeCompaction('gpt-5.6-luna', true)).toBe(true);
-    expect(supportsOpenAiNativeCompaction('gpt-5.6-luna')).toBe(false);
-    expect(supportsOpenAiNativeCompaction('gpt-5.6-sol', true)).toBe(false);
-    expect(supportsOpenAiNativeCompaction('gpt-5.6-terra')).toBe(false);
-    expect(supportsOpenAiNativeCompaction('gpt-future-unproven')).toBe(false);
+  it('uses the OpenAI OAuth route capability, not a stale model allowlist', () => {
+    const route = {
+      providerId: 'openai-oauth',
+      authType: 'oauth',
+      modelFormat: 'openai',
+      npm: '@ai-sdk/openai',
+    };
+    expect(supportsOpenAiNativeCompactionRoute(route)).toBe(true);
+    expect(supportsOpenAiNativeCompactionRoute({ ...route, useResponsesLite: true })).toBe(true);
+    expect(supportsOpenAiNativeCompactionRoute({ ...route, providerId: 'xai-oauth' })).toBe(false);
   });
 
   it('allows native compaction up to ten minutes by default', () => {
@@ -108,6 +111,8 @@ describe('Responses standalone compaction', () => {
       const headers = new Headers(init?.headers);
       expect(headers.get('authorization')).toBe('Bearer test-token');
       expect(headers.get('openai-beta')).toBe('other-feature=v1');
+      expect(headers.get('x-codex-beta-features'))
+        .toBe('existing_feature,remote_compaction_v2');
       expect(headers.get('accept')).toBe('application/json');
       expect(headers.get('content-type')).toBe('application/json');
       expect(headers.has('content-length')).toBe(false);
@@ -143,6 +148,7 @@ describe('Responses standalone compaction', () => {
       headers: {
         Authorization: 'Bearer test-token',
         'OpenAI-Beta': 'responses_websockets=2026-02-06, other-feature=v1',
+        'X-Codex-Beta-Features': 'existing_feature',
         'Content-Length': '123',
       },
       payload,
@@ -175,6 +181,88 @@ describe('Responses standalone compaction', () => {
         outputTokens: 100,
       },
     });
+  });
+
+  it('does not replay OAuth credentials or transcript data across a redirect', async () => {
+    let compactRequests = 0;
+    const redirectedRequests: Array<{ authorization: string | null; body: string }> = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === '/redirect-target') {
+          redirectedRequests.push({
+            authorization: request.headers.get('authorization'),
+            body: await request.text(),
+          });
+          return new Response(JSON.stringify({
+            output: [{ type: 'compaction', encrypted_content: 'must-not-arrive' }],
+          }), { headers: { 'content-type': 'application/json' } });
+        }
+        compactRequests += 1;
+        return new Response(null, {
+          status: 307,
+          headers: { location: new URL('/redirect-target', request.url).toString() },
+        });
+      },
+    });
+
+    try {
+      await expect(compactResponsesWindow({
+        requestUrl: `http://127.0.0.1:${server.port}/v1/responses`,
+        headers: { Authorization: 'Bearer secret-token' },
+        payload: {
+          model: 'gpt-5.6-sol',
+          input: [{ role: 'user', content: 'private transcript' }],
+        },
+        timeoutMs: 1_000,
+      })).rejects.toThrow('OpenAI compact transport failed');
+
+      expect(compactRequests).toBe(1);
+      expect(redirectedRequests).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it.each(['compaction', 'compaction_summary'] as const)(
+    'accepts a remote_compaction_v2 %s item with opaque state',
+    async type => {
+      const output = [{ type, encrypted_content: `opaque-${type}` }];
+      const result = await compactResponsesWindow({
+        requestUrl: 'https://example.test/responses',
+        headers: {},
+        payload: { model: 'gpt-5.6-sol', input: [] },
+        fetch: async () => new Response(JSON.stringify({ output }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+
+      expect(result.output).toEqual(output);
+    },
+  );
+
+  it.each([
+    [],
+    [{ type: 'message', role: 'assistant', content: [] }],
+    [{ type: 'compaction', encrypted_content: '' }],
+    [{ type: 'compaction_summary' }],
+  ])('rejects a successful response without canonical opaque state', async output => {
+    // SAFETY: This fixture expects the endpoint boundary to throw its domain error.
+    const error = await compactResponsesWindow({
+      requestUrl: 'https://example.test/responses',
+      headers: {},
+      payload: { model: 'gpt-5.6-sol', input: [] },
+      fetch: async () => new Response(JSON.stringify({ output }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    }).catch(value => value as ResponsesCompactionError);
+
+    expect(error).toBeInstanceOf(ResponsesCompactionError);
+    expect(error).toMatchObject({ statusCode: 200, failureClass: 'invalid_response' });
   });
 
   it('fails without exposing an upstream error message', async () => {

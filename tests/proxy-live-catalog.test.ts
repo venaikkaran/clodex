@@ -14,6 +14,50 @@ function route(modelId: string): ProxyRoute {
 }
 
 describe('live proxy catalog replacement', () => {
+  it('case-folds saved aliases and only the synthetic Clodex namespace', async () => {
+    const exact = route('clodex:Provider-X:Model-X');
+    const handle = await startProxyCatalog(
+      [exact],
+      exact.aliasId,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      [{ name: 'sol', routeId: exact.aliasId }],
+    );
+    const modelStatus = (model: string) => fetch(
+      `http://127.0.0.1:${handle.port}/v1/models/${encodeURIComponent(model)}`,
+    ).then(response => response.status);
+    try {
+      expect(await modelStatus('SoL')).toBe(200);
+      expect(await modelStatus('CLODEX:Provider-X:Model-X')).toBe(200);
+      expect(await modelStatus('CLODEX:provider-x:model-x')).toBe(404);
+
+      handle.replaceCatalog([exact], exact.aliasId, [{
+        name: 'sol',
+        unavailableReason: 'target disabled',
+      }]);
+      const disabled = await fetch(
+        `http://127.0.0.1:${handle.port}/v1/messages/count_tokens`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-api-key': handle.token,
+          },
+          body: JSON.stringify({
+            model: 'SOL',
+            messages: [{ role: 'user', content: 'hello' }],
+          }),
+        },
+      );
+      expect(disabled.status).toBe(400);
+      expect(await disabled.text()).toContain('target disabled');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('updates model discovery and routing lookup without restarting the server', async () => {
     const sol = route('sol');
     const luna = route('luna');

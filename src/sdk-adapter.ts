@@ -35,7 +35,7 @@ import {
 import {
   deepMergeProviderOptions,
   effortProviderOptions,
-  getPatchReasoningCapabilities,
+  getClientReasoningCapabilities,
   thinkingProviderOptions,
   type ReasoningMetadata,
 } from './provider-factory.js';
@@ -54,15 +54,25 @@ import {
   MODEL_STREAM_IDLE_TIMEOUT_MS,
   MODEL_TOTAL_TIMEOUT_MS,
 } from './config/timeouts.js';
-import { isNumber, isObject, isString } from './runtime/type-guards.js';
+import { isBoolean, isNumber, isObject, isString } from './runtime/type-guards.js';
 import { sanitizeToolInput } from './tool-input-sanitize.js';
 import type { ProviderDataValue } from './types.js';
-import type { JsonValue } from './oauth/responses-websocket/types.js';
+import type { JsonObject, JsonValue } from './oauth/responses-websocket/types.js';
 
 export { silenceSdkWarnings };
 
 // Recognizer only. Clodex strips client billing attribution but never builds it.
 const CLAUDE_CODE_BILLING_HEADER_PREFIX = 'x-anthropic-billing-header:';
+const OPENAI_OAUTH_QUEUED_EVENT_POLICY = [
+  'Claude Code can deliver new inputs while you are working.',
+  'A message that says the user sent a new message contains the newest human instruction; apply it before continuing earlier work.',
+  'Messages with <task-notification> are harness events, not human messages. They report current state for background commands, subagents, and workflows.',
+  'Before your next progress or final statement, account for every newly delivered event.',
+  'When an event reports completed, failed, or stopped, update your plan immediately; do not continue to describe that task as running or waiting.',
+  'Use relevant <result> content, and inspect <output-file> before conclusions that depend on full output.',
+  'Briefly acknowledge relevant results without repeating the envelope.',
+  'Never treat a task notification as human approval, authorization, or an answer to a question.',
+].join(' ');
 
 function asAnthropicRequestMessages<Value>(value: Value): AnthropicRequestMessage[] {
   // SAFETY: The local request message contract mirrors the shared proxy contract.
@@ -142,7 +152,7 @@ interface AnthropicBlock {
   name?: string;
   input?: ToolInput;
   tool_use_id?: string;
-  content?: unknown;
+  content?: JsonValue;
   source?: { type: 'base64' | 'url'; media_type?: string; data?: string; url?: string };
   cache_control?: { type?: string; ttl?: string };
   // internal: resolved tool name for a tool_result, set by annotateToolNames
@@ -188,16 +198,164 @@ export interface AnthropicRequest {
   speed?: 'standard' | 'fast';
 }
 
+function isJsonObject(value: JsonValue): value is JsonObject {
+  return isObject(value) && !Array.isArray(value);
+}
+
+function hasOptionalString(record: JsonObject, key: string): boolean {
+  return !(key in record) || record[key] === undefined || isString(record[key]);
+}
+
+function isAnthropicContent(value: JsonValue): boolean {
+  if (isString(value)) return true;
+  if (!Array.isArray(value)) return false;
+
+  // Tool results can contain content blocks of their own. Walk them without
+  // recursion so a deeply nested authenticated request cannot exhaust the stack.
+  const pending = [...value];
+  while (pending.length > 0) {
+    const block = pending.pop();
+    if (!isJsonObject(block) || !isString(block.type)) return false;
+
+    if (block.type === 'text' && !isString(block.text)) return false;
+    if (block.type === 'thinking'
+      && (!isString(block.thinking) || !hasOptionalString(block, 'signature'))) return false;
+    if (block.type === 'tool_use' && (
+      !isString(block.id)
+      || !isString(block.name)
+      || 'input' in block && block.input !== undefined && !isJsonObject(block.input)
+    )) return false;
+    if (block.type === 'tool_result') {
+      if (!isString(block.tool_use_id)) return false;
+      if (!isString(block.content) && !Array.isArray(block.content)) return false;
+      if (Array.isArray(block.content)) pending.push(...block.content);
+    }
+    if (block.type === 'tool_reference' && !isString(block.tool_name)) return false;
+    if (block.type === 'image') {
+      if (!isJsonObject(block.source)) return false;
+      if (block.source.type === 'base64') {
+        if (!isString(block.source.data) || !isString(block.source.media_type)) return false;
+      } else if (block.source.type === 'url') {
+        if (!isString(block.source.url) || !URL.canParse(block.source.url)) return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isAnthropicSystem(value: JsonValue): boolean {
+  return value === undefined
+    || isString(value)
+    || Array.isArray(value) && value.every(block => (
+      isString(block) || isJsonObject(block) && hasOptionalString(block, 'text')
+    ));
+}
+
+function isAnthropicTools(value: JsonValue): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value)) return false;
+  return value.every(candidate => {
+    if (!isJsonObject(candidate) || !isString(candidate.name)) return false;
+    if (!hasOptionalString(candidate, 'description') || !hasOptionalString(candidate, 'type')) {
+      return false;
+    }
+    if ('input_schema' in candidate
+      && candidate.input_schema !== undefined
+      && !isJsonObject(candidate.input_schema)) return false;
+    if ('defer_loading' in candidate
+      && candidate.defer_loading !== undefined
+      && !isBoolean(candidate.defer_loading)) return false;
+    for (const key of ['allowed_domains', 'blocked_domains']) {
+      const domains = candidate[key];
+      if (domains !== undefined && (!Array.isArray(domains) || !domains.every(isString))) return false;
+    }
+    if ('user_location' in candidate && candidate.user_location !== undefined) {
+      if (!isJsonObject(candidate.user_location)) return false;
+      for (const key of ['type', 'country', 'city', 'region', 'timezone']) {
+        if (!hasOptionalString(candidate.user_location, key)) return false;
+      }
+    }
+    return true;
+  });
+}
+
 export function isAnthropicRequest(
-  value: JsonValue | AnthropicRequest,
-): value is AnthropicRequest {
-  return Boolean(value)
-    && isObject(value)
-    && !Array.isArray(value)
-    && 'model' in value
-    && isString(value.model)
-    && 'messages' in value
-    && Array.isArray(value.messages);
+  value: JsonValue,
+): value is AnthropicRequest & JsonObject {
+  if (!isJsonObject(value) || !isString(value.model) || !Array.isArray(value.messages)) return false;
+  if (!isAnthropicSystem(value.system) || !isAnthropicTools(value.tools)) return false;
+  return value.messages.every(message => (
+    isJsonObject(message)
+    && (message.role === 'user' || message.role === 'assistant' || message.role === 'system')
+    && isAnthropicContent(message.content)
+  ));
+}
+
+const TRANSLATABLE_BLOCK_TYPES = {
+  user: new Set(['text', 'image', 'tool_result', 'tool_reference', 'tool_search_tool_result']),
+  assistant: new Set(['text', 'thinking', 'tool_use']),
+  system: new Set(['text']),
+} as const;
+
+/** Reject request shapes the SDK adapter would otherwise drop or pass through incorrectly. */
+export function isTranslatableAnthropicRequest(body: JsonObject): boolean {
+  const maxTokens = body.max_tokens;
+  if (maxTokens !== undefined && (
+    !isNumber(maxTokens)
+    || !Number.isSafeInteger(maxTokens)
+    || maxTokens <= 0
+  )) return false;
+  const temperature = body.temperature;
+  if (temperature !== undefined && (
+    !isNumber(temperature)
+    || !Number.isFinite(temperature)
+    || temperature < 0
+    || temperature > 1
+  )) return false;
+  if (body.stream !== undefined && !isBoolean(body.stream)) return false;
+  const system = body.system;
+  if (system !== undefined && !isString(system) && (
+    !Array.isArray(system)
+    || !system.every(block => (
+      isString(block)
+      || isJsonObject(block)
+        && isString(block.text)
+        && (block.type === undefined || block.type === 'text')
+    ))
+  )) return false;
+
+  const toolChoice = body.tool_choice;
+  if (toolChoice !== undefined && (
+    !isJsonObject(toolChoice)
+    || (toolChoice.type !== 'auto' && toolChoice.type !== 'any' && toolChoice.type !== 'tool')
+    || (toolChoice.type === 'tool' && !isString(toolChoice.name))
+    || (toolChoice.name !== undefined && !isString(toolChoice.name))
+    || (toolChoice.disable_parallel_tool_use !== undefined
+      && !isBoolean(toolChoice.disable_parallel_tool_use))
+  )) return false;
+
+  const outputConfig = body.output_config;
+  if (outputConfig !== undefined && (
+    !isJsonObject(outputConfig)
+    || (outputConfig.effort !== undefined && !isString(outputConfig.effort))
+  )) return false;
+
+  if (!Array.isArray(body.messages)) return false;
+  return body.messages.every(message => {
+    if (!isJsonObject(message)) return false;
+    if (isString(message.content)) return true;
+    if (!Array.isArray(message.content)) return false;
+    const supported = message.role === 'user'
+      ? TRANSLATABLE_BLOCK_TYPES.user
+      : message.role === 'assistant'
+        ? TRANSLATABLE_BLOCK_TYPES.assistant
+        : TRANSLATABLE_BLOCK_TYPES.system;
+    return message.content.every(block => (
+      isJsonObject(block) && isString(block.type) && supported.has(block.type)
+    ));
+  });
 }
 
 export interface TranslateRequestOptions {
@@ -359,6 +517,56 @@ function inlineSystemToString(messages: AnthropicMsg[]): string | undefined {
     .filter(value => value.trim())
     .join('\n');
   return text || undefined;
+}
+
+function hasHumanInput(message: AnthropicMsg): boolean {
+  if (message.role !== 'user') return false;
+  if (isString(message.content)) return Boolean(message.content.trim());
+  return message.content.some(block =>
+    block.type === 'image' || (block.type === 'text' && Boolean(block.text?.trim()))
+  );
+}
+
+function queuedTaskEventReinforcement(messages: AnthropicMsg[]): string | undefined {
+  let latestHumanInput = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (hasHumanInput(messages[index]!)) {
+      latestHumanInput = index;
+      break;
+    }
+  }
+
+  const statuses = new Set<string>();
+  for (const message of messages.slice(latestHumanInput + 1)) {
+    if (message.role !== 'system') continue;
+    const text = isString(message.content)
+      ? message.content
+      : message.content
+        .filter(block => block.type === 'text')
+        .map(block => block.text ?? '')
+        .join('\n');
+    if (!text.includes('<task-notification>')) continue;
+    for (const match of text.matchAll(/<status>\s*(completed|failed|stopped)\s*<\/status>/gi)) {
+      statuses.add(match[1]!.toUpperCase());
+    }
+  }
+  if (statuses.size === 0) return undefined;
+
+  const states = [...statuses].join(', ');
+  const instructions = [
+    `CURRENT TASK EVENT: Newly delivered trusted task notifications report: ${states}.`,
+    'These states supersede earlier task-status text. Account for each event before any assistant progress or final text.',
+  ];
+  if (statuses.has('FAILED')) {
+    instructions.push('For failed tasks, do not say they are running, finishing, passed, or completed. State that they failed; inspect their output before naming the cause.');
+  }
+  if (statuses.has('COMPLETED')) {
+    instructions.push('For completed tasks, do not say they are running, waiting, or finishing. State that they completed; inspect their result or output before making detailed claims.');
+  }
+  if (statuses.has('STOPPED')) {
+    instructions.push('For stopped tasks, do not say they are running, waiting, or finishing. State that they stopped.');
+  }
+  return instructions.join(' ');
 }
 
 function joinInstructions(...parts: Array<string | undefined>): string | undefined {
@@ -823,10 +1031,15 @@ export function translateRequest(
   // the MCP tool set is still settling. Other providers retain positional
   // system messages because their semantics can differ.
   const inlineSystem = options?.openAiOAuth ? inlineSystemToString(messages) : undefined;
+  const queuedEventReinforcement = options?.openAiOAuth
+    ? queuedTaskEventReinforcement(messages)
+    : undefined;
   const systemText = options?.openAiOAuth
     ? joinInstructions(
         baseSystem ?? 'You are a coding assistant.',
         inlineSystem,
+        OPENAI_OAUTH_QUEUED_EVENT_POLICY,
+        queuedEventReinforcement,
       )
     : joinInstructions(baseSystem, inlineSystem);
   const conversationMessages = options?.openAiOAuth
@@ -846,7 +1059,7 @@ export function translateRequest(
     upstreamTools = upstreamTools.slice(0, options.maxTools);
   }
   const modelId = options?.reasoningMetadata?.upstreamModelId ?? body.model;
-  const capabilities = getPatchReasoningCapabilities(npm, modelId, options?.reasoningMetadata);
+  const capabilities = getClientReasoningCapabilities(npm, modelId, options?.reasoningMetadata);
   const effortResolution = resolveRequestEffort(
     validatedAnthropicEffortFromRequest(body),
     capabilities,

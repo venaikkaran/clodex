@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import { NATIVE_COMPACTION_TIMEOUT_MS } from '../config/timeouts.js';
+import {
+  CODEX_BETA_FEATURES_HEADER,
+  CODEX_REMOTE_COMPACTION_FEATURE,
+} from '../constants.js';
+import { fetchWithoutRedirects } from '../redirect-policy.js';
 import { isNumber, isObject, isString } from '../runtime/type-guards.js';
 import type { JsonObject, JsonValue } from './responses-websocket/types.js';
 
@@ -31,32 +36,16 @@ const OPENAI_COMPACTION_REARM_MIN_TOKENS = 16_000;
 // Prefer preserving the thread over failing a healthy but slow compaction.
 export const RESPONSES_COMPACT_TIMEOUT_MS = NATIVE_COMPACTION_TIMEOUT_MS;
 
-const OPENAI_NATIVE_COMPACTION_MODELS = new Map<string, boolean>([
-  ['gpt-5.6-sol', false],
-  ['gpt-5.6-luna', true],
-]);
-
-/** Models whose ChatGPT OAuth Responses contract is proven to support /responses/compact. */
-export function supportsOpenAiNativeCompaction(
-  modelId: string,
-  useResponsesLite = false,
-): boolean {
-  return OPENAI_NATIVE_COMPACTION_MODELS.get(modelId.toLowerCase()) === useResponsesLite;
-}
-
 export function supportsOpenAiNativeCompactionRoute(route: {
   providerId?: string;
   authType?: string;
   modelFormat: string;
   npm?: string;
-  realModelId: string;
-  useResponsesLite?: boolean;
 }): boolean {
   return route.providerId === 'openai-oauth'
     && route.authType === 'oauth'
     && route.modelFormat === 'openai'
-    && route.npm === '@ai-sdk/openai'
-    && supportsOpenAiNativeCompaction(route.realModelId, route.useResponsesLite);
+    && route.npm === '@ai-sdk/openai';
 }
 
 export function catalogSupportsOpenAiNativeCompaction(
@@ -65,7 +54,7 @@ export function catalogSupportsOpenAiNativeCompaction(
   }>,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return routes.length > 0 && routes.every(route => (
+  return routes.some(route => (
     supportsOpenAiNativeCompactionRoute(route)
     && resolveOpenAiCompactionThreshold(route.contextWindow, env) !== undefined
   ));
@@ -258,6 +247,14 @@ function compactHeaders(input: HeadersInit | undefined): Headers {
   headers.set('content-type', 'application/json');
   headers.set('accept', 'application/json');
   headers.delete('content-length');
+  const codexFeatures = (headers.get(CODEX_BETA_FEATURES_HEADER) ?? '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean);
+  if (!codexFeatures.includes(CODEX_REMOTE_COMPACTION_FEATURE)) {
+    codexFeatures.push(CODEX_REMOTE_COMPACTION_FEATURE);
+  }
+  headers.set(CODEX_BETA_FEATURES_HEADER, codexFeatures.join(','));
 
   // The HTTP compact call is not a Responses WebSocket upgrade. Preserve other
   // beta feature values if they coexist with the WebSocket transport marker.
@@ -287,6 +284,13 @@ function usageFromResponse(value: JsonValue): ResponsesCompactionUsage | undefin
     cacheWriteTokens: isNumber(details.cache_write_tokens) ? details.cache_write_tokens : 0,
     outputTokens: outputTokens ?? 0,
   };
+}
+
+function hasCanonicalOpaqueCompaction(output: JsonValue[]): boolean {
+  return output.some(item => isJsonObject(item)
+    && (item.type === 'compaction' || item.type === 'compaction_summary')
+    && isString(item.encrypted_content)
+    && item.encrypted_content.length > 0);
 }
 
 function responseErrorFingerprint(value: JsonValue): string | undefined {
@@ -348,7 +352,7 @@ function compactFailureDetails(
 export async function compactResponsesWindow(
   options: CompactResponsesWindowOptions,
 ): Promise<ResponsesCompactionResult> {
-  const requestFetch = options.fetch ?? fetch;
+  const requestFetch = options.fetch ?? fetchWithoutRedirects;
   const timeoutMs = options.timeoutMs ?? RESPONSES_COMPACT_TIMEOUT_MS;
   const controller = new AbortController();
   const forwardAbort = () => {
@@ -389,8 +393,15 @@ export async function compactResponsesWindow(
         details,
       );
     }
-    if (!isJsonObject(body) || !Array.isArray(body.output)) {
-      throw new ResponsesCompactionError('OpenAI compact endpoint omitted its canonical output');
+    if (!isJsonObject(body)
+      || !Array.isArray(body.output)
+      || !hasCanonicalOpaqueCompaction(body.output)) {
+      throw new ResponsesCompactionError(
+        'OpenAI compact endpoint returned invalid canonical output',
+        response.status,
+        usageFromResponse(isJsonObject(body) ? body.usage : undefined),
+        { failureClass: 'invalid_response' },
+      );
     }
     return {
       output: body.output,

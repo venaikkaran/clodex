@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { resolveDaemonLaunchModel } from '../src/cli/claude-command.js';
+import {
+  parseClaudeCodeVersion,
+  resolveDaemonLaunchModel,
+  supportsClaudexModelSwitchHook,
+} from '../src/cli/claude-command.js';
 import type { LoadedHttpProxyRoutes } from '../src/http-proxy/index.js';
 import type { ProxyRoute } from '../src/proxy/index.js';
 
@@ -31,6 +35,17 @@ function loaded(overrides: Partial<LoadedHttpProxyRoutes> = {}): LoadedHttpProxy
 }
 
 describe('daemon Claude launch resolution', () => {
+  it('requires the first pristine Claude Code release with PreModelSwitch', () => {
+    const old = parseClaudeCodeVersion('2.1.250 (Claude Code)');
+    const minimum = parseClaudeCodeVersion('2.1.251 (Claude Code)');
+    const newer = parseClaudeCodeVersion('2.2.0-beta.1 (Claude Code)');
+
+    expect(old && supportsClaudexModelSwitchHook(old)).toBe(false);
+    expect(minimum && supportsClaudexModelSwitchHook(minimum)).toBe(true);
+    expect(newer && supportsClaudexModelSwitchHook(newer)).toBe(true);
+    expect(parseClaudeCodeVersion('Claude Code, unknown version')).toBeUndefined();
+  });
+
   it('uses the last active alias for the exact enabled favorite', () => {
     const sol = route('gpt-5.6-sol', '[1m]');
     expect(resolveDaemonLaunchModel(loaded({

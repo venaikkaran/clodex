@@ -70,7 +70,8 @@ export async function launchClaudeViaCatalog(
   const nativeContextOwner = catalogUsesNativeContextOwner(catalogRoutes);
   const launchRoutes = catalogRoutes.map(route => ({
     ...route,
-    nativeCompaction: compactionMode !== 'portable' && nativeContextOwner,
+    nativeCompaction: compactionMode !== 'portable'
+      && catalogSupportsOpenAiNativeCompaction([route]),
     compactionMode,
   }));
   try {

@@ -6,10 +6,6 @@ import type { JsonValue } from '../oauth/responses-websocket/types.js';
 const MODEL_ALIAS_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // Derived from Claude Code v2.1.241's built-in model resolver and sentinels.
 const RESERVED_MODEL_ALIASES = new Set([
-  'sonnet',
-  'opus',
-  'haiku',
-  'fable',
   'best',
   'default',
   'opusplan',
@@ -25,6 +21,7 @@ export interface NormalizedModelAliases {
 
 export type ModelAliasRejectionReason =
   | 'invalid-name'
+  | 'native-claude-name'
   | 'reserved-name'
   | 'invalid-target'
   | 'conflicting-targets'
@@ -55,7 +52,7 @@ interface NormalizedModelAliasSource {
   sources: StoredModelAlias[];
 }
 
-export interface ModelAliasRejection {
+interface ModelAliasRejection {
   alias: StoredModelAlias;
   reason: ModelAliasRejectionReason;
 }
@@ -70,13 +67,26 @@ function isReservedModelAlias(name: string): boolean {
   );
 }
 
+/** Names Claude Code owns must never become translated provider routes. */
+export function isNativeClaudeModelName(name: string): boolean {
+  const canonical = stripOneMContextSuffix(canonicalModelAliasName(name));
+  return canonical === 'sonnet'
+    || canonical === 'opus'
+    || canonical === 'haiku'
+    || canonical === 'fable'
+    || canonical === 'mythos'
+    || canonical.startsWith('claude-');
+}
+
 function isModelAliasNameSyntax(name: string): boolean {
   return MODEL_ALIAS_PATTERN.test(canonicalModelAliasName(name));
 }
 
 export function isValidModelAlias(name: string): boolean {
   const canonical = canonicalModelAliasName(name);
-  return isModelAliasNameSyntax(canonical) && !isReservedModelAlias(canonical);
+  return isModelAliasNameSyntax(canonical)
+    && !isNativeClaudeModelName(canonical)
+    && !isReservedModelAlias(canonical);
 }
 
 export function modelAliasMatchesName(value: JsonValue | StoredModelAlias | ModelAlias, name: string): boolean {
@@ -100,6 +110,8 @@ export function describeModelAliasRejection(reason: ModelAliasRejectionReason): 
   switch (reason) {
     case 'invalid-name':
       return 'invalid name';
+    case 'native-claude-name':
+      return 'native Claude name always routes to Anthropic';
     case 'reserved-name':
       return 'reserved client name';
     case 'invalid-target':
@@ -116,7 +128,7 @@ export function describeModelAliasRejection(reason: ModelAliasRejectionReason): 
 }
 
 /**
- * Produce the lowercase alias view consumed by patching and routing.
+ * Produce the lowercase alias view consumed by client settings and routing.
  *
  * Equivalent duplicates collapse to their first occurrence. If one canonical
  * name points at multiple targets, every occurrence is rejected so array order
@@ -171,6 +183,10 @@ export function normalizeModelAliases(
 
     if (!isModelAliasNameSyntax(normalized.name)) {
       candidate.rejectionReason = 'invalid-name';
+      continue;
+    }
+    if (isNativeClaudeModelName(normalized.name)) {
+      candidate.rejectionReason = 'native-claude-name';
       continue;
     }
     if (isReservedModelAlias(normalized.name)) {
@@ -238,6 +254,9 @@ export function parseModelAliasAssignment(value: string): ModelAlias | { error: 
   const name = canonicalModelAliasName(value.slice(0, separator));
   if (!MODEL_ALIAS_PATTERN.test(name)) {
     return { error: 'Alias names must be 1-64 letters, numbers, dots, underscores, or hyphens.' };
+  }
+  if (isNativeClaudeModelName(name)) {
+    return { error: 'Native Claude model names always route to Anthropic and cannot be Clodex aliases.' };
   }
   if (isReservedModelAlias(name)) {
     return { error: 'That alias name is reserved by the client.' };

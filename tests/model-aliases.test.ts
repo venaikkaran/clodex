@@ -42,12 +42,19 @@ describe('model aliases', () => {
       modelId: 'gpt-5.6-luna',
     });
 
-    for (const name of ['sonnet', 'OpUs', 'HAIKU', 'fable', 'best', 'opusplan', 'inherit', 'DeFaUlT']) {
+    for (const name of ['sonnet', 'OpUs', 'HAIKU', 'fable', 'MyThOs', 'CLAUDE-SONNET-4-6']) {
+      expect(isValidModelAlias(name)).toBe(false);
+      expect(parseModelAliasAssignment(`${name}=clodex:provider:model`)).toEqual({
+        error: 'Native Claude model names always route to Anthropic and cannot be Clodex aliases.',
+      });
+    }
+    for (const name of ['best', 'opusplan', 'inherit', 'DeFaUlT']) {
       expect(isValidModelAlias(name)).toBe(false);
       expect(parseModelAliasAssignment(`${name}=clodex:provider:model`)).toEqual({
         error: 'That alias name is reserved by the client.',
       });
     }
+    for (const name of ['sol', 'terra', 'luna']) expect(isValidModelAlias(name)).toBe(true);
   });
 
   it('collapses equivalent case variants and rejects ambiguous collisions', () => {
@@ -76,6 +83,21 @@ describe('model aliases', () => {
       { name: 'Orbit', providerId: 'one', modelId: 'model-a' },
       { name: 'ORBIT', providerId: 'two', modelId: 'model-b' },
       { name: 'best', providerId: 'one', modelId: 'model-a' },
+    ]);
+  });
+
+  it('keeps hand-edited native names inactive with a clear strict-routing reason', () => {
+    const normalized = normalizeModelAliases([
+      { name: 'claude-opus-4-6', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+      { name: 'Fable', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+      { name: 'Mythos', providerId: 'openai-oauth', modelId: 'gpt-5.6-sol' },
+    ]);
+
+    expect(normalized.aliases).toEqual([]);
+    expect(normalized.rejections.map(entry => entry.reason)).toEqual([
+      'native-claude-name',
+      'native-claude-name',
+      'native-claude-name',
     ]);
   });
 

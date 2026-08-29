@@ -1,6 +1,7 @@
 import type { BuiltinAliasName, BuiltinModelOverrides } from '../types.js';
 import type { JsonObject } from '../oauth/responses-websocket/types.js';
 import { isObject, isString } from '../runtime/type-guards.js';
+import { isNativeClaudeModelName } from './aliases.js';
 
 const BUILTIN_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'] as const;
 
@@ -17,12 +18,12 @@ export const SONNET_DEFAULT_PROBE_MARKER_ENV = 'CLAUDE_CODE_3P_PROBE_WROTE_SONNE
 function applyBuiltinModelOverrides(
   env: NodeJS.ProcessEnv,
   overrides: BuiltinModelOverrides | undefined,
-  explicit: NodeJS.ProcessEnv = process.env,
+  explicit: NodeJS.ProcessEnv,
 ): void {
   for (const alias of BUILTIN_ALIASES) {
     const envName = BUILTIN_ALIAS_ENV[alias];
     const value = explicit[envName] ?? overrides?.[alias];
-    if (value !== undefined && value.trim()) env[envName] = value.trim();
+    if (isString(value) && value.trim()) env[envName] = value.trim();
   }
 }
 
@@ -117,6 +118,17 @@ export function applyBuiltinModelOverridesWithProvenance(
   }
 
   clearInheritedBuiltinOverrides(env, baseEnv);
+  for (const alias of BUILTIN_ALIASES) {
+    const envName = BUILTIN_ALIAS_ENV[alias];
+    const target = explicit[envName]?.trim();
+    if (target && !isNativeClaudeModelName(target)) {
+      throw new Error(
+        `${envName} cannot route ${alias} to ${JSON.stringify(target)} in Claudex. `
+        + 'Only a built-in remap saved by Clodex may target a Clodex route; configure it with `clodex models`.',
+      );
+    }
+  }
+
   applyBuiltinModelOverrides(env, overrides, explicit);
   const injectedAliases = BUILTIN_ALIASES.filter(alias => {
     const envName = BUILTIN_ALIAS_ENV[alias];

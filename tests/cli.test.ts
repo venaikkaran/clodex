@@ -26,7 +26,7 @@ describe('catalogUsesNativeContextOwner', () => {
     contextWindow: 272_000,
   };
 
-  it('requires every selectable model to use enabled native OpenAI compaction', () => {
+  it('reports native compaction when any selectable OpenAI OAuth route supports it', () => {
     const enabled = { CLODEX_OPENAI_COMPACTION: '1' };
     expect(catalogUsesNativeContextOwner([nativeRoute, nativeRoute], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([
@@ -35,7 +35,7 @@ describe('catalogUsesNativeContextOwner', () => {
         providerId: 'anthropic', authType: 'oauth', modelFormat: 'anthropic',
         npm: '@ai-sdk/anthropic', realModelId: 'claude-opus-4-6', contextWindow: 200_000,
       },
-    ], enabled)).toBe(false);
+    ], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([
       {
         providerId: 'xai-oauth', authType: 'oauth', modelFormat: 'openai',
@@ -57,11 +57,11 @@ describe('catalogUsesNativeContextOwner', () => {
       authType: 'oauth',
       npm: '@ai-sdk/openai',
       realModelId: 'davinci-002',
-    }])).toBe(false);
+    }])).toBe(true);
     expect(catalogUsesNativeContextOwner([{
       ...nativeRoute,
       realModelId: 'gpt-future-unproven',
-    }], enabled)).toBe(false);
+    }], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([{
       ...nativeRoute,
       realModelId: 'gpt-5.6-luna',
@@ -70,11 +70,11 @@ describe('catalogUsesNativeContextOwner', () => {
     expect(catalogUsesNativeContextOwner([{
       ...nativeRoute,
       realModelId: 'gpt-5.6-luna',
-    }], enabled)).toBe(false);
+    }], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([{
       ...nativeRoute,
       useResponsesLite: true,
-    }], enabled)).toBe(false);
+    }], enabled)).toBe(true);
     expect(catalogUsesNativeContextOwner([], enabled)).toBe(false);
   });
 
@@ -283,11 +283,18 @@ describe('parseArgs', () => {
     });
   });
 
-  it('parses the patch command', () => {
+  it('parses the legacy patch compatibility command', () => {
     expect(parseArgs(['patch'])).toMatchObject({ command: 'patch', showHelp: false });
     expect(parseArgs(['patch', '--restore'])).toMatchObject({ command: 'patch', patchRestore: true });
     expect(parseArgs(['patch', '--help'])).toMatchObject({ command: 'patch', showHelp: true });
     expect(parseArgs(['patch', '--bogus'])).toMatchObject({ error: 'Unknown patch option: --bogus' });
+  });
+
+  it('keeps account management available as an explicit command', () => {
+    expect(parseArgs(['accounts', 'list'])).toMatchObject({
+      command: 'accounts',
+      claudeArgs: ['list'],
+    });
   });
 
   it('rejects stripped commands', () => {
@@ -346,9 +353,22 @@ describe('help text', () => {
     expect(patchHelpText()).toContain('--restore');
   });
 
-  it('documents SuperGrok as a Claude launch provider', () => {
-    expect(claudeHelpText()).toContain('xai-oauth');
-    expect(claudeHelpText()).toContain('clodex accounts add xai');
+  it('keeps optional providers out of normal root and Claude launch help', () => {
+    for (const help of [rootHelpText(), claudeHelpText()]) {
+      expect(help).not.toContain('SuperGrok');
+      expect(help).not.toContain('xAI');
+      expect(help).not.toContain('xai-oauth');
+      expect(help).not.toContain('Grok');
+    }
+    expect(rootHelpText()).not.toContain('accounts');
+    expect(claudeHelpText()).not.toContain('clodex accounts');
+    expect(claudeHelpText()).toContain('clodex providers auth openai');
+  });
+
+  it('describes the isolated Claude settings accurately', () => {
+    expect(claudeHelpText()).toContain('isolated Claude settings');
+    expect(claudeHelpText()).toContain('write to ~/.claude');
+    expect(claudeHelpText()).not.toContain('may save the launched model to ~/.claude/settings.json');
   });
 
   it('no longer mentions the removed --http-proxy alias', () => {
@@ -380,5 +400,16 @@ describe('main dispatch', () => {
     const code = await main(['patch', '--help']);
     expect(code).toBe(0);
     expect(log.mock.calls.some(call => String(call[0]).includes('clodex patch'))).toBe(true);
+  });
+
+  it('keeps legacy patch scripts harmless without claiming a restore succeeded', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await main(['patch'])).toBe(0);
+    expect(log.mock.calls.some(call => String(call[0]).includes('No binary patch is needed'))).toBe(true);
+    expect(await main(['patch', '--trace'])).toBe(0);
+    expect(await main(['patch', '--restore'])).toBe(1);
+    expect(error.mock.calls.some(call => String(call[0]).includes('cannot restore'))).toBe(true);
   });
 });

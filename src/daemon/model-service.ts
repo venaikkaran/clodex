@@ -22,7 +22,6 @@ import {
   resolveContextStop,
 } from '../models/context-modes.js';
 import { resolveContextWindow } from '../models/context-window.js';
-import { runPatchCommand } from '../patcher/index.js';
 import type { HttpProxyHandle } from '../http-proxy/server.js';
 import { loadRegistry } from '../registry/io.js';
 import { projectProviderCachedModels } from '../registry/materialize.js';
@@ -33,6 +32,8 @@ import {
   type UnsupportedEffortPolicy,
 } from '../models/effort-policy.js';
 import { syncClaudeModelPickerSettings } from '../runtime/claude-settings.js';
+import { syncClaudeNativeAgents } from '../runtime/claude-agents.js';
+import { applyClodexClaudeConfigDir } from '../runtime/claude-isolation.js';
 
 const OPENAI_PROVIDER_ID = 'openai-oauth';
 
@@ -63,7 +64,6 @@ export interface ModelServiceDependencies {
   loadModels: () => CachedModel[];
   loadRoutes: () => Promise<LoadedHttpProxyRoutes>;
   liveAliases: (loaded: LoadedHttpProxyRoutes) => Parameters<HttpProxyHandle['replaceCatalog']>[2];
-  applyPatch: () => Promise<number>;
   replaceCatalog: HttpProxyHandle['replaceCatalog'];
   publishBuiltinModelOverrides: (overrides: BuiltinModelOverrides) => void;
   syncClaudeSettings?: (loaded: LoadedHttpProxyRoutes) => void;
@@ -98,13 +98,13 @@ function defaultDependencies(
     },
     loadRoutes: loadHttpProxyRoutes,
     liveAliases: loaded => liveProxyModelAliases(loaded),
-    applyPatch: () => runPatchCommand({}),
     replaceCatalog: endpoint.replaceCatalog,
     publishBuiltinModelOverrides,
-    syncClaudeSettings: loaded => syncClaudeModelPickerSettings(
-      loaded.routes,
-      loaded.aliases,
-    ),
+    syncClaudeSettings: loaded => {
+      const env = applyClodexClaudeConfigDir({ ...process.env });
+      syncClaudeModelPickerSettings(loaded.routes, loaded.aliases, { env });
+      syncClaudeNativeAgents(loaded.routes, loaded.aliases, env);
+    },
     catalogChanged,
   };
 }
@@ -201,9 +201,6 @@ export class DaemonClaudeModelService {
       }
       if (this.dependencies.loadRoutingRevision() !== mutation.routingRevision) {
         throw new Error('Routing changed while the model catalog was updating; try again');
-      }
-      if (await this.dependencies.applyPatch() !== 0) {
-        throw new Error('Claude model list patch failed');
       }
       this.dependencies.syncClaudeSettings?.(loaded);
       if (this.dependencies.loadRoutingRevision() !== mutation.routingRevision) {

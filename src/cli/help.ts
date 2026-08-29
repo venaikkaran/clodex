@@ -3,7 +3,7 @@ import { MAX_MODEL_CATALOG, VERSION } from '../constants.js';
 
 export function rootHelpText(): string {
   return `${pc.bold('clodex')} v${VERSION}
-Bridge Claude Code to OpenAI and Grok models with API-key or subscription access.
+Use Claude and OpenAI models in one Claude Code client.
 
 ${pc.bold('Usage:')}
   clodex
@@ -11,7 +11,6 @@ ${pc.bold('Usage:')}
   clodex stop
   clodex claude [options] [claude-flags]
   clodex daemon <install|run|status|restart|stop|uninstall>
-  clodex accounts <list|add|select|remove|usage>
   clodex server [options]
   clodex patch [--restore]
   clodex models
@@ -31,13 +30,12 @@ ${pc.bold('Commands:')}
   stop        Stop the persistent daemon
   claude      Launch Claude Code bridged to OpenAI models
   daemon      Manage the persistent per-user Clodex service
-  accounts    Manage OpenAI and SuperGrok logins (manual switching only)
   server      Run a foreground gateway (endpoint or proxy mode)
-  patch       Apply the five required Claude Code compatibility patches
+  patch       Legacy compatibility no-op; Claude Code stays pristine
   models      Manage favorite models and aliases (max ${MAX_MODEL_CATALOG})
   favorites   Alias for models
   profiles    Save and apply named routing snapshots
-  providers   Add or configure OpenAI and Grok providers
+  providers   Add or configure OpenAI providers
 
 ${pc.bold('Claude transport:')}
   clodex claude always uses the persistent daemon's single local endpoint.
@@ -78,8 +76,7 @@ ${pc.bold('Options:')}
 
 ${pc.bold('Providers:')}
   openai         OpenAI API key (platform.openai.com)
-  openai-oauth   ChatGPT/Codex plan OAuth — sign in with clodex accounts add openai
-  xai-oauth      SuperGrok subscription OAuth — sign in with clodex accounts add xai
+  openai-oauth   ChatGPT/Codex plan OAuth — sign in with clodex providers auth openai
 
 ${pc.bold('Model switching:')}
   Run clodex models to save favorites (max ${MAX_MODEL_CATALOG}).
@@ -91,8 +88,8 @@ ${pc.bold('Transport:')}
   Standalone proxy mode remains available through clodex server --proxy.
 
 ${pc.bold('Note:')}
-  Claude Code may save the launched model to ~/.claude/settings.json.
-  Bare claude later can still show that model — reset with claude --model sonnet.
+  Clodex uses a private Claude binary and isolated Claude settings. It does not
+  run the normal claude command or write to ~/.claude.
 
 ${pc.bold('Examples:')}
   clodex claude
@@ -233,10 +230,8 @@ ${pc.bold('Examples:')}
 
 export function patchHelpText(): string {
   return `${pc.bold('clodex patch')} v${VERSION}
-Apply the five Claude Code compatibility patches that settings cannot provide:
-Clodex models in Agent calls and their tool description, OpenAI native-context
-ownership, a longer Workflow stall timeout, and removal of Clodex's local proxy
-from child processes.
+Legacy compatibility command. Current Clodex releases use Claude Code's
+supported settings and agent files, so no binary patch is needed or applied.
 
 ${pc.bold('Usage:')}
   clodex patch
@@ -244,16 +239,12 @@ ${pc.bold('Usage:')}
   clodex patch --help
 
 ${pc.bold('Options:')}
-  --restore    Restore the pristine (unpatched) Claude Code binary
-  --trace      Show per-patch-site results (OK/SKIP/FAIL)
+  --restore    Refuse safely and explain how to use the preserved 3.2 release
+  --trace      Accepted for compatibility; no binary is inspected
 
 ${pc.bold('Behavior:')}
-  Claude Code 2.1.250 is required. The /model picker and model metadata use
-  supported settings. A pristine per-version backup is kept,
-  and a manifest (~/.clodex/patch-state.json) makes unchanged re-runs no-ops.
-  Workflow agents wait 10 minutes by default; CLODEX_WORKFLOW_STALL_TIMEOUT_MS
-  accepts a value from 180000 to 1800000. clodex claude refuses to launch if a
-  required patch is missing or stale.`;
+  This command never reads or changes a Claude Code binary. Existing legacy
+  backups are left untouched for rollback with the preserved Clodex 3.2 tool.`;
 }
 
 export function printHelp(text: string): void {

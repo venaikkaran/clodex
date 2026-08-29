@@ -33,8 +33,8 @@ describe('built-in model overrides', () => {
     )).toEqual({});
   });
 
-  it('lets explicit user environment values win', () => {
-    const baseEnv = { ANTHROPIC_DEFAULT_OPUS_MODEL: 'user-opus' };
+  it('applies managed remaps while an explicit native Anthropic model wins', () => {
+    const baseEnv = { ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-4-6' };
     const env = { ...baseEnv };
     applyBuiltinModelOverridesWithProvenance(
       env,
@@ -42,7 +42,7 @@ describe('built-in model overrides', () => {
       baseEnv,
     );
 
-    expect(env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('user-opus');
+    expect(env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('claude-opus-4-6');
     expect(env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('saved-haiku');
     expect(env[WRAPPER_INJECTED_BUILTINS_ENV]).toBe('haiku=saved-haiku');
   });
@@ -61,25 +61,37 @@ describe('built-in model overrides', () => {
 
   it('does not trust malformed provenance or erase a user value', () => {
     const baseEnv = {
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'user-haiku',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-4-5',
       [WRAPPER_INJECTED_BUILTINS_ENV]: 'haiku=%ZZ',
     };
     const env = { ...baseEnv };
     applyBuiltinModelOverridesWithProvenance(env, {}, baseEnv);
 
-    expect(env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('user-haiku');
+    expect(env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('claude-haiku-4-5');
     expect(env[WRAPPER_INJECTED_BUILTINS_ENV]).toBeUndefined();
   });
 
-  it('marks injected Sonnet without claiming a user-set Sonnet', () => {
-    const injected: NodeJS.ProcessEnv = {};
-    applyBuiltinModelOverridesWithProvenance(injected, { sonnet: 'fast' }, {});
-    expect(injected[SONNET_DEFAULT_PROBE_MARKER_ENV]).toBe('fast');
+  it('rejects a hand-edited environment remap to an OpenAI alias', () => {
+    const explicit = { ANTHROPIC_DEFAULT_SONNET_MODEL: 'sol' };
+    expect(() => applyBuiltinModelOverridesWithProvenance(
+      { ...explicit },
+      {},
+      explicit,
+    )).toThrow(
+      'ANTHROPIC_DEFAULT_SONNET_MODEL cannot route sonnet to "sol" in Claudex',
+    );
+  });
 
-    const explicit = { ANTHROPIC_DEFAULT_SONNET_MODEL: 'user-sonnet' };
+  it('marks a configured Sonnet remap without claiming an explicit native target', () => {
+    const injected: NodeJS.ProcessEnv = {};
+    applyBuiltinModelOverridesWithProvenance(injected, { sonnet: 'sol' }, {});
+    expect(injected.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('sol');
+    expect(injected[SONNET_DEFAULT_PROBE_MARKER_ENV]).toBe('sol');
+
+    const explicit = { ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-4-6' };
     const userEnv = { ...explicit };
-    applyBuiltinModelOverridesWithProvenance(userEnv, { sonnet: 'fast' }, explicit);
-    expect(userEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('user-sonnet');
+    applyBuiltinModelOverridesWithProvenance(userEnv, { sonnet: 'sol' }, explicit);
+    expect(userEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('claude-sonnet-4-6');
     expect(userEnv[SONNET_DEFAULT_PROBE_MARKER_ENV]).toBeUndefined();
   });
 });

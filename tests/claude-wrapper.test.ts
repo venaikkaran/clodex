@@ -146,11 +146,18 @@ function claudeInvocation(exitCode = 0): string[] {
   return [process.execPath, helperPath, launchMarker, String(exitCode)];
 }
 
-function readLaunchEnv(): { baseUrl: string | null; httpProxy: string | null } {
+function readLaunchEnv(): {
+  baseUrl: string | null;
+  httpProxy: string | null;
+  updates: string | null;
+  configDir: string | null;
+} {
   // SAFETY: The test fixture defines the asserted runtime shape.
   return JSON.parse(readFileSync(launchMarker, 'utf8')) as {
     baseUrl: string | null;
     httpProxy: string | null;
+    updates: string | null;
+    configDir: string | null;
   };
 }
 
@@ -182,6 +189,8 @@ beforeEach(() => {
       'writeFileSync(process.argv[2], JSON.stringify({',
       '  baseUrl: process.env.ANTHROPIC_BASE_URL ?? null,',
       '  httpProxy: process.env.HTTP_PROXY ?? null,',
+      '  updates: process.env.DISABLE_UPDATES ?? null,',
+      '  configDir: process.env.CLAUDE_CONFIG_DIR ?? null,',
       '}));',
       "process.stdout.write('fake-claude-launched\\n');",
       'process.exit(Number(process.argv[3]));',
@@ -324,8 +333,10 @@ describe('clodex-claude process wrapper', () => {
 
       expect(result).toMatchObject({ code: 0, signal: null });
       expect(readLaunchEnv()).toEqual({
-        baseUrl: `http://127.0.0.1:${endpoint.port}/anthropic`,
+        baseUrl: `http://127.0.0.1:${endpoint.port}`,
         httpProxy: null,
+        updates: '1',
+        configDir: join(clodexHome, 'claude-config'),
       });
     } finally {
       await Promise.all([
@@ -369,6 +380,8 @@ describe('clodex-claude process wrapper', () => {
       expect(readLaunchEnv()).toEqual({
         baseUrl: null,
         httpProxy: `http://127.0.0.1:${proxy.port}`,
+        updates: '1',
+        configDir: join(clodexHome, 'claude-config'),
       });
       expect(proxyConnections).toBe(1);
       expect(endpointConnections).toBe(1);

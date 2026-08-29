@@ -136,6 +136,18 @@ describe('models alias command', () => {
     expect(loadPreferences().modelAliases).toEqual(before);
   });
 
+  it('rejects native Claude model ids without changing saved aliases', async () => {
+    expect(await runModelsCommand({
+      alias: 'safe=clodex:openai-oauth:gpt-5.6-luna',
+    })).toBe(0);
+    const before = loadPreferences().modelAliases;
+
+    expect(await runModelsCommand({
+      alias: 'claude-opus-4-6=clodex:openai-oauth:gpt-5.6-sol',
+    })).toBe(1);
+    expect(loadPreferences().modelAliases).toEqual(before);
+  });
+
   it('refuses to overwrite a malformed saved alias container', async () => {
     const malformed = {
       name: 'LuNa',

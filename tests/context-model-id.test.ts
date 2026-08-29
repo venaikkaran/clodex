@@ -35,6 +35,9 @@ describe('routeLookupIds', () => {
   it('normalizes context suffix case and the Google models prefix to one key', () => {
     expect(normalizeRouteLookupId('sol[1M]')).toBe('sol');
     expect(normalizeRouteLookupId('models/sol[1m]')).toBe('sol');
+    expect(normalizeRouteLookupId('CLODEX:Provider-X:Model-X')).toBe(
+      'clodex:Provider-X:Model-X',
+    );
   });
 });
 

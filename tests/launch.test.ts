@@ -1,10 +1,10 @@
 // tests/launch.test.ts
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findBinaryOnPath } from '../src/runtime/binary-lookup.js';
-import { buildClaudeArgs, findClaudeBinary } from '../src/runtime/launch.js';
+import { buildClaudeArgs, findClaudeBinary, launchClaude } from '../src/runtime/launch.js';
 import { setAppPathOverride } from '../src/config/config.js';
 
 describe('buildClaudeArgs', () => {
@@ -86,15 +86,18 @@ describe('findBinaryOnPath', () => {
   });
 });
 
-describe('findClaudeBinary app path override', () => {
+describe('findClaudeBinary private pin', () => {
   let tempHome: string;
   let previousRelayHome: string | undefined;
   let previousClaudePath: string | undefined;
+  let previousHome: string | undefined;
 
   beforeEach(() => {
     tempHome = mkdtempSync(join(tmpdir(), 'clodex-launch-test-'));
     previousRelayHome = process.env['CLODEX_HOME'];
     previousClaudePath = process.env['CLODEX_CLAUDE_PATH'];
+    previousHome = process.env['HOME'];
+    process.env['HOME'] = tempHome;
     process.env['CLODEX_HOME'] = join(tempHome, 'relay-home');
     delete process.env['CLODEX_CLAUDE_PATH'];
   });
@@ -105,9 +108,11 @@ describe('findClaudeBinary app path override', () => {
     else process.env['CLODEX_HOME'] = previousRelayHome;
     if (previousClaudePath === undefined) delete process.env['CLODEX_CLAUDE_PATH'];
     else process.env['CLODEX_CLAUDE_PATH'] = previousClaudePath;
+    if (previousHome === undefined) delete process.env['HOME'];
+    else process.env['HOME'] = previousHome;
   });
 
-  it('prefers CLODEX_CLAUDE_PATH over a saved app path override', () => {
+  it('uses an explicit absolute CLODEX_CLAUDE_PATH', () => {
     const savedClaude = join(tempHome, 'saved-claude');
     const environmentClaude = join(tempHome, 'environment-claude');
     writeFileSync(savedClaude, '#!/bin/sh\n');
@@ -127,11 +132,56 @@ describe('findClaudeBinary app path override', () => {
     expect(findClaudeBinary()).toBeNull();
   });
 
-  it('prefers a saved app path override over auto-detection', () => {
+  it('rejects a relative private binary override', () => {
+    process.env['CLODEX_CLAUDE_PATH'] = 'relative/claude';
+    expect(findClaudeBinary()).toBeNull();
+  });
+
+  it('ignores the legacy saved Claude path', () => {
     const customClaude = join(tempHome, 'custom-claude');
     writeFileSync(customClaude, '#!/bin/sh\n');
     setAppPathOverride('claude', customClaude);
 
-    expect(findClaudeBinary()).toBe(customClaude);
+    expect(findClaudeBinary()).toBeNull();
+  });
+
+  it('uses only the stable private pin and never falls back to PATH', () => {
+    expect(findClaudeBinary()).toBeNull();
+
+    const privateClaude = join(
+      tempHome,
+      '.local',
+      'share',
+      'claudex',
+      'current',
+      'claude',
+    );
+    mkdirSync(join(privateClaude, '..'), { recursive: true });
+    writeFileSync(privateClaude, '#!/bin/sh\n');
+
+    expect(findClaudeBinary()).toBe(privateClaude);
+  });
+
+  it('pins update and config isolation in the final launch boundary', async () => {
+    const marker = join(tempHome, 'launch-env.json');
+    const helper = join(tempHome, 'launch-helper.sh');
+    writeFileSync(helper, [
+      '#!/bin/sh',
+      'printf \'{"updates":"%s","config":"%s"}\' "$DISABLE_UPDATES" "$CLAUDE_CONFIG_DIR" > "$CLODEX_TEST_MARKER"',
+    ].join('\n'), { mode: 0o755 });
+
+    const exitCode = await launchClaude({
+      ...process.env,
+      HOME: tempHome,
+      CLAUDE_CONFIG_DIR: join(tempHome, '.claude'),
+      CLODEX_TEST_MARKER: marker,
+      DISABLE_UPDATES: '0',
+    }, undefined, [], helper);
+
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(await Bun.file(marker).text())).toEqual({
+      updates: '1',
+      config: join(tempHome, 'relay-home', 'claude-config'),
+    });
   });
 });

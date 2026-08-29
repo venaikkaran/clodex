@@ -6,7 +6,6 @@ import { loadPreferences, resolveBridgeMode } from './config/config.js';
 import { VERSION } from './constants.js';
 import { runProvidersCommand, providersHelpText } from './cli/providers-command.js';
 import { refreshModelsDevCacheAsync } from './registry/models-dev.js';
-import { runPatchCommand } from './patcher/index.js';
 import { installOutboundProxyDispatcher } from './transport/outbound-proxy.js';
 import {
   daemonHelpText,
@@ -23,6 +22,10 @@ import { runClaudeCommand } from './cli/claude-command.js';
 import { resolveCliRuntimePaths } from './cli/runtime-paths.js';
 import { runProfilesCommand } from './cli/profiles-command.js';
 import { primeSavedContextStops } from './models/context-modes.js';
+import {
+  PRE_MODEL_SWITCH_HOOK_COMMAND,
+  runPreModelSwitchHook,
+} from './runtime/model-switch-hook.js';
 
 export { parseArgs } from './cli/args.js';
 export { claudeHelpText, modelsHelpText, patchHelpText, rootHelpText, serverHelpText } from './cli/help.js';
@@ -31,6 +34,9 @@ export { runModelsCommand } from './cli/models-command.js';
 export { runClaudeCommand } from './cli/claude-command.js';
 
 export async function main(args: string[] = process.argv.slice(2)): Promise<number> {
+  if (args.length === 1 && args[0] === PRE_MODEL_SWITCH_HOOK_COMMAND) {
+    return runPreModelSwitchHook();
+  }
   // Honor HTTP_PROXY/HTTPS_PROXY/NO_PROXY for clodex's own outbound calls
   // (no-op when no proxy env var is set; never throws).
   await installOutboundProxyDispatcher();
@@ -205,7 +211,15 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<numb
       printHelp(patchHelpText());
       return 0;
     }
-    return runPatchCommand({ restore: parsed.patchRestore, trace: parsed.trace });
+    if (parsed.patchRestore) {
+      console.error(pc.yellow(
+        'Clodex no longer modifies Claude Code, so this release cannot restore a legacy patched binary.\n'
+        + 'Use the preserved Clodex 3.2 installation against that versioned binary instead.',
+      ));
+      return 1;
+    }
+    console.log('Clodex now uses Claude Code supported settings. No binary patch is needed or applied.');
+    return 0;
   }
 
   if (parsed.showVersion) {

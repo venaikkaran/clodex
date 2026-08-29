@@ -1,6 +1,11 @@
 import { isFunction, isString } from '../runtime/type-guards.js';
 import { randomUUID } from 'node:crypto';
-import { isAuthorized } from './auth.js';
+import {
+  isAllowedGatewayHost,
+  isAuthorized,
+  isDisallowedGatewayOrigin,
+  isLoopbackBind,
+} from './auth.js';
 import {
   formatGatewayAnthropicModels,
   gatewayDisplayName,
@@ -36,7 +41,7 @@ import type { JsonObject, JsonValue } from '../oauth/responses-websocket/types.j
 import type { LanguageModel } from 'ai';
 import {
   createLanguageModel,
-  getPatchReasoningCapabilities,
+  getClientReasoningCapabilities,
   isSdkMigratedNpm,
   maxToolsForNpm,
 } from '../provider-factory.js';
@@ -68,6 +73,7 @@ import {
   validatedAnthropicEffortFromRequest,
   extractClaudeSessionId,
   isAnthropicRequest,
+  isTranslatableAnthropicRequest,
   isClaudeCodeCompactRequest,
   stripOpenAiPrivateStateForAnthropic,
   type AnthropicRequest,
@@ -75,7 +81,7 @@ import {
 import { withResponsesWebSocketDiagnosticContext } from '../oauth/responses-websocket.js';
 import {
   resolveOpenAiCompactionThreshold,
-  supportsOpenAiNativeCompaction,
+  supportsOpenAiNativeCompactionRoute,
 } from '../oauth/responses-compaction.js';
 import { tcpListenerUrlHost } from '../transport/listener-ready.js';
 import { BunHttpResponse } from '../transport/bun-http-response.js';
@@ -253,6 +259,21 @@ async function routeRequest(
   reportEffortDiagnostic: ReportEffortDiagnostic,
 ): Promise<void> {
   try {
+    if (isLoopbackBind(options.host)) {
+      const host = req.headers.get('host');
+      if (!isAllowedGatewayHost(host)) {
+        plog(`blocked non-loopback Host header: ${host}`);
+        sendJson(res, 403, { error: { message: 'Forbidden: unexpected Host header' } });
+        return;
+      }
+      const origin = req.headers.get('origin');
+      if (isDisallowedGatewayOrigin(origin)) {
+        plog(`blocked invalid or non-loopback Origin: ${origin}`);
+        sendJson(res, 403, { error: { message: 'Forbidden: invalid or non-loopback Origin' } });
+        return;
+      }
+    }
+
     const pathname = new URL(req.url).pathname;
     plog(`${req.method} ${pathname}`);
 
@@ -336,6 +357,10 @@ async function handleAnthropicMessages(
     plog(`model not found: ${body.model}`);
     return;
   }
+  if (model.modelFormat === 'openai' && !isTranslatableAnthropicRequest(body)) {
+    sendJson(res, 400, { error: { message: 'Invalid Anthropic request body' } });
+    return;
+  }
   if (endpoint === 'count_tokens' && (model.modelFormat === 'openai'
     || (model.modelFormat === 'anthropic' && model.compatibility?.supportsCountTokens === false))) {
     const inputTokens = estimateAnthropicInputTokens(body);
@@ -401,7 +426,7 @@ async function handleAnthropicMessages(
       upstreamModelId: modelId,
       compatibility: model.compatibility,
     };
-    const capabilities = getPatchReasoningCapabilities(npm, modelId, reasoningMetadata);
+    const capabilities = getClientReasoningCapabilities(npm, modelId, reasoningMetadata);
     let forwardBody: AnthropicRequest;
     try {
       const resolution = resolveRequestEffort(
@@ -751,8 +776,12 @@ async function getOrInitLanguageModel(
       useResponsesLite: model.useResponsesLite,
       compatibility: model.compatibility,
       openAiCompactThreshold: nativeContextOwner
-        && model.authType === 'oauth'
-        && supportsOpenAiNativeCompaction(upstreamModelId(model), model.useResponsesLite)
+        && supportsOpenAiNativeCompactionRoute({
+          providerId: model.providerId ?? model.sourceBackend,
+          authType: model.authType,
+          modelFormat: model.modelFormat,
+          npm,
+        })
         ? resolveOpenAiCompactionThreshold(model.contextWindow)
         : undefined,
       openAiContextWindow: model.authType === 'oauth'

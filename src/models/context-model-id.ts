@@ -15,7 +15,10 @@ export function stripOneMContextSuffix(modelId: string): string {
 /** Canonical key for matching route ids across context suffix and Google prefix variants. */
 export function normalizeRouteLookupId(id: string): string {
   const bare = stripOneMContextSuffix(id);
-  return bare.startsWith('models/') ? bare.slice('models/'.length) : bare;
+  const unprefixed = bare.startsWith('models/') ? bare.slice('models/'.length) : bare;
+  return /^clodex:/i.test(unprefixed)
+    ? `clodex:${unprefixed.slice('clodex:'.length)}`
+    : unprefixed;
 }
 
 /** Model id to pass to Claude Code (--model / ANTHROPIC_MODEL) for accurate context UX. */

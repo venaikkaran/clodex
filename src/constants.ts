@@ -10,9 +10,11 @@ export const CODEX_RESPONSES_LITE_WS_URL = 'wss://chatgpt.com/backend-api/codex/
 // `version` header the Codex backend expects on Responses-Lite requests. The
 // official Codex CLI sends its own version here; OpenAI may require this to be
 // bumped over time — confirm via --trace if Luna requests start failing.
-export const CODEX_RESPONSES_LITE_VERSION = '0.144.1';
+export const CODEX_RESPONSES_LITE_VERSION = '0.150.1';
 // OpenAI-Beta opt-in for the WebSocket Responses transport.
 export const CODEX_RESPONSES_WEBSOCKETS_BETA = 'responses_websockets=2026-02-06';
+export const CODEX_BETA_FEATURES_HEADER = 'x-codex-beta-features';
+export const CODEX_REMOTE_COMPACTION_FEATURE = 'remote_compaction_v2';
 
 // These must be removed from the child process environment to avoid conflicts
 // with Vertex AI, Bedrock, AWS, Foundry, and any stale Anthropic config.

@@ -32,9 +32,10 @@ import { buildXaiOAuthModels } from '../data/xai-oauth-models.js';
 import { modelPrefersResponsesApi } from '../provider-factory.js';
 import { deriveBrand } from '../models/types.js';
 import { resolveContextWindow } from '../models/context-window.js';
-import { getInstalledClaudeVersion } from '../runtime/launch.js';
 import { classifyFreeStatus, isFreeStatus } from '../models/free-models.js';
 import { PROVIDER_METADATA_TIMEOUT_MS } from '../config/timeouts.js';
+import { CODEX_RESPONSES_LITE_VERSION } from '../constants.js';
+import { fetchWithoutRedirects } from '../redirect-policy.js';
 import { diagnosticRecord } from '../observability/trace-log.js';
 import type { DiagnosticRecord } from '../observability/trace-log.js';
 import type { DiagnosticValue } from '../observability/trace-log.js';
@@ -116,9 +117,10 @@ function readContextFields(m: DiagnosticRecord): Pick<
 
 /** Read trusted capability metadata off a raw OpenAI OAuth model entry. */
 function readCapabilityFlags(m: DiagnosticRecord): Pick<OpenAiModelEntry, 'useResponsesLite' | 'compHash'> {
+  const compHash = (optionalString(m, 'comp_hash') ?? optionalString(m, 'compHash'))?.trim();
   return {
     useResponsesLite: optionalBoolean(m['use_responses_lite']),
-    compHash: optionalString(m, 'comp_hash') ?? optionalString(m, 'compHash'),
+    compHash: compHash || undefined,
   };
 }
 
@@ -204,7 +206,7 @@ async function fetchJsonWithAuth(
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch(url, {
+    const response = await fetchWithoutRedirects(url, {
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${accessToken}`,
@@ -242,11 +244,9 @@ async function refreshOpenAiOAuthModels(
   const toModels = (entries: OpenAiModelEntry[]) =>
     entries.map(entry => buildDynamicOAuthModel(entry, seedById));
 
-  const claudeVersion = getInstalledClaudeVersion();
-
   // Tier 1: Codex-specific model listing — source of truth for Codex availability.
   const codexResult = await fetchJsonWithAuth(
-    `https://chatgpt.com/backend-api/codex/models?client_version=${claudeVersion}`,
+    `https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_RESPONSES_LITE_VERSION}`,
     accessToken,
     TIMEOUT_MS,
   );

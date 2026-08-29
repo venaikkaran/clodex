@@ -180,7 +180,7 @@ async function runAliasConfigurator(
       setBuiltinModelOverride(builtin, target === '__native__' ? null : target);
       p.log.success(target === '__native__'
         ? `Restored built-in ${builtin} to its native default.`
-        : `Built-in ${builtin} now launches as ${target}; explicit environment variables still win.`);
+        : `Built-in ${builtin} now launches as ${target}; explicit native Claude environment values still win.`);
       continue;
     }
 
@@ -190,7 +190,7 @@ async function runAliasConfigurator(
         placeholder: 'fast',
         validate: value => isValidModelAlias(value ?? '')
           ? undefined
-          : 'Use 1-64 letters, numbers, dots, underscores, or hyphens; built-in names are reserved.',
+          : 'Use 1-64 letters, numbers, dots, underscores, or hyphens; native Claude names are reserved.',
       });
       if (p.isCancel(rawName)) continue;
       const name = canonicalModelAliasName(rawName);

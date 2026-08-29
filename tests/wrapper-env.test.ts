@@ -8,7 +8,6 @@ import {
   applyClaudeStreamIdleTimeout,
   CLAUDE_STREAM_IDLE_TIMEOUT_MS,
   LAUNCH_TICKET_HEADER,
-  LOCAL_GATEWAY_API_KEY,
   NATIVE_CONTEXT_HEADER,
   setAnthropicCustomHeader,
   wrapperRequiresServer,
@@ -100,20 +99,19 @@ describe('computeWrapperEnv', () => {
 
     const env = computeWrapperEnv(baseEnv, state);
 
-    expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:4242/anthropic');
-    expect(env['ANTHROPIC_API_KEY']).toBe(LOCAL_GATEWAY_API_KEY);
+    expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:4242');
+    expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(env['CLAUDE_STREAM_IDLE_TIMEOUT_MS']).toBe(String(CLAUDE_STREAM_IDLE_TIMEOUT_MS));
     expect(env['CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK']).toBe('1');
     expect(env['CLODEX_CLAUDE_FAST_MODE']).toBe('1');
     expect(env['CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK']).toBe('1');
-    expect(LOCAL_GATEWAY_API_KEY.length).toBeGreaterThan(0);
     expect(env['HTTPS_PROXY']).toBe('http://corp-proxy:8080');
     expect(env['https_proxy']).toBe('http://corp-proxy:8080');
     expect(env['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining(['localhost', '127.0.0.1', '::1']));
     expect(env['no_proxy']).toBe(env['NO_PROXY']);
   });
 
-  it('applies the server remap snapshot while explicit user values win', () => {
+  it('applies the server remap snapshot while an explicit native Claude target wins', () => {
     const state: ServerRuntimeState = {
       mode: 'endpoint',
       port: 4242,
@@ -123,10 +121,10 @@ describe('computeWrapperEnv', () => {
     };
     const env = computeWrapperEnv({
       ...baseEnv,
-      ANTHROPIC_DEFAULT_SONNET_MODEL: 'user-sonnet',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-4-6',
     }, state);
 
-    expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('user-sonnet');
+    expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('claude-sonnet-4-6');
     expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('saved-large');
     expect(env['CLODEX_INJECTED_BUILTINS']).toBe('fable=saved-large');
   });
@@ -233,7 +231,7 @@ describe('computeWrapperEnv', () => {
     expect(env['CLAUDE_STREAM_IDLE_TIMEOUT_MS']).toBe(String(15 * 60_000));
   });
 
-  it('endpoint-mode daemon preserves its token and carries the account ticket', () => {
+  it('endpoint-mode daemon preserves Claude credentials and carries the account ticket separately', () => {
     const state: ServerRuntimeState = {
       mode: 'endpoint',
       port: 17647,
@@ -243,14 +241,16 @@ describe('computeWrapperEnv', () => {
 
     const env = computeWrapperEnv({
       ...baseEnv,
-      ANTHROPIC_API_KEY: 'stable-local-token.old-ticket',
+      ANTHROPIC_API_KEY: 'user-anthropic-key',
+      ANTHROPIC_AUTH_TOKEN: 'user-anthropic-oauth',
       ANTHROPIC_CUSTOM_HEADERS: [
         'x-existing: retained',
         `${LAUNCH_TICKET_HEADER}: stale-ticket`,
       ].join('\n'),
     }, state, 'new-ticket.part-two');
 
-    expect(env['ANTHROPIC_API_KEY']).toBe('stable-local-token');
+    expect(env['ANTHROPIC_API_KEY']).toBe('user-anthropic-key');
+    expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('user-anthropic-oauth');
     expect(env['CLODEX_LAUNCH_TICKET']).toBe('new-ticket.part-two');
     expect(env['ANTHROPIC_CUSTOM_HEADERS']).toBe([
       'x-existing: retained',

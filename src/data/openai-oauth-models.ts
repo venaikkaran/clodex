@@ -49,8 +49,8 @@ export const CHATGPT_CODEX_UNSUPPORTED_MODELS = new Set<string>([
 // Ordered from newest to oldest within each tier.
 const OPENAI_OAUTH_MODEL_SEEDS: OAuthModelSeed[] = [
   // GPT-5.6 family (Sol / Terra / Luna)
-  { id: 'gpt-5.6-sol',          name: 'GPT-5.6 Sol',       contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true },
-  { id: 'gpt-5.6-terra',        name: 'GPT-5.6 Terra',     contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true },
+  { id: 'gpt-5.6-sol',          name: 'GPT-5.6 Sol',       contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true, useResponsesLite: true },
+  { id: 'gpt-5.6-terra',        name: 'GPT-5.6 Terra',     contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true, useResponsesLite: true },
   { id: 'gpt-5.6-luna',         name: 'GPT-5.6 Luna',      contextWindow: GPT_5_6_CONTEXT_WINDOW, maxContextWindow: GPT_5_6_MAX_CONTEXT_WINDOW, maxOutputTokens: 128_000, reasoning: true, useResponsesLite: true },
   // GPT-5.5 family (Pro)
   { id: 'gpt-5.5',              name: 'GPT-5.5',           contextWindow: 272_000, reasoning: true },

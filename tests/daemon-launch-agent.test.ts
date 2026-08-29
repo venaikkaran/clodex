@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { daemonLaunchAgentPlist } from '../src/daemon/launch-agent.js';
+import {
+  daemonLaunchAgentPlist,
+  isDefaultDaemonHome,
+} from '../src/daemon/launch-agent.js';
 import {
   DEFAULT_DAEMON_PORT,
   resolveDaemonPort,
@@ -31,14 +34,12 @@ describe('daemon launch agent', () => {
     expect(plist).toContain('<string>/opt/clodex/helper</string>');
     expect(plist).toContain('<key>CLODEX_OPENAI_COMPACT_THRESHOLD</key>');
     expect(plist).toContain('<string>250000</string>');
-    expect(plist).toContain('<key>TWEAKCC_CC_INSTALLATION_PATH</key>');
-    expect(plist).toContain('<string>/Users/test/.local/share/claudex/claude</string>');
-    expect(plist).toContain('<key>TWEAKCC_CONFIG_DIR</key>');
-    expect(plist).toContain('<string>/Users/test/.local/share/claudex/tweakcc</string>');
+    expect(plist).not.toContain('TWEAKCC_CC_INSTALLATION_PATH');
+    expect(plist).not.toContain('TWEAKCC_CONFIG_DIR');
     expect(plist).not.toContain('CLODEX_DAEMON_ENDPOINT_PORT');
   });
 
-  it('does not persist relative patch paths', () => {
+  it('ignores removed tweakcc paths and replaces a relative Claude home', () => {
     const plist = daemonLaunchAgentPlist('/opt/bun', '/opt/clodex/cli.js', {
       HOME: '/Users/test',
       CLAUDE_CONFIG_DIR: 'relative/claude-home',
@@ -47,7 +48,8 @@ describe('daemon launch agent', () => {
     });
     expect(plist).not.toContain('TWEAKCC_CC_INSTALLATION_PATH');
     expect(plist).not.toContain('TWEAKCC_CONFIG_DIR');
-    expect(plist).not.toContain('CLAUDE_CONFIG_DIR');
+    expect(plist).toContain('<key>CLAUDE_CONFIG_DIR</key>');
+    expect(plist).toContain('<string>/Users/test/.claude-clodex</string>');
   });
 
   it('uses one stable endpoint port so sessions reconnect after daemon restarts', () => {
@@ -55,5 +57,17 @@ describe('daemon launch agent', () => {
     expect(resolveDaemonPort({ CLODEX_DAEMON_PORT: '27777' })).toBe(27777);
     expect(() => resolveDaemonPort({ CLODEX_DAEMON_PORT: '0' }))
       .toThrow('between 1 and 65535');
+  });
+
+  it('allows launchd changes only for the default Clodex home', () => {
+    expect(isDefaultDaemonHome({ HOME: '/Users/test' })).toBe(true);
+    expect(isDefaultDaemonHome({
+      HOME: '/Users/test',
+      CLODEX_HOME: '/Users/test/.clodex',
+    })).toBe(true);
+    expect(isDefaultDaemonHome({
+      HOME: '/Users/test',
+      CLODEX_HOME: '/tmp/clodex-candidate',
+    })).toBe(false);
   });
 });

@@ -92,10 +92,10 @@ describe('profile daemon reload', () => {
     daemon.restart.mockResolvedValue(true);
 
     expect(await runCatalogCommand(
-      () => runModelsCommand({ effortPolicy: 'down' }),
+      () => runModelsCommand({ effortPolicy: 'up' }),
       '/tmp/clodex-cli.js',
     )).toBe(0);
-    expect(loadPreferences().effortPolicy).toBe('down');
+    expect(loadPreferences().effortPolicy).toBe('up');
     expect(daemon.restart).toHaveBeenCalledWith('/tmp/clodex-cli.js');
   });
 

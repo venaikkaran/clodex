@@ -43,6 +43,13 @@ export function responseErrorType(event: JsonValue): string | undefined {
   return isString(responseError?.type) ? responseError.type : undefined;
 }
 
+/** Preserve the provider's plan-limit class while mapping its HTTP semantics. */
+export function responsePlanLimitType(event: JsonValue): string | undefined {
+  return [responseErrorType(event), responseErrorCode(event)].find(value => (
+    isString(value) && value.toLowerCase().includes('usage_limit')
+  ));
+}
+
 export function responseRetryAfterSeconds(event: JsonValue): number | undefined {
   if (!isJsonObject(event)) return undefined;
   const response = isJsonObject(event.response) ? event.response : undefined;
@@ -95,8 +102,9 @@ export function responseIsContextLengthError(event: JsonValue): boolean {
 }
 
 export function boundedDiagnosticIdentifier(value: JsonValue): string | undefined {
-  if (!isString(value)) return undefined;
-  const normalized = value.trim();
+  const identifier = isNumber(value) && Number.isFinite(value) ? String(value) : value;
+  if (!isString(identifier)) return undefined;
+  const normalized = identifier.trim();
   return normalized && /^[a-zA-Z0-9_.:/-]+$/.test(normalized)
     ? normalized.slice(0, 128)
     : undefined;

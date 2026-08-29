@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import { buildHttpProxyRoutes, httpProxyModelId } from '../src/http-proxy/routes.js';
-import { buildPatchModelConfig } from '../src/patcher/index.js';
 import type { LocalProvider } from '../src/types.js';
 
 const providers: LocalProvider[] = [
@@ -111,6 +110,18 @@ describe('HTTP proxy routes', () => {
     ]);
   });
 
+  it('keeps Claude-owned mythos off the translated route allowlist', () => {
+    const mythos = { name: 'MyThOs', providerId: 'groq', modelId: 'llama-3.3-70b' };
+    const result = buildHttpProxyRoutes(
+      providers,
+      [{ providerId: 'groq', modelId: 'llama-3.3-70b' }],
+      [mythos],
+    );
+
+    expect(result.aliases).toEqual([]);
+    expect(result.unavailableAliases).toEqual([mythos]);
+  });
+
   it('fails closed when case variants point at different targets', () => {
     const result = buildHttpProxyRoutes(
       providers,
@@ -147,19 +158,4 @@ describe('HTTP proxy routes', () => {
     expect(result.unavailableAliases).toEqual([]);
   });
 
-  it('uses the same canonical alias for patch identity and proxy routing', () => {
-    const favorite = { providerId: 'groq', modelId: 'llama-3.3-70b' };
-    const aliases = [{ name: 'LLaMa', ...favorite }];
-    const routes = buildHttpProxyRoutes(providers, [favorite], aliases);
-    const patch = buildPatchModelConfig(
-      [favorite],
-      aliases,
-      () => ({ contextWindow: 1_000_000, displayName: 'Llama 3.3 70B' }),
-    );
-
-    expect(routes.aliases[0]?.name).toBe(
-      patch.config['clodex:groq:llama-3.3-70b']?.alias,
-    );
-    expect(routes.aliases[0]?.sourceNames).toEqual(['LLaMa']);
-  });
 });

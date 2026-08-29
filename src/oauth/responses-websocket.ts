@@ -99,6 +99,148 @@ function runtimeTypeName<Value>(value: Value): string {
   return 'object';
 }
 
+interface NativeCompactionInputPlan {
+  claudeCompactionRequest: boolean;
+  forceCompaction: boolean;
+  excludedNativeInputItems: number;
+  nativeCompactionPayload: JsonObject;
+  error?: Response;
+}
+
+function nativeCompactionInputError(code: string, message: string, status: number): Response {
+  return new Response(JSON.stringify({
+    error: { type: status === 400 ? 'invalid_request_error' : 'compaction_error', code, message },
+  }), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function hybridCoordinatorError(
+  plan: NativeCompactionInputPlan,
+  options: ResponsesWebSocketFetchOptions,
+  diagnostic: ReturnType<typeof diagnosticContext.getStore>,
+): Response | undefined {
+  if (!plan.forceCompaction
+    || !plan.claudeCompactionRequest
+    || options.compactionMode !== 'hybrid'
+    || diagnostic?.stageCompactionCheckpoint === true
+    || diagnostic?.claudeAgentId) return undefined;
+  return nativeCompactionInputError(
+    'hybrid_compaction_coordinator_required',
+    'Main-thread Hybrid compaction must be coordinated by the Clodex Anthropic endpoint',
+    503,
+  );
+}
+
+function nativeCompactionInputPlan(
+  payload: JsonObject,
+  options: ResponsesWebSocketFetchOptions,
+  diagnostic: ReturnType<typeof diagnosticContext.getStore>,
+  checkpointKey: string | undefined,
+  checkpointStoreDir: string | undefined,
+): NativeCompactionInputPlan {
+  const claudeCompactionRequest = diagnostic?.claudeCompactionRequest
+    ?? diagnostic?.forceCompaction === true;
+  const forceCompaction = options.compactionMode === 'portable'
+    ? false
+    : diagnostic?.forceCompaction === true;
+  if (forceCompaction && (!checkpointKey || !checkpointStoreDir)) {
+    return {
+      claudeCompactionRequest, forceCompaction, excludedNativeInputItems: 0,
+      nativeCompactionPayload: payload,
+      error: nativeCompactionInputError(
+        'native_compaction_checkpoint_store_unavailable',
+        'OpenAI native compaction needs a durable session checkpoint store',
+        503,
+      ),
+    };
+  }
+  if (forceCompaction && inputArray(payload).length === 0) {
+    return {
+      claudeCompactionRequest, forceCompaction, excludedNativeInputItems: 0,
+      nativeCompactionPayload: payload,
+      error: nativeCompactionInputError(
+        'native_compaction_input_required',
+        'OpenAI native compaction needs readable session input',
+        400,
+      ),
+    };
+  }
+  // Claude's final item is its readable-summary instruction. Anthropic keeps
+  // it; OpenAI compacts only the completed conversation prefix before it.
+  const excludedNativeInputItems = forceCompaction && claudeCompactionRequest ? 1 : 0;
+  const nativeCompactionPayload = excludedNativeInputItems > 0
+    ? { ...payload, input: inputArray(payload).slice(0, -1) }
+    : payload;
+  return {
+    claudeCompactionRequest,
+    forceCompaction,
+    excludedNativeInputItems,
+    nativeCompactionPayload,
+    error: forceCompaction && inputArray(nativeCompactionPayload).length === 0
+      ? nativeCompactionInputError(
+          'native_compaction_history_required',
+          'OpenAI native compaction needs conversation history before the compact instruction',
+          400,
+        )
+      : undefined,
+  };
+}
+
+function claudeCompactionCheckpoint(options: {
+  stage: boolean;
+  checkpointId: string;
+  checkpointKey: string;
+  requestInput: JsonValue[];
+  nativeRequestInput: JsonValue[];
+  compactedInputBase: JsonValue[];
+  assistantItem: JsonObject;
+  summaryHash: string;
+  compactionOutputTokens?: number;
+  promptFieldHashes: Record<string, string>;
+  instructionsSnapshot?: string;
+  now: number;
+  checkpointStoreDir?: string;
+}): HydratedCompactionCheckpoint {
+  const coveredInput = options.stage ? options.nativeRequestInput : options.requestInput;
+  const expectedAssistant = options.stage ? [] : [options.assistantItem];
+  return {
+    connectionId: 0,
+    lineageId: allocateLineageDebugId(),
+    lineageKey: randomUUID(),
+    key: options.checkpointKey,
+    requestInput: coveredInput,
+    expectedAssistant,
+    requestInputHashes: coveredInput.map(conversationItemHash),
+    requestInputKinds: coveredInput.map(conversationItemKind),
+    expectedAssistantHashes: expectedAssistant.map(conversationItemHash),
+    expectedAssistantKinds: expectedAssistant.map(conversationItemKind),
+    compactedInput: options.stage
+      ? options.compactedInputBase
+      : [...options.compactedInputBase, options.assistantItem],
+    lastInputTokens: options.compactionOutputTokens,
+    claudeCompactionSummaryHash: options.stage ? undefined : options.summaryHash,
+    promptFieldHashes: options.promptFieldHashes,
+    instructionsSnapshot: options.instructionsSnapshot,
+    lastUsedAt: options.now,
+    ttlMs: options.checkpointStoreDir
+      ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
+      : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
+    checkpointStoreDir: options.checkpointStoreDir,
+    retention: options.stage ? 'cache' : 'locked',
+    markerId: options.stage ? undefined : options.checkpointId,
+  };
+}
+
+function directlyContinuedLockedLineage(
+  plan: ReturnType<typeof planResponsesSessionHead>,
+): string | undefined {
+  if (plan.selectedMatch && plan.selected?.checkpointRetention === 'locked') {
+    return plan.selected.lineageKey;
+  }
+  return plan.checkpointMatch && plan.selectedCheckpoint?.retention === 'locked'
+    ? plan.selectedCheckpoint.lineageKey
+    : undefined;
+}
+
 /**
  * Build a fetch transport backed by persistent, session-aware Responses sockets.
  * Each returned Response still represents exactly one AI SDK request.
@@ -145,39 +287,30 @@ export function createResponsesWebSocketFetch(
       ? inputArray(payload).slice(0, rehomedInstructions.chunkCount)
       : [];
     const now = resolvedOptions.now();
-    const claudeCompactionRequest = diagnosticCorrelation?.claudeCompactionRequest
-      ?? diagnosticCorrelation?.forceCompaction === true;
-    const forceCompaction = options.compactionMode === 'portable'
-      ? false
-      : diagnosticCorrelation?.forceCompaction === true;
-    if (forceCompaction && (!checkpointKey || !checkpointStoreDir)) {
-      return new Response(JSON.stringify({
-        error: {
-          type: 'compaction_error',
-          code: 'native_compaction_checkpoint_store_unavailable',
-          message: 'OpenAI native compaction needs a durable session checkpoint store',
-        },
-      }), {
-        status: 503,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    if (forceCompaction && inputArray(payload).length === 0) {
-      return new Response(JSON.stringify({
-        error: {
-          type: 'invalid_request_error',
-          code: 'native_compaction_input_required',
-          message: 'OpenAI native compaction needs readable session input',
-        },
-      }), {
-        status: 400,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
+    const nativeInputPlan = nativeCompactionInputPlan(
+      payload,
+      options,
+      diagnosticCorrelation,
+      checkpointKey,
+      checkpointStoreDir,
+    );
+    if (nativeInputPlan.error) return nativeInputPlan.error;
+    const coordinatorError = hybridCoordinatorError(nativeInputPlan, options, diagnosticCorrelation);
+    if (coordinatorError) return coordinatorError;
+    const {
+      claudeCompactionRequest,
+      forceCompaction,
+      excludedNativeInputItems,
+      nativeCompactionPayload,
+    } = nativeInputPlan;
+    const stageCompactionCheckpoint = diagnosticCorrelation?.stageCompactionCheckpoint === true;
+    const nativeInputPrefix = (items: JsonValue[]): JsonValue[] => excludedNativeInputItems > 0
+      ? items.slice(0, -excludedNativeInputItems)
+      : items;
     loadCompactionCheckpointStore(checkpointStoreDir, now, checkpointKey);
     const evictions = cleanupExpiredConnections(now);
 
-    const candidates = partitionKey ? connectionEntries(partitionKey) : [];
+    const candidates = !stageCompactionCheckpoint && partitionKey ? connectionEntries(partitionKey) : [];
     const checkpoints = checkpointKey ? checkpointEntries(checkpointKey) : [];
     const headPlan = planResponsesSessionHead({
       payload,
@@ -188,6 +321,7 @@ export function createResponsesWebSocketFetch(
       claudeAgentId: diagnosticCorrelation?.claudeAgentId,
       hydrateCheckpoint: hydrateCompactionCheckpoint,
     });
+    const supersededLockedLineageKey = directlyContinuedLockedLineage(headPlan);
     const {
       preparedConversation,
       diagnosticEntry,
@@ -307,7 +441,7 @@ export function createResponsesWebSocketFetch(
         sources.push({
           kind: 'live_head',
           prefix,
-          tail: [...selected.expectedAssistant, ...selectedMatch.delta],
+          tail: [...selected.expectedAssistant, ...nativeInputPrefix(selectedMatch.delta)],
           prefixInputTokens: selected.lastInputTokens,
         });
       }
@@ -324,7 +458,7 @@ export function createResponsesWebSocketFetch(
               ...selectedCheckpoint.compactedInput.slice(
                 selectedCheckpoint.compactedInput.length - assistantCount,
               ),
-              ...checkpointMatch.delta,
+              ...nativeInputPrefix(checkpointMatch.delta),
             ],
             prefixInputTokens: selectedCheckpoint.lastInputTokens,
           });
@@ -352,7 +486,7 @@ export function createResponsesWebSocketFetch(
       ])
       : undefined;
     const checkpointContinuationInput = selectedCheckpoint && checkpointMatch
-      ? [...selectedCheckpoint.compactedInput, ...checkpointMatch.delta]
+      ? [...selectedCheckpoint.compactedInput, ...nativeInputPrefix(checkpointMatch.delta)]
       : undefined;
     const checkpointContinuationEstimatedTokens = (
       selectedCheckpoint
@@ -371,7 +505,7 @@ export function createResponsesWebSocketFetch(
       ])
       : undefined;
     const matchedCanonicalInput = selected?.compactedInput && selectedDelta
-      ? [...selected.compactedInput, ...selectedDelta]
+      ? [...selected.compactedInput, ...nativeInputPrefix(selectedDelta)]
       : checkpointContinuationInput;
     const measuredMatchedCanonicalTokens = liveContinuationEstimatedTokens
       ?? checkpointContinuationEstimatedTokens;
@@ -392,6 +526,10 @@ export function createResponsesWebSocketFetch(
     const rawPortableSummaryFitsContext = (
       !forceCompaction
       && anchored
+      // A native-only marker is an opaque checkpoint lookup key, not a
+      // readable summary. Dropping the checkpoint and forwarding that marker
+      // alone would silently discard the conversation.
+      && !headPlan.nativeCompactionMarker
       && contextWindow !== undefined
       && estimatedInputTokens !== undefined
       && estimatedInputTokens < contextWindow
@@ -402,7 +540,7 @@ export function createResponsesWebSocketFetch(
       ? new ResponsesOverflowRecoverySession({
         requestUrl,
         headers,
-        payload,
+        payload: nativeCompactionPayload,
         retainedInputPrefix: retainedInstructionItems,
         compactThreshold,
         contextWindow: contextWindow ?? Number.MAX_SAFE_INTEGER,
@@ -442,7 +580,7 @@ export function createResponsesWebSocketFetch(
         : undefined;
       const recoveryInput = compactedInputBase
         ?? recoverFromMatchedCanonical
-        ?? inputArray(payload);
+        ?? inputArray(nativeCompactionPayload);
       const recoveryEstimate = compactedInputBase
         ? overflowRebasedEstimate ?? estimatedRebasedInputTokens(
           recoveryInput,
@@ -593,7 +731,10 @@ export function createResponsesWebSocketFetch(
         const triggerEntry = selected;
         let triggerStartedAt: number | undefined;
         failedTriggerCompactedInput = triggerEntry.compactedInput
-          ? [...triggerEntry.compactedInput, ...selectedDelta]
+          ? [
+              ...triggerEntry.compactedInput,
+              ...nativeInputPrefix(selectedDelta),
+            ]
           : undefined;
         try {
           const triggerClaim = overflowRecovery!.claimCompactionCall();
@@ -620,9 +761,9 @@ export function createResponsesWebSocketFetch(
           }, diagnosticCorrelation);
           const result = await runCompactionTrigger({
             entry: triggerEntry,
-            delta: selectedDelta,
+            delta: nativeInputPrefix(selectedDelta),
             compactTimeoutMs: triggerClaim.timeoutMs,
-            payload,
+            payload: nativeCompactionPayload,
             promptFieldHashes,
             instructionsSnapshot,
             partitionKey,
@@ -646,7 +787,7 @@ export function createResponsesWebSocketFetch(
           });
           overflowRecovery!.recordExternalCompaction(undefined, result.usage);
           const compactedInput = withRehomedInstructionPrefix([
-            ...retainedUserMessages(inputArray(payload)),
+            ...retainedUserMessages(inputArray(nativeCompactionPayload)),
             ...result.output,
           ], retainedInstructionItems);
           sendPayload = { ...payload, input: compactedInput };
@@ -740,17 +881,23 @@ export function createResponsesWebSocketFetch(
         let standaloneStartedAt: number | undefined;
         try {
           const checkpointInput = selectedCheckpoint && checkpointMatch
-            ? [...selectedCheckpoint.compactedInput, ...checkpointMatch.delta]
+            ? [
+                ...selectedCheckpoint.compactedInput,
+                ...nativeInputPrefix(checkpointMatch.delta),
+              ]
             : undefined;
           const selectedCompactedInput = selected?.compactedInput && selectedDelta
-            ? [...selected.compactedInput, ...selectedDelta]
+            ? [
+                ...selected.compactedInput,
+                ...nativeInputPrefix(selectedDelta),
+              ]
             : undefined;
           const canonicalInput = checkpointInput
             ?? selectedCompactedInput
             ?? failedTriggerCompactedInput;
           const compactPayload = canonicalInput
-            ? { ...payload, input: canonicalInput }
-            : payload;
+            ? { ...nativeCompactionPayload, input: canonicalInput }
+            : nativeCompactionPayload;
           const compactClaim = overflowRecovery!.claimCompactionCall();
           if (!compactClaim.ok) {
             throw new ResponsesCompactionError(
@@ -915,7 +1062,13 @@ export function createResponsesWebSocketFetch(
       nurseryConnectionCount,
       hasIdleNursery: connectionEntries()
         .some(entry => !entry.inFlight && entry.generation === 'nursery'),
-      forceCompaction: forceCompaction && Boolean(checkpointKey),
+      forceCompaction: forceCompaction
+        && (
+          options.compactionMode !== 'hybrid'
+          || Boolean(diagnosticCorrelation?.claudeAgentId)
+          || stageCompactionCheckpoint
+        )
+        && Boolean(checkpointKey),
       compacted,
       sendPayload,
       compactedInputBase,
@@ -930,12 +1083,14 @@ export function createResponsesWebSocketFetch(
         selectedCheckpoint,
         checkpointMatch,
       },
-      findReusableHead: () => reusableCacheAffinityHead(
-        partitionKey,
-        cacheAffinityKey,
-        diagnosticCorrelation?.claudeAgentId,
-        promptFieldHashes,
-      ),
+      findReusableHead: () => stageCompactionCheckpoint
+        ? undefined
+        : reusableCacheAffinityHead(
+            partitionKey,
+            cacheAffinityKey,
+            diagnosticCorrelation?.claudeAgentId,
+            promptFieldHashes,
+          ),
     });
     ({
       selected,
@@ -1035,31 +1190,28 @@ export function createResponsesWebSocketFetch(
       if (!summaryHash) {
         throw new ResponsesCompactionError('Synthetic Claude compaction marker was not anchorable');
       }
-      const checkpoint: HydratedCompactionCheckpoint = {
-        connectionId: 0,
-        lineageId: allocateLineageDebugId(),
-        lineageKey: randomUUID(),
-        key: checkpointKey,
-        requestInput,
-        expectedAssistant: [assistantItem],
-        requestInputHashes: requestInput.map(conversationItemHash),
-        requestInputKinds: requestInput.map(conversationItemKind),
-        expectedAssistantHashes: [conversationItemHash(assistantItem)],
-        expectedAssistantKinds: [conversationItemKind(assistantItem)],
-        compactedInput: [...compactedInputBase, assistantItem],
-        lastInputTokens: compactionUsage?.outputTokens,
-        claudeCompactionSummaryHash: summaryHash,
-        promptFieldHashes,
-        instructionsSnapshot,
-        lastUsedAt: now,
-        ttlMs: checkpointStoreDir
-          ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
-          : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
-        checkpointStoreDir,
-        retention: 'locked',
-        markerId: checkpointId,
-      };
-      const checkpointDurable = persistCompactionCheckpoint(checkpoint, debug);
+      const checkpoint = claudeCompactionCheckpoint({
+        stage: stageCompactionCheckpoint,
+        checkpointId, checkpointKey, requestInput, assistantItem, summaryHash,
+        nativeRequestInput: inputArray(nativeCompactionPayload),
+        compactedInputBase,
+        compactionOutputTokens: compactionUsage?.outputTokens,
+        promptFieldHashes, instructionsSnapshot, now, checkpointStoreDir,
+      });
+      if (stageCompactionCheckpoint) {
+        diagnosticCorrelation.onCompactionCheckpoint?.(checkpoint);
+        return syntheticClaudeCompactionResponse(
+          responseId,
+          assistantItem,
+          summaryText,
+          compactionUsage,
+        );
+      }
+      const checkpointDurable = persistCompactionCheckpoint(
+        checkpoint,
+        debug,
+        supersededLockedLineageKey,
+      );
       if (!checkpointDurable.ok) {
         emitDiagnostic(options, {
           event: 'ws_compaction',
@@ -1133,6 +1285,12 @@ export function createResponsesWebSocketFetch(
             : checkpointMatch?.mode === 'claude_compaction_summary'
               ? selectedCheckpoint?.claudeCompactionSummaryHash
               : undefined,
+          onCompactionCheckpoint: diagnosticCorrelation?.onCompactionCheckpoint,
+          stageCompactionCheckpoint,
+          requireDurableCompactionCheckpoint: forceCompaction
+            && options.compactionMode === 'hybrid'
+            && !stageCompactionCheckpoint
+            && !diagnosticCorrelation?.claudeAgentId,
           claudeAgentId: diagnosticCorrelation?.claudeAgentId,
           promptFieldHashes,
           instructionsSnapshot,

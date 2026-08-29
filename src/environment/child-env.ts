@@ -11,6 +11,8 @@ import {
 } from '../runtime/wrapper-env.js';
 import { networkEnvBaseline, recordNetworkEnvMutation } from './network-env.js';
 
+const BUILTIN_MODEL_OVERRIDE_SET = new Set<string>(BUILTIN_MODEL_OVERRIDE_ENV_VARS);
+
 export function detectConflicts(): ConflictInfo[] {
   const preserved = new Set<string>(BUILTIN_MODEL_OVERRIDE_ENV_VARS);
   return CONFLICTING_ENV_VARS
@@ -47,6 +49,7 @@ export function buildChildEnv(
   const baseEnv = process.env;
   const env = networkEnvBaseline(baseEnv);
   for (const name of CONFLICTING_ENV_VARS) {
+    if (BUILTIN_MODEL_OVERRIDE_SET.has(name)) continue;
     delete env[name];
   }
   env['ANTHROPIC_BASE_URL'] = proxyPort
@@ -88,7 +91,10 @@ export function buildHttpProxyChildEnv(
   const baseline = networkEnvBaseline(baseEnv);
   const env: NodeJS.ProcessEnv = { ...baseline };
   for (const name of CONFLICTING_ENV_VARS) {
-    if (name === 'ANTHROPIC_API_KEY' || name === 'ANTHROPIC_AUTH_TOKEN' || name === 'ANTHROPIC_MODEL') continue;
+    if (name === 'ANTHROPIC_API_KEY'
+      || name === 'ANTHROPIC_AUTH_TOKEN'
+      || name === 'ANTHROPIC_MODEL'
+      || BUILTIN_MODEL_OVERRIDE_SET.has(name)) continue;
     delete env[name];
   }
   const proxyUrl = `http://127.0.0.1:${proxyPort}`;
@@ -97,6 +103,7 @@ export function buildHttpProxyChildEnv(
   env['https_proxy'] = proxyUrl;
   env['http_proxy'] = proxyUrl;
   env['NODE_EXTRA_CA_CERTS'] = caCertPath;
+  applyBuiltinModelOverridesWithProvenance(env, undefined, baseEnv);
   removeAnthropicProxyBypass(env);
   applyClaudeProxyReliabilityEnv(env);
   applyClodexClaudeFastModeEnv(env);

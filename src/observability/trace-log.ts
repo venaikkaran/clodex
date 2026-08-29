@@ -496,7 +496,8 @@ function sanitizeDiagnosticHeaders(
   const out: SanitizedDiagnosticHeaders = {};
   for (const [name, value] of Object.entries(headers).toSorted(([left], [right]) => left.localeCompare(right))) {
     if (value === undefined) continue;
-    out[name.toLowerCase()] = isCredentialBearingHeader(name)
+    out[name.toLowerCase()] = name.trim().toLowerCase().startsWith('x-clodex-')
+      || isCredentialBearingHeader(name)
       ? REDACTED_DIAGNOSTIC_HEADER
       : value;
   }
@@ -819,6 +820,9 @@ const REDACTION_PATTERNS: Array<(line: string) => string> = [
   line => line.replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, 'Bearer [REDACTED]'),
   line => line.replace(/("authorization"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),
   line => line.replace(/(x-api-key"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),
+  line => line.replace(/("(?:x-clodex-launch-ticket|CLODEX_LAUNCH_TICKET)"\s*:\s*")[^"]*/gi, '$1[REDACTED]'),
+  line => line.replace(/(\bx-clodex-launch-ticket\s*:\s*)(["']?)[^"'\s,;}]+\2/gi, '$1$2[REDACTED]$2'),
+  line => line.replace(/(\bCLODEX_LAUNCH_TICKET\s*(?:=|:)\s*)(["']?)[^"'\s,;}]+\2/gi, '$1$2[REDACTED]$2'),
   // Exact aliases recognized by the shared classifier. Keep longer diagnostic
   // names such as x-auth-tracking and authentication-info readable.
   line => line.replace(/("\s*(?:x-auth|authentication|x-auth-key|xapikey|ocp-apim-subscription-key|x-access-key|x-rapidapi-key|x-consumer-key)\s*"\s*:\s*")[^"]+/gi, '$1[REDACTED]'),

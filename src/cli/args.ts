@@ -16,9 +16,10 @@ import {
 } from '../compaction-mode.js';
 import { loadHttpProxyRoutes } from '../http-proxy/index.js';
 import {
-  getClaudeSettingsPath,
   syncClaudeModelPickerSettings,
 } from '../runtime/claude-settings.js';
+import { syncClaudeNativeAgents } from '../runtime/claude-agents.js';
+import { applyClodexClaudeConfigDir } from '../runtime/claude-isolation.js';
 
 const STARTER_CLAUDE_FLAGS = new Set(['--dry-run', '--trace', '--fast', '--endpoint', '--proxy', '--save-mode', '--help', '-h', '--version', '-v']);
 const CLODEX_LAUNCH_FLAGS = new Set(['--provider', '--model']);
@@ -64,18 +65,18 @@ export async function runCatalogCommand(
   const result = await run();
   if (result !== 0 || daemonCatalogSnapshot() === before) return result;
   let settingsSyncFailed = false;
-  if (getClaudeSettingsPath()) {
-    try {
-      const loaded = await loadHttpProxyRoutes();
-      syncClaudeModelPickerSettings(loaded.routes, loaded.aliases);
-    } catch (error) {
-      settingsSyncFailed = true;
-      p.log.error(
-        `Saved the catalog, but the isolated Claude model picker could not update: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
+  try {
+    const loaded = await loadHttpProxyRoutes();
+    const claudeEnv = applyClodexClaudeConfigDir({ ...process.env });
+    syncClaudeModelPickerSettings(loaded.routes, loaded.aliases, { env: claudeEnv });
+    syncClaudeNativeAgents(loaded.routes, loaded.aliases, claudeEnv);
+  } catch (error) {
+    settingsSyncFailed = true;
+    p.log.error(
+      `Saved the catalog, but the isolated Claude configuration could not update: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
   try {
     const restarted = await restartDaemonIfRunning(cliPath);

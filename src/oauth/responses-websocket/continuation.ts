@@ -86,8 +86,8 @@ const CLAUDE_COMPACTION_CONTINUATION_SUFFIX =
   'Continue the conversation from where it left off without asking the user any further questions. '
   + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
   + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.';
-const CLODEX_NATIVE_COMPACTION_MARKER =
-  'Context compacted natively by OpenAI and retained in Clodex checkpoint ';
+const CLODEX_NATIVE_COMPACTION_SUMMARY_PATTERN =
+  /^Context compacted natively by OpenAI and retained in Clodex checkpoint ([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\. Continue from the attached native context\.$/i;
 const CLAUDE_COMPACTION_SUMMARY_TRAILERS = [
   '\n\nIf you need specific details from before compaction',
   '\n\nRecent messages are preserved verbatim.',
@@ -297,16 +297,36 @@ export function claudeCompactionEnvelopeOccurrenceCount(payload: JsonObject): nu
   return count;
 }
 
+/** Parse only the exact synthetic summary emitted for a durable native checkpoint. */
+export function clodexNativeCompactionMarkerId(text: string): string | undefined {
+  const marker = text.startsWith('<summary>') && text.endsWith('</summary>')
+    ? text.slice('<summary>'.length, -'</summary>'.length)
+    : text.startsWith('Summary:\n')
+      ? text.slice('Summary:\n'.length)
+      : text;
+  return CLODEX_NATIVE_COMPACTION_SUMMARY_PATTERN.exec(marker)?.[1]?.toLowerCase();
+}
+
+export function clodexNativeCompactionMarkerIdInEnvelope(text: string): string | undefined {
+  if (!text.startsWith(CLAUDE_COMPACTION_CONTINUATION_PREFIX)) return undefined;
+  const body = text.slice(CLAUDE_COMPACTION_CONTINUATION_PREFIX.length);
+  let summaryEnd = body.length;
+  const nextEnvelope = body.indexOf(`\n${CLAUDE_COMPACTION_CONTINUATION_PREFIX}`);
+  if (nextEnvelope !== -1) summaryEnd = nextEnvelope;
+  for (const trailer of CLAUDE_COMPACTION_SUMMARY_TRAILERS) {
+    const trailerIndex = body.indexOf(trailer);
+    if (trailerIndex !== -1) summaryEnd = Math.min(summaryEnd, trailerIndex);
+  }
+  return clodexNativeCompactionMarkerId(body.slice(0, summaryEnd));
+}
+
 export function hasClodexNativeCompactionMarker(payload: JsonObject): boolean {
   for (const item of inputArray(payload)) {
     if (!isJsonObject(item) || item.role !== 'user' || !Array.isArray(item.content)) continue;
     for (const part of item.content) {
-      if (
-        isJsonObject(part)
+      if (isJsonObject(part)
         && isString(part.text)
-        && part.text.includes(CLAUDE_COMPACTION_CONTINUATION_PREFIX)
-        && part.text.includes(CLODEX_NATIVE_COMPACTION_MARKER)
-      ) return true;
+        && clodexNativeCompactionMarkerIdInEnvelope(part.text)) return true;
     }
   }
   return false;
@@ -329,10 +349,7 @@ export function hasClodexNativeCompactionMarkerInAnthropicBody(value: AnthropicM
             isObject(part) && 'text' in part && isString(part.text) ? [part.text] : []
           ))
         : [];
-    return texts.some(text => (
-      text.includes(CLAUDE_COMPACTION_CONTINUATION_PREFIX)
-      && text.includes(CLODEX_NATIVE_COMPACTION_MARKER)
-    ));
+    return texts.some(text => clodexNativeCompactionMarkerIdInEnvelope(text) !== undefined);
   });
 }
 

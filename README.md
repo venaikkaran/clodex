@@ -3,15 +3,16 @@
 [![npm version](https://img.shields.io/npm/v/%40bman654%2Fclodex.svg)](https://www.npmjs.com/package/@bman654/clodex)
 
 **clodex** is a local bridge for Claude Code. It sends explicit Clodex model
-aliases to OpenAI or Grok, while normal Claude model names continue to
-Anthropic with Claude Code's own login. You keep Claude Code's interface and
+routes to OpenAI, while normal Claude model names continue to Anthropic with
+Claude Code's own login. You may also explicitly remap a built-in selector such
+as `sonnet` to one configured Clodex route. You keep Claude Code's interface and
 tools while choosing the model that handles each completed turn.
 
-Sign in with a ChatGPT/Codex or SuperGrok subscription, or use an OpenAI or
-OpenCode Go API key. Pick an enabled model from Claude's `/model` menu and keep
-the Claude Code experience around it:
+Sign in with a ChatGPT/Codex subscription, or use an OpenAI or OpenCode Go API
+key. Pick an enabled model from Claude's `/model` menu and keep the Claude Code
+experience around it:
 
-- main sessions, resumable sessions, subagents, workflows, and agent teams;
+- main sessions, resumable sessions, and Claude Code's child-agent tools;
 - Claude Code's terminal UI, system prompt, tools, skills, hooks, and MCPs;
 - model aliases such as `sol`, `terra`, and `luna` in prompts and agent
   frontmatter; and
@@ -35,8 +36,23 @@ that every runtime artifact matches the checkout.
 
 ## Quick start
 
-This release supports Claude Code **2.1.250 only**. Clodex checks the installed
-version before it applies its compatibility patches or launches Claude Code.
+Clodex launches a separate, pristine Claude Code binary without changing it.
+This release requires Claude Code **2.1.251 or newer**. Your normal `claude`
+installation and settings stay separate and can be updated independently.
+
+Clodex never finds Claude through `PATH`. Put the reviewed private binary at
+the stable pin below, or set `CLODEX_CLAUDE_PATH` to its absolute path:
+
+```bash
+mkdir -p ~/.local/share/claudex/current
+ln -sfn /absolute/path/to/private/claude ~/.local/share/claudex/current/claude
+```
+
+The default Clodex Claude settings live in `~/.claude-clodex`; normal Claude
+continues to use `~/.claude`. A custom `CLODEX_HOME` gets its own
+`$CLODEX_HOME/claude-config`, unless an absolute, non-`~/.claude`
+`CLAUDE_CONFIG_DIR` is set. Every private Claude process gets
+`DISABLE_UPDATES=1`, so only a reviewed pin change can replace its binary.
 
 Clodex targets **Bun 1.4.0**. `bun --revision` shows the exact build in use.
 Compatibility PRs record the validated revision and run the full repository
@@ -45,7 +61,7 @@ gate before installation.
 For this checkout on macOS, install the exact code you reviewed:
 
 ```bash
-cd /Users/kv/Documents/clodex
+cd /path/to/clodex
 bun install --frozen-lockfile
 bun run check:ci
 bun run install:global
@@ -55,24 +71,24 @@ bun run install:global
 checkout, installs a content-addressed package under `~/.clodex/packages`, and
 checks that the installed runtime matches the build.
 
-Then sign in to OpenAI, choose the models Claude should show, and apply the five
-required Claude Code compatibility patches:
+Then sign in to OpenAI and choose the models Claude should show:
 
 ```bash
 clodex providers auth openai
 clodex models
 clodex models --alias sol=clodex:openai-oauth:gpt-5.6-sol
+clodex models --alias terra=clodex:openai-oauth:gpt-5.6-terra
 clodex models --alias luna=clodex:openai-oauth:gpt-5.6-luna
-clodex patch
 clodex daemon install
 clodex daemon status
 clodex claude
 ```
 
-Claude models need no Clodex provider entry. Install and sign in to Claude Code
-normally; Clodex preserves that Anthropic login. After setup, use `clodex
-claude` wherever you would normally use `claude`. Inside Claude Code, `/model`
-can switch between native Claude models and enabled Clodex aliases after the
+Claude models need no Clodex provider entry. On the first `clodex claude`
+launch, sign in to Anthropic inside the isolated Claude configuration. That
+login does not change the normal Claude configuration. After setup, use
+`clodex claude` for mixed-model sessions. Inside Claude Code, `/model` can
+switch between native Claude models and enabled Clodex aliases after the
 current response and tool work have finished.
 
 In a terminal, bare `clodex` opens the optional daemon dashboard. `clodex
@@ -82,25 +98,22 @@ Closing the dashboard does not stop the daemon.
 OAuth credentials are stored in the OS credential store. Browser-based ChatGPT
 sign-in is available with `clodex providers auth openai --browser`. API-key
 users can use `clodex providers add`. Favorites and aliases feed `/model`,
-routing, and subagent model selection. Routing profiles save a group
-of favorites, aliases, and built-in remaps. Re-run `clodex patch` after a
-supported Claude Code update, or restore the pristine binary with `clodex patch
---restore`.
+routing, and subagent model selection. Routing profiles save favorites,
+aliases, and built-in remaps. Clodex writes its model picker and agent entries
+through Claude Code's supported configuration files.
 
 ## What you get inside Claude Code
 
 | Claude Code capability | With Codex models through clodex |
 | --- | --- |
-| Main sessions, subagents, workflows, and agent teams | Yes |
+| Main sessions and named child agents | Yes |
 | Claude Code system prompt, skills, tools, and model frontmatter | Yes |
-| Anthropic, OpenAI, and Grok models in the same Claude installation | Yes |
+| Anthropic and OpenAI models in the same Claude installation | Yes |
 | Correct per-model context windows in Claude Code | Yes |
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
 | Selectable readable or native OpenAI compaction | Hybrid is the default; policy is per launch and per agent branch |
 | In-process Secondwind tool-output optimization | Built in; defaults off |
-| Grok exact output-loop detection and same-turn recovery | Built in |
-| Multiple manually selected ChatGPT/Codex accounts | Up to five |
 
 Clodex can also expose a local Anthropic-compatible endpoint, but
 the primary path is `clodex claude`: Claude Code remains the client and clodex
@@ -108,23 +121,23 @@ routes only the selected configured models.
 
 ### Claude Code Plans and ToS
 
-Clodex does not duplicate Claude Code's OAuth flow. In selective proxy mode,
-Anthropic requests pass through to `api.anthropic.com` with Claude Code's own
-credentials unchanged; only configured OpenAI and Grok models are rerouted.
+Clodex does not duplicate Claude Code's OAuth flow. Its authenticated local
+endpoint passes unremapped native Claude requests to Anthropic with Claude
+Code's own credentials unchanged. Only configured Clodex routes are translated.
 
 ## How it works
 
 `clodex claude` routes every main session and Claude-spawned child through one
-restart-stable selective proxy. Signed launch tickets keep Clodex routes on
-their parent's account-selection and compaction policy. Native Claude requests
-do not use a Clodex provider account: the proxy passes them to Anthropic with
-Claude Code's original authentication.
+restart-stable, authenticated local endpoint. Signed launch tickets keep
+Clodex routes on their parent's account selection and compaction policy. Native
+Claude requests do not use a Clodex provider account: the endpoint passes them
+to Anthropic with Claude Code's original authentication.
 
 ```mermaid
 flowchart LR
   CC["Claude Code"] --> D["Clodex daemon"]
   CHILD["Workflows and subagents"] --> D
-  D --> R{"Explicit Clodex alias?"}
+  D --> R{"Explicit Clodex route?"}
   R -->|"yes"| SW{"Secondwind mode"}
   SW --> CACHE["Translation, cache routing, and compaction"]
   CACHE --> OAI["OpenAI Responses WebSocket"]
@@ -133,7 +146,7 @@ flowchart LR
 
 Standalone `clodex server` supports:
 
-- **`--proxy`** — selectively reroutes saved OpenAI and Grok models while Anthropic
+- **`--proxy`** — selectively reroutes configured provider models while Anthropic
   requests retain Claude Code's own login.
 - **`--endpoint`** — exposes a local Anthropic-format gateway and model catalog.
 
@@ -144,8 +157,8 @@ details.
 
 ### Prompt caching
 
-Clodex keeps cacheable prefixes stable across main sessions, workflows, and
-subagent waves:
+Clodex keeps cacheable prefixes stable across main sessions and child-agent
+branches:
 
 - stable session-derived `prompt_cache_key` routing;
 - OpenAI cache breakpoints and 30-minute cache options on supported API-key
@@ -156,8 +169,7 @@ subagent waves:
 - unchanged request bytes when Secondwind has nothing to rewrite.
 
 The dashboard reports uncached input, cache reads, cache writes, output, cache
-share, API-equivalent cost, and subscription limits. The Accounts view shows
-OpenAI rate windows and the configured SuperGrok included-credit limit and reset.
+share, API-equivalent cost, and the current OpenAI login's rate windows.
 
 ### Context and compaction modes
 
@@ -170,7 +182,7 @@ Clodex therefore offers three modes for each new launch:
 
 | Mode | Automatic long-context handling | Claude `/compact` | Model switching |
 | --- | --- | --- | --- |
-| `hybrid` (default) | Native OpenAI checkpoints on compatible GPT routes | Readable Claude Code summary | Allowed at completed turn boundaries |
+| `hybrid` (default) | Synchronized readable Claude summary and opaque OpenAI checkpoint for the same completed prefix | Creates the same paired checkpoint | Allowed at completed turn boundaries |
 | `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
 | `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
@@ -188,11 +200,16 @@ stored durably before `openai-locked` locks the branch. A provider or storage
 failure returns an error and leaves it unlocked. The lock belongs only to that
 main or child agent branch, not the whole Claude session and not the daemon.
 
-Hybrid mode keeps Claude's readable transcript as the shared record. When a
-compatible GPT route is selected again, Clodex can restore its matching private
-checkpoint and add the readable turns made since GPT last ran. The account must
-match. Models may share state only when OpenAI supplies the same compatibility
-hash; without that hash, model and resolved effort must also match exactly.
+In hybrid mode, each main-thread compact boundary creates one synchronized pair
+for the same completed conversation prefix: a readable Claude summary and
+OpenAI's opaque native checkpoint. Claude continues from the readable half plus
+newer turns. A compatible GPT route continues from the opaque half plus those
+same turns. Clodex publishes the pair only after both halves succeed, so it
+never silently replaces conversation content with a marker.
+
+The OpenAI account must match. Models may share opaque state only when OpenAI
+supplies the same compatibility hash. Without that hash, the model and resolved
+effort must also match exactly.
 
 Clodex first uses a cache-warm in-band `compaction_trigger`; when no matching
 live response head is available, it falls back to `POST /responses/compact`.
@@ -247,16 +264,16 @@ for the method, latency, and raw results.
 
 ## Persistent daemon and dashboard
 
-The **daemon** is the background engine. It keeps the selective proxy,
-OpenAI WebSocket pools, compaction checkpoints, accounts, Secondwind workers,
+The **daemon** is the background engine. It keeps the authenticated endpoint,
+OpenAI WebSocket pools, compaction checkpoints, OpenAI sign-in state, Secondwind workers,
 metrics, and diagnostics alive across Claude sessions. Its benefit is faster
 continuation and reliable recovery for long sessions and child agents. Its cost
 is one small background process and local state under `~/.clodex`.
 
 The **dashboard** is an optional terminal control panel for that daemon. It
-shows status and usage and lets you change accounts, models, effort fallback,
-Secondwind, diagnostics, and the default compaction mode. Closing it does not
-stop or weaken the daemon.
+shows status and usage and lets you change models, effort fallback, Secondwind,
+diagnostics, and the default compaction mode. It does not provide account or xAI
+controls. Closing it does not stop or weaken the daemon.
 
 ```bash
 clodex daemon install       # macOS LaunchAgent; starts at login
@@ -266,10 +283,10 @@ clodex                      # start if needed, then open the Ink dashboard
 clodex stop                 # stop the daemon
 ```
 
-Bare `clodex` starts the daemon if needed and opens six views: Overview, Usage,
-Accounts, Diagnostics, Secondwind, and Models. Press `1`–`6` to switch views. Usage
-supports active-account/all-account scope with `a`, plus day/last-7-days/last-30-days
-navigation with `Tab`, `Shift+Tab`, `←`, `→`, and `0`.
+Bare `clodex` starts the daemon if needed and opens five views: Overview, Usage,
+Diagnostics, Secondwind, and Models. Press `1`–`5` to switch views. Usage
+supports day/last-7-days/last-30-days navigation with `Tab`, `Shift+Tab`, `←`,
+`→`, and `0`.
 Secondwind mode changes require confirmation. Secondwind processes every translated
 Clodex request before provider translation; native Claude bypasses it. The Models view enables or disables
 models in the live route catalog and native picker settings used by new Claude launches.
@@ -280,11 +297,9 @@ full mode records native compaction start, completion, duration, and recovery de
 
 ### Usage, caching, and API-equivalent cost
 
-The Usage view toggles between the active account and all managed accounts. It
-shows input, cache reads, cache writes, output, request failures, cache share,
-and what the same traffic would cost at published OpenAI or xAI API rates.
-Subscription usage is not billed by these figures. Grok 4.6 uses the current
-published Grok 4.5 API rates because xAI does not offer a Grok 4.6 API SKU.
+The Usage view shows input, cache reads, cache writes, output, request failures,
+cache share, and what the same Sol, Terra, and Luna traffic would cost at
+published OpenAI API rates. Subscription usage is not billed by these figures.
 
 ![Clodex usage dashboard with token history, cache share, and API-equivalent cost](./docs/dashboard-usage.png)
 
@@ -300,24 +315,7 @@ Metrics are retained for 400 days in owner-only SQLite. They aggregate in memory
 and flush as one compact batch row each minute or after 1,000 records; dashboard
 reads do not force disk writes, and shutdown flushes immediately. Cost figures
 for Sol, Terra, and Luna include Standard/Fast, cache, and long-context pricing.
-Grok figures include xAI cache and long-context pricing. They are API-equivalent
-estimates, not ChatGPT or SuperGrok subscription charges.
-
-Up to five logins per subscription provider can be stored:
-
-```bash
-clodex accounts add openai
-clodex accounts add xai
-clodex accounts list
-clodex accounts select person@example.com
-clodex accounts usage
-```
-
-Accounts are identified by sign-in email. OpenAI and SuperGrok keep independent
-defaults. Selection is manual and affects the next request from new and existing
-sessions. A launch that uses an explicit account override remains pinned to that
-account. Clodex does not fail over after quota, capacity, or authentication
-errors.
+They are API-equivalent estimates, not ChatGPT subscription charges.
 
 ## CLI reference
 
@@ -358,12 +356,13 @@ Notes:
   Claude child remains portable and may return its visible result to the locked
   parent.
 - In a Clodex-launched Claude, `/fast` is session-only. It does not write the
-  Fast preference to `~/.claude/settings.json` or change another Claude session.
-  Grok and OpenAI API-key routes remain Standard.
+  Fast preference to `~/.claude-clodex/settings.json` or change bare Claude.
+  OpenAI API-key routes remain Standard.
 - OpenAI can serve a Fast request on the Standard tier. Clodex reports the
   actual `service_tier` in Claude usage and trace logs instead of claiming Fast.
-- Claude Code may save the launched model to `~/.claude/settings.json`, so bare
-  `claude` later can still show a clodex model name.
+- Claude Code may save the launched model to
+  `~/.claude-clodex/settings.json`. This affects later `clodex claude` launches,
+  not bare `claude`.
 - Non-interactive stdin reuses your last provider/model instead of showing the
   wizard.
 
@@ -425,27 +424,18 @@ clodex server --proxy
 
 ### `clodex patch [--restore]`
 
-Patch the private Claude Code binary with the five compatibility changes that
-official settings cannot provide: Clodex model names in Agent calls, their Agent
-tool description, the OpenAI-native context guard, a longer Workflow agent stall
-timeout, and removal of Clodex's local proxy from Bash, hook, and MCP child
-processes. The Workflow timeout defaults to 10 minutes. Set
-`CLODEX_WORKFLOW_STALL_TIMEOUT_MS` to override it; values are kept between 3 and
-30 minutes.
+This is a legacy compatibility command. Current releases use Claude Code's
+supported settings and agent files, so the command never reads or changes a
+Claude Code binary.
 
 | Flag | Effect |
 | --- | --- |
-| `--restore` | Restore the pristine (unpatched) Claude Code binary |
-| `--trace` | Show the underlying tweakcc output |
+| `--restore` | Refuse safely and direct legacy recovery to the preserved 3.2 tool |
+| `--trace` | Accepted for compatibility; no binary is inspected |
 | `--help` | Help |
 
-This Clodex release supports Claude Code **2.1.250 only**. `clodex patch`
-rejects every other version before it reads, backs up, or changes the binary.
-The `/model` picker, labels, context windows, and effort controls use Claude
-Code's supported settings. Agent model validation still needs the small binary
-compatibility patch. `clodex patch --restore` remains available for recovery.
-
-A pristine content-addressed backup and `~/.clodex/patch-state.json` make unchanged re-runs no-ops. `clodex claude` checks compatibility and patch freshness at launch. Update Clodex before updating Claude Code when a newer Claude release appears.
+Legacy backups and patch manifests are left untouched. Use the separately
+preserved Clodex 3.2 installation only when restoring its old versioned binary.
 
 ### `clodex models` / `clodex favorites`
 
@@ -455,7 +445,7 @@ model settings. Saved to `~/.clodex/config.json`.
 
 | Flag | Effect |
 | --- | --- |
-| *(none)* | Interactive manager: favorites, aliases, and built-in Sonnet/Opus/Haiku/Fable remaps |
+| *(none)* | Interactive manager for favorites, aliases, and built-in Sonnet/Opus/Haiku/Fable remaps |
 | `--list` | Print the exact `clodex:<provider-id>:<model-id>` names (and aliases) without opening the manager |
 | `--alias <name=target>` | Save a short name for a favorite, e.g. `--alias sol=clodex:openai-oauth:gpt-5.6-sol` (the `clodex:` prefix is optional in the target) |
 | `--unalias <name>` | Remove a saved short name |
@@ -467,7 +457,7 @@ model settings. Saved to `~/.clodex/config.json`.
 ### `clodex profiles`
 
 Save and switch complete routing snapshots. Each profile contains favorites,
-short aliases, and built-in model remaps.
+explicit Clodex aliases, and built-in remaps.
 
 ```bash
 clodex profiles save work
@@ -477,13 +467,15 @@ clodex profiles use work
 clodex profiles delete work
 ```
 
-See [routing profiles](docs/routing-profiles.md) for built-in remap precedence
-and running-server behavior.
+Native names such as `fable`, `opus`, `sonnet`, `haiku`, and `claude-*` route to
+Anthropic unless you explicitly configure a built-in remap. See [routing
+profiles](docs/routing-profiles.md) for strict validation and reload behavior.
 
 Clodex uses one effort vocabulary: `off`, `none`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, and `max`. `off` and `none` are equivalent. The default policy
-is `provider-default`, which omits an unsupported effort and lets the provider
-choose. Adjusted requests include `x-clodex-effort-resolution`; Clodex prints at
+is `down`, which uses the nearest supported effort at or below the request. If
+there is no lower choice, it uses the model's lowest level. Adjusted requests
+include `x-clodex-effort-resolution`; Clodex prints at
 most 32 unique, privacy-safe adjustment warnings per running server. Native
 Anthropic routes use adaptive thinking plus `output_config.effort`. Policy
 changes reload a running daemon. Standalone servers keep their startup policy.
@@ -497,16 +489,16 @@ Native message and token-count requests use the same policy.
 | `add` | Choose subscription sign-in or add an OpenAI or OpenCode Go API key |
 | `auth openai` | Sign in with ChatGPT/Codex-plan OAuth (device code or browser) |
 | `auth openai --browser` | Sign in through a loopback browser callback |
-| `auth xai` | Sign in with a SuperGrok subscription (device code) |
+| `auth xai` | Legacy: sign in with a SuperGrok subscription (device code) |
 | `list` | Show configured providers |
 | `remove <id>` | Remove a provider by id |
 | `refresh-models [id]` | Update cached model lists |
 
-Providers supported: `openai` (API key), `opencode-go` (API key),
-`openai-oauth` (ChatGPT/Codex plan), and `xai-oauth` (SuperGrok subscription).
-OpenCode Go uses a curated mixed-protocol catalog; see
-[docs/opencode-go.md](./docs/opencode-go.md). The xAI provider exposes only
-`grok-4.6`; clodex does not support xAI API keys.
+The normal setup uses `openai` (API key), `opencode-go` (API key), or
+`openai-oauth` (ChatGPT/Codex plan). OpenCode Go uses a curated mixed-protocol
+catalog; see [docs/opencode-go.md](./docs/opencode-go.md). The legacy
+`xai-oauth` command remains available only when explicitly invoked; it is not
+part of the normal help, setup, or dashboard flow.
 
 ### Root
 
@@ -530,7 +522,9 @@ clodex --version    # version
 - Configured Anthropic routes use a negative-only identity and beta policy, and
   block unsafe credential destinations and redirects. See
   [Anthropic routing policy](docs/anthropic-routing-policy.md).
-- `CLODEX_CLAUDE_PATH` overrides Claude Code binary discovery.
+- `CLODEX_CLAUDE_PATH` selects a private Claude Code binary. Without it,
+  Clodex requires `~/.local/share/claudex/current/claude`; it never falls back
+  to the normal `claude` command on `PATH`.
 - `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` apply to Clodex OAuth, discovery,
   OpenAI HTTP, and Responses WebSocket traffic.
 
@@ -555,7 +549,12 @@ clodex --version    # version
 
 ## Known limitations
 
-- Cost display inside Claude Code is inaccurate for OpenAI and Grok models (Claude Code applies its own pricing table).
+- Cost display inside Claude Code is inaccurate for translated provider models
+  because Claude Code applies its own pricing table.
+- Clodex does not patch or replace Claude Code's Workflow runner, and it does
+  not raise its timeouts or limits. Long silent Workflow behavior was not live
+  validated on the pristine 2.1.251 candidate. Use normal named Agent children
+  for the tested path; a two-child parallel smoke is still pending.
 - Claude Code reads model picker metadata when a Claudex process starts. Restart
   Claudex after changing a model's context window or effort capabilities.
 - ChatGPT/Codex OAuth requires `store:false` upstream; some OpenAI cache controls are intentionally omitted on OAuth routes because they returned empty responses during compatibility testing.

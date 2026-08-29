@@ -53,6 +53,7 @@ import {
   compactionSummaryHash,
   hasClodexNativeCompactionMarkerInAnthropicBody,
 } from '../src/oauth/responses-websocket/continuation.js';
+import type { HydratedCompactionCheckpoint } from '../src/oauth/responses-websocket/types.js';
 import {
   syntheticAssistantMessage,
   syntheticClaudeCompactionSummary,
@@ -1312,6 +1313,48 @@ beforeEach(() => {
     expect(await classifyThroughSdk(body)).toMatchObject({ statusCode: 429 });
   });
 
+  it('keeps plan exhaustion as an honest 429 without shortening its reset', async () => {
+    const wsFetch = createResponsesWebSocketFetch(WS_URL);
+    const res = await wsFetch('https://x', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([])),
+    });
+    const socket = lastSocket();
+    socket.emit('open');
+    socket.emit('message', Buffer.from(JSON.stringify({
+      type: 'error',
+      error: {
+        type: 'usage_limit_reached',
+        message: 'Usage limit reached. Resets in 6 hours.',
+        retry_after_seconds: 21_600,
+      },
+      status: 500,
+    })));
+
+    const frame = await readErrorFrame(res);
+    expect(frame.error).toMatchObject({
+      type: 'usage_limit_reached',
+      code: '429',
+      message: 'Usage limit reached. Resets in 6 hours.',
+    });
+    expect(frame.error.retry_after_seconds).toBeUndefined();
+  });
+
+  it('does not let a plan identifier override an explicit client error', async () => {
+    const wsFetch = createResponsesWebSocketFetch(WS_URL);
+    const res = await wsFetch('https://x', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([])),
+    });
+    const socket = lastSocket();
+    socket.emit('open');
+    socket.emit('message', Buffer.from(JSON.stringify({
+      type: 'error',
+      error: { type: 'usage_limit_reached', message: 'bad account selection' },
+      status: 400,
+    })));
+
+    expect((await readErrorFrame(res)).error.code).toBe('400');
+  });
+
   it('reads a status nested under error, not only the top-level one', async () => {
     const wsFetch = createResponsesWebSocketFetch(WS_URL);
     const res = await wsFetch('https://x', {
@@ -1643,6 +1686,10 @@ beforeEach(() => {
       role: 'user',
       content: [{ type: 'input_text', text: 'compact this oversized thread' }],
     };
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Create Claude Code\'s readable summary.' }],
+    };
     const compactFetch = vi.fn(async (_request: string | URL | Request, init?: RequestInit) => {
       const compactPayload = JSON.parse(String(init?.body));
       expect(compactPayload.instructions).toBe(REHOMED_INSTRUCTIONS_BOOTSTRAP);
@@ -1653,6 +1700,8 @@ beforeEach(() => {
         .filter(item => item.role === 'developer')
         .map(item => (item.content as JsonObject[])[0]!.text as string);
       expect(chunks.join('')).toBe(oversizedInstructions);
+      expect(compactPayload.input).toContainEqual(firstUser);
+      expect(compactPayload.input).not.toContainEqual(compactInstruction);
       return new Response(JSON.stringify({
         output: [firstUser, { type: 'compaction', encrypted_content: 'oversized-instruction-state' }],
         usage: { input_tokens: 300_000, output_tokens: 800 },
@@ -1674,11 +1723,14 @@ beforeEach(() => {
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, options);
 
     const response = await withResponsesWebSocketDiagnosticContext(
-      { estimatedInputTokens: 344_000, forceCompaction: true },
+      { estimatedInputTokens: 344_000, claudeCompactionRequest: true, forceCompaction: true },
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
-        body: JSON.stringify(sessionPayload([firstUser], { instructions: oversizedInstructions })),
+        body: JSON.stringify(sessionPayload(
+          [firstUser, compactInstruction],
+          { instructions: oversizedInstructions },
+        )),
       }),
     );
     const body = await readAll(response);
@@ -1821,10 +1873,10 @@ beforeEach(() => {
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
-        body: JSON.stringify(sessionPayload([{
-          role: 'user',
-          content: [{ type: 'input_text', text: 'compact safely' }],
-        }])),
+        body: JSON.stringify(sessionPayload([
+          { role: 'user', content: [{ type: 'input_text', text: 'history to retain' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact safely' }] },
+        ])),
       }),
     );
     expect(response.status).toBe(507);
@@ -1909,7 +1961,7 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
-  it('keeps Hybrid /compact readable after an automatic native cache checkpoint', async () => {
+  it('rejects uncoordinated main-thread Hybrid /compact instead of fabricating a summary', async () => {
     const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-readable-'));
     const compactFetch = vi.fn();
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
@@ -1921,69 +1973,168 @@ beforeEach(() => {
       // SAFETY: This spy is a valid fetch seam and must remain unused in this path.
       compactFetch: compactFetch as typeof fetch,
     });
-    const firstUser = {
-      role: 'user',
-      content: [{ type: 'input_text', text: 'first' }],
-    };
-    const first = await wsFetch('https://example.test/responses', {
-      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([firstUser])),
-    });
-    const originalSocket = lastSocket();
-    originalSocket.emit('open');
-    emitTextResponse(originalSocket, 'resp_hybrid_base', 'first answer', {
-      input_tokens: 150,
-      output_tokens: 10,
-    });
-    await readAll(first);
-
-    const firstAssistant = {
-      role: 'assistant',
-      content: [{ type: 'output_text', text: 'first answer' }],
-    };
-    const secondUser = {
-      role: 'user',
-      content: [{ type: 'input_text', text: 'second' }],
-    };
-    const secondInput = [firstUser, firstAssistant, secondUser];
-    const secondPromise = wsFetch('https://example.test/responses', {
-      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload(secondInput)),
-    });
-    await waitForCondition(() => expect(originalSocket.send).toHaveBeenCalledTimes(2));
-    emitCompactionResponse(originalSocket, 'resp_hybrid_trigger', 'hybrid-cache');
-    const second = await secondPromise;
-    const compactedSocket = lastSocket();
-    compactedSocket.emit('open');
-    emitTextResponse(compactedSocket, 'resp_hybrid_second', 'second answer', {
-      input_tokens: 80,
-      output_tokens: 10,
-    });
-    await readAll(second);
-    expect(readdirSync(checkpointStoreDir).some(name => name.startsWith('v4-c-'))).toBe(true);
-
     const compactInstruction = {
       role: 'user',
       content: [{ type: 'input_text', text: 'Create a readable summary.' }],
     };
-    const compactPromise = withResponsesWebSocketDiagnosticContext(
-      { claudeCompactionRequest: true },
+    const compactResponse = await withResponsesWebSocketDiagnosticContext(
+      { claudeCompactionRequest: true, forceCompaction: true },
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
         body: JSON.stringify(sessionPayload([
-          ...secondInput,
-          { role: 'assistant', content: [{ type: 'output_text', text: 'second answer' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'completed history' }] },
           compactInstruction,
         ])),
       }),
     );
-    // SAFETY: The fake socket records a serialized response.create frame.
-    expect(JSON.parse(compactedSocket.send.mock.calls[1]![0] as string)).toMatchObject({
-      input: [compactInstruction],
-      previous_response_id: 'resp_hybrid_second',
+
+    expect(compactResponse.status).toBe(503);
+    expect(await compactResponse.json()).toMatchObject({
+      error: { code: 'hybrid_compaction_coordinator_required' },
     });
     expect(compactFetch).not.toHaveBeenCalled();
-    emitTextResponse(compactedSocket, 'resp_hybrid_summary', '<summary>Readable handoff.</summary>');
-    expect(await readAll(await compactPromise)).toContain('Readable handoff');
+    expect(fakeSockets).toHaveLength(0);
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('stages hidden Hybrid native work without publishing an orphan checkpoint', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-staged-'));
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({
+      output: [{ type: 'compaction', encrypted_content: 'staged-native-state' }],
+      usage: { input_tokens: 100, output_tokens: 10 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-hybrid-staged',
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      // SAFETY: The test fixture implements the fetch response used by compaction.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const captured: HydratedCompactionCheckpoint[] = [];
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Create a readable summary.' }],
+    };
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
+      {
+        claudeCompactionRequest: true,
+        forceCompaction: true,
+        stageCompactionCheckpoint: true,
+        onCompactionCheckpoint: checkpoint => captured.push(checkpoint),
+      },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([
+          { role: 'user', content: [{ type: 'input_text', text: 'Original task.' }] },
+          { role: 'assistant', content: [{ type: 'output_text', text: 'Completed work.' }] },
+          compactInstruction,
+        ])),
+      }),
+    );
+
+    expect(await readAll(await responsePromise)).toContain('Context compacted natively by OpenAI');
+
+    expect(captured).toHaveLength(1);
+    expect(JSON.stringify(captured[0]!.compactedInput)).toContain('staged-native-state');
+    expect(JSON.stringify(captured[0]!.compactedInput)).not.toContain('Create a readable summary');
+    expect(captured[0]!.expectedAssistantHashes).toEqual([]);
+    expect(fakeSockets).toHaveLength(0);
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('rebases staged Hybrid work on a previous checkpoint without publishing another v4', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-staged-rebase-'));
+    const accountId = 'acct-hybrid-staged-rebase';
+    const originalUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Original task.' }],
+    };
+    const originalAssistant = {
+      role: 'assistant',
+      content: [{ type: 'output_text', text: 'Original answer.' }],
+    };
+    const nextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'New work after the first checkpoint.' }],
+    };
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Create a readable summary.' }],
+    };
+    const checkpointKey = responsesCheckpointPartitionKey(
+      WS_URL,
+      sessionPayload([]),
+      { accountId },
+      '',
+    )!;
+    expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+      version: 4,
+      retention: 'cache',
+      checkpointKey,
+      lineageKey: randomUUID(),
+      requestInputHashes: [checkpointItemHash(originalUser)],
+      requestInputKinds: ['user'],
+      expectedAssistantHashes: [checkpointItemHash(originalAssistant)],
+      expectedAssistantKinds: ['assistant'],
+      compactedInput: [{ type: 'compaction', encrypted_content: 'previous-native-state' }],
+      lastInputTokens: 50,
+      lastUsedAt: Date.now(),
+    }, 16, 256)).toMatchObject({ ok: true });
+    const originalFiles = readdirSync(checkpointStoreDir);
+    const compactFetch = vi.fn(async (_request: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.input).toEqual([
+        { type: 'compaction', encrypted_content: 'previous-native-state' },
+        nextUser,
+      ]);
+      return new Response(JSON.stringify({
+        output: [{ type: 'compaction', encrypted_content: 'staged-rebased-state' }],
+        usage: { input_tokens: 75, output_tokens: 10 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      // SAFETY: The test fixture implements the fetch response used by compaction.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const captured: HydratedCompactionCheckpoint[] = [];
+    const response = await withResponsesWebSocketDiagnosticContext(
+      {
+        claudeCompactionRequest: true,
+        forceCompaction: true,
+        stageCompactionCheckpoint: true,
+        onCompactionCheckpoint: checkpoint => captured.push(checkpoint),
+      },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([
+          originalUser,
+          originalAssistant,
+          nextUser,
+          compactInstruction,
+        ])),
+      }),
+    );
+
+    expect(await readAll(response)).toContain('Context compacted natively by OpenAI');
+    expect(compactFetch).toHaveBeenCalledOnce();
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.compactedInput).toEqual([
+      { type: 'compaction', encrypted_content: 'staged-rebased-state' },
+    ]);
+    expect(readdirSync(checkpointStoreDir)).toEqual(originalFiles);
+    expect(fakeSockets).toHaveLength(0);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
@@ -2032,12 +2183,16 @@ beforeEach(() => {
       compactFetch: compactFetch as typeof fetch,
     });
     const user = { role: 'user', content: [{ type: 'input_text', text: 'current task' }] };
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Create a readable summary.' }],
+    };
     const compact = await withResponsesWebSocketDiagnosticContext(
       { claudeCompactionRequest: true, forceCompaction: true },
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
-        body: JSON.stringify(sessionPayload([user])),
+        body: JSON.stringify(sessionPayload([user, compactInstruction])),
       }),
     );
 
@@ -2337,7 +2492,7 @@ beforeEach(() => {
     // SAFETY: The test fixture defines the asserted runtime shape.
     expect(JSON.parse(compactedSocket.send.mock.calls[1]![0] as string)).toMatchObject({
       previous_response_id: 'resp_anchor_compacted',
-      input: [compactInstruction, { type: 'compaction_trigger' }],
+      input: [{ type: 'compaction_trigger' }],
     });
     expect(compactFetch).not.toHaveBeenCalled();
     emitCompactionResponse(
@@ -2578,6 +2733,68 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
+  it('replaces a linear locked checkpoint across repeated manual compactions and restart', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-locked-linear-'));
+    let compactCall = 0;
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({
+      output: [{ type: 'compaction', encrypted_content: `opaque-${++compactCall}` }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-locked-linear',
+      checkpointStoreDir,
+      compactionMode: 'openai-locked',
+      compactThreshold: 100,
+      contextWindow: 10_000,
+      // SAFETY: The test fixture implements the fetch response used by compaction.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Create a detailed summary.' }],
+    };
+    const continuationPrefix =
+      'This session is being continued from a previous conversation that ran out of context. '
+      + 'The summary below covers the earlier portion of the conversation.\n\n';
+    const continuationSuffix =
+      'Continue the conversation from where it left off without asking the user any further questions. '
+      + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
+      + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.';
+    let history: JsonValue[] = [{
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Original task.' }],
+    }];
+
+    for (let index = 1; index <= 18; index += 1) {
+      const response = await withResponsesWebSocketDiagnosticContext(
+        { claudeCompactionRequest: true, forceCompaction: true },
+        () => wsFetch('https://example.test/responses', {
+          method: 'POST',
+          headers: {},
+          body: JSON.stringify(sessionPayload([...history, compactInstruction])),
+        }),
+      );
+      expect(response.status).toBe(200);
+      const frames = (await readAll(response)).split('\n\n').filter(Boolean)
+        .map(frame => JSON.parse(frame.replace(/^data: /, '')));
+      const summary = frames.find(event => event.type === 'response.output_text.delta')?.delta;
+      expect(summary).toMatch(/^<summary>Context compacted natively by OpenAI/);
+      history = [{
+        role: 'user',
+        content: [{
+          type: 'input_text',
+          text: `${continuationPrefix}Summary:\n${summary.slice(9, -10)}\n${continuationSuffix}`,
+        }],
+      }];
+      if (index === 9) resetResponsesWebSocketConnectionsForTests();
+    }
+
+    expect(compactFetch).toHaveBeenCalledTimes(18);
+    expect(readdirSync(checkpointStoreDir).filter(name => name.startsWith('v4-l-')))
+      .toHaveLength(1);
+    expect(fakeSockets).toHaveLength(0);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
   it('fails locked compaction when both native paths are unavailable', async () => {
     mkdirSync(process.env.CLODEX_HOME!, { recursive: true });
     const checkpointStoreDir = mkdtempSync(join(
@@ -2657,7 +2874,10 @@ beforeEach(() => {
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
         headers: {},
-        body: JSON.stringify(sessionPayload([rewrittenUser])),
+        body: JSON.stringify(sessionPayload([
+          rewrittenUser,
+          { role: 'user', content: [{ type: 'input_text', text: 'Compact this state.' }] },
+        ])),
       }),
     );
 
@@ -2670,7 +2890,7 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
-  it('uses Claude portable history when its opaque anchor exceeds the hard window', async () => {
+  it('never treats an oversized opaque marker as readable portable history', async () => {
     mkdirSync(process.env.CLODEX_HOME!, { recursive: true });
     const checkpointStoreDir = mkdtempSync(join(
       process.env.CLODEX_HOME!,
@@ -2678,8 +2898,13 @@ beforeEach(() => {
     ));
     const accountId = 'acct-claude-anchor-context-overflow';
     const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
-    const compactFetch = vi.fn(async () => new Response('unexpected compaction', { status: 500 }));
-    const checkpointId = 'oversized-anchor';
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({
+      error: { type: 'not_found_error', message: 'compact endpoint not found' },
+    }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    }));
+    const checkpointId = randomUUID();
     const summaryText = syntheticClaudeCompactionSummary(checkpointId);
     const assistantItem = syntheticAssistantMessage('msg_oversized_anchor', summaryText);
     const originalUser = {
@@ -2745,27 +2970,14 @@ beforeEach(() => {
       }),
     );
 
-    expect(compactFetch).not.toHaveBeenCalled();
-    expect(response.status).toBe(200);
-    const socket = lastSocket();
-    socket.emit('open');
-    // SAFETY: The fake socket records serialized response.create payloads.
-    const sent = JSON.parse(socket.send.mock.calls[0]![0] as string);
-    expect(sent.previous_response_id).toBeUndefined();
-    expect(sent.input).toEqual([rewrittenUser]);
-    expect(diagnostics).toContainEqual(expect.objectContaining({
-      event: 'ws_overflow_recovery',
-      outcome: 'fallback',
-      skipReason: 'canonical_context_overflow',
-      fallback: 'raw_portable_summary',
-      contextWindow: 1_000,
-      estimatedInputTokens: 700,
-    }));
-    emitTextResponse(socket, 'resp_portable_summary_fallback', 'continued', {
-      input_tokens: 700,
-      output_tokens: 10,
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(await response.json()).toMatchObject({
+      error: { message: expect.stringMatching(/unavailable|recover/i) },
     });
-    await readAll(response);
+    expect(fakeSockets).toHaveLength(0);
+    expect(diagnostics).not.toContainEqual(expect.objectContaining({
+      fallback: 'raw_portable_summary',
+    }));
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
@@ -2835,7 +3047,7 @@ beforeEach(() => {
     await waitForCondition(() => expect(compactedSocket.send).toHaveBeenCalledTimes(2));
     // SAFETY: The test fixture defines the asserted runtime shape.
     expect(JSON.parse(compactedSocket.send.mock.calls[1]![0] as string).input)
-      .toEqual([compactInstruction, { type: 'compaction_trigger' }]);
+      .toEqual([{ type: 'compaction_trigger' }]);
     emitCompactionResponse(
       compactedSocket,
       'resp_short_summary_manual_trigger',
@@ -2896,7 +3108,7 @@ beforeEach(() => {
       { accountId },
     )!;
     const lineageKey = randomUUID();
-    const summaryText = syntheticClaudeCompactionSummary('legacy-checkpoint');
+    const summaryText = syntheticClaudeCompactionSummary(randomUUID());
     const assistantItem = syntheticAssistantMessage('msg_legacy_checkpoint', summaryText);
     writeFileSync(
       join(checkpointStoreDir, `${checkpointKey}-${lineageKey}.json`),
@@ -2951,9 +3163,17 @@ beforeEach(() => {
 
   it.each([
     // SAFETY: The test fixture defines the asserted runtime shape.
-    { label: 'parent orchestrator', claudeAgentId: undefined, prefix: [] as unknown[] },
+    {
+      label: 'parent orchestrator',
+      claudeAgentId: undefined,
+      prefix: [{ role: 'user', content: [{ type: 'input_text', text: 'parent history' }] }] as unknown[],
+    },
     // SAFETY: The test fixture defines the asserted runtime shape.
-    { label: 'ordinary subagent', claudeAgentId: 'subagent-compact', prefix: [] as unknown[] },
+    {
+      label: 'ordinary subagent',
+      claudeAgentId: 'subagent-compact',
+      prefix: [{ role: 'user', content: [{ type: 'input_text', text: 'agent history' }] }] as unknown[],
+    },
     {
       label: 'dynamic workflow agent',
       claudeAgentId: 'workflow-compact',
@@ -3275,6 +3495,69 @@ beforeEach(() => {
     }));
     expect(JSON.stringify(diagnostics)).not.toContain('private compact failure');
     expect(JSON.stringify(diagnostics)).not.toContain('private trigger failure');
+  });
+
+  it('preserves the full context when automatic standalone compaction returns no opaque state', async () => {
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({ output: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-compact-invalid-output',
+      compactThreshold: 100,
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      compactFetch: compactFetch as typeof fetch,
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const first = await wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([firstUser])),
+    });
+    const original = lastSocket();
+    original.emit('open');
+    emitTextResponse(original, 'resp_invalid_compact_base', 'answer', {
+      input_tokens: 150,
+      output_tokens: 10,
+    });
+    await readAll(first);
+
+    const nextUser = { role: 'user', content: [{ type: 'input_text', text: 'next' }] };
+    const fullInput = [
+      firstUser,
+      { role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+      nextUser,
+    ];
+    const nextPromise = wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload(fullInput)),
+    });
+    await waitForCondition(() => expect(original.send).toHaveBeenCalledTimes(2));
+    original.emit('message', Buffer.from(JSON.stringify({
+      type: 'error', error: { code: 'compaction_trigger_unavailable' },
+    })));
+    const next = await nextPromise;
+
+    expect(compactFetch).toHaveBeenCalledOnce();
+    expect(fakeSockets).toHaveLength(2);
+    const replacement = lastSocket();
+    replacement.emit('open');
+    expect(replacement.send).toHaveBeenCalledOnce();
+    // SAFETY: The test fixture defines the asserted runtime shape.
+    const sent = JSON.parse(replacement.send.mock.calls[0]![0] as string);
+    expect(sent.previous_response_id).toBeUndefined();
+    expect(sent.input).toEqual(fullInput);
+    expect(sent.input).not.toEqual([]);
+    emitTextResponse(replacement, 'resp_invalid_compact_next', 'done');
+    await readAll(next);
+
+    expect(replacement.send).toHaveBeenCalledOnce();
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'fallback',
+      transport: 'responses_compact_endpoint',
+      statusCode: 200,
+      failureClass: 'invalid_response',
+    }));
   });
 
   it('skips repeated routine compact endpoint calls after HTTP 404', async () => {
@@ -6679,7 +6962,7 @@ beforeEach(() => {
   });
 
   it('detects a locked marker in an Anthropic user continuation only', () => {
-    const marker = syntheticClaudeCompactionSummary(randomUUID()).slice(9, -10);
+    const marker = syntheticClaudeCompactionSummary(randomUUID());
     const prefix = 'This session is being continued from a previous conversation that ran out of context. '
       + 'The summary below covers the earlier portion of the conversation.\n\n';
     expect(hasClodexNativeCompactionMarkerInAnthropicBody({

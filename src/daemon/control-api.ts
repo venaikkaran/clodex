@@ -1,6 +1,6 @@
 import { isBoolean, isObject, isString } from '../runtime/type-guards.js';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { VERSION } from '../constants.js';
 import { responsesWebSocketPoolSnapshot } from '../oauth/responses-websocket.js';
 import { DAEMON_CONTROL_IDLE_TIMEOUT_SECONDS } from '../config/timeouts.js';
@@ -24,10 +24,17 @@ import {
   isCompactionMode,
   type CompactionMode,
 } from '../compaction-mode.js';
+import type {
+  ModelSwitchCheckDecision,
+  ModelSwitchCheckRequest,
+} from '../runtime/model-switch-hook.js';
 
 const MAX_CONTROL_BODY_BYTES = 64 * 1024;
+const MAX_LAUNCH_TICKET_BYTES = 16 * 1024;
 const MAX_METRICS_RANGE_MS = 32 * 24 * 60 * 60_000;
 const MAX_METRICS_BUCKETS = 1_000;
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
 
 interface JsonResponsePayload {
   value: unknown;
@@ -83,6 +90,9 @@ export interface DaemonControlApiOptions {
   nativeCompactionCapable?: boolean;
   compactionMode?: CompactionMode;
   setCompactionMode?: (mode: CompactionMode) => void;
+  checkModelSwitch?: (
+    request: ModelSwitchCheckRequest & { launchTicket: string },
+  ) => Promise<ModelSwitchCheckDecision> | ModelSwitchCheckDecision;
   requestRestart: () => void;
   requestStop: () => void;
 }
@@ -143,6 +153,42 @@ export async function dispatchDaemonControlRequest(
           activeSessions: sessions.filter(session => session.activeRequests > 0).length,
           sessions,
         });
+      }
+      if (request.method === 'POST' && url.pathname === '/v1/model-switch/check') {
+        const launchTicket = request.headers.get('x-clodex-launch-ticket')?.trim();
+        if (!launchTicket || Buffer.byteLength(launchTicket) > MAX_LAUNCH_TICKET_BYTES) {
+          return sendJson(401, { error: 'A valid Clodex launch ticket is required' });
+        }
+        const body = await readJsonBody(request);
+        const record = body && isObject(body) && !Array.isArray(body)
+          ? diagnosticRecord(body)
+          : undefined;
+        const sessionId = record?.sessionId;
+        const agentId = record?.agentId;
+        const transcriptPath = record?.transcriptPath;
+        const fromModel = record?.fromModel;
+        const toModel = record?.toModel;
+        if (!isString(sessionId) || !SESSION_ID_PATTERN.test(sessionId)
+          || (agentId !== undefined
+            && (!isString(agentId) || !AGENT_ID_PATTERN.test(agentId)))
+          || !isString(transcriptPath) || !isAbsolute(transcriptPath)
+          || transcriptPath.length > 4_096
+          || !isString(fromModel) || fromModel.length === 0 || fromModel.length > 512
+          || !isString(toModel) || toModel.length === 0 || toModel.length > 512) {
+          return sendJson(400, { error: 'Invalid model-switch check request' });
+        }
+        if (!options.checkModelSwitch) {
+          return sendJson(503, { error: 'Model-switch context checks are unavailable' });
+        }
+        const decision = await options.checkModelSwitch({
+          launchTicket,
+          sessionId,
+          ...(isString(agentId) && { agentId }),
+          transcriptPath,
+          fromModel,
+          toModel,
+        });
+        return sendJson(200, decision);
       }
       if (request.method === 'GET' && url.pathname === '/v1/metrics') {
         const now = Date.now();

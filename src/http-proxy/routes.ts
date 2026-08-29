@@ -22,7 +22,7 @@ export function httpProxyModelId(providerId: string, modelId: string): string {
  * shows; the native Claude model picker uses the same string so every surface
  * names a model identically.
  */
-export function httpProxyDisplayName(
+function httpProxyDisplayName(
   model: Pick<LocalProviderModel, 'id' | 'name'>,
   providerName: string,
 ): string {

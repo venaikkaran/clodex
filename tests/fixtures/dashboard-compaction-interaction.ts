@@ -58,11 +58,11 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (path === '/v1/accounts') {
-    return Response.json({ accounts: scenario === 'login' && reloads > 0 ? [{
-      id: 'account-1',
-      providerId: 'openai-oauth',
-      name: 'OpenAI',
-      email: 'dashboard@example.com',
+    return Response.json({ accounts: scenario === 'login' ? [{
+      id: 'account-xai',
+      providerId: 'xai-oauth',
+      name: 'xAI (SuperGrok)',
+      email: 'hidden@example.com',
       selected: true,
     }] : [] });
   }

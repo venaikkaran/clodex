@@ -1,189 +1,161 @@
-# CLODEX — Verification Criteria
+# Clodex 3.3 verification criteria
 
-Acceptance checklist for the clodex fork. A verifier agent checks EVERY criterion and
-records pass/fail with evidence (command output, file:line references) in a findings
-file. A criterion passes only with concrete evidence — reading the code or running the
-command, not assuming. Criteria marked **[E2E]** require live execution; run them via
-real commands (including `claude -p`) but NEVER add them to the automated test suite.
+Use this checklist for the zero-patch Claudex release. Record command output
+and file references for every result. Items marked **[LIVE]** use real provider
+requests and must never be added to the automated test suite.
 
-## A. Branding & packaging
+## A. Package and isolation
 
-- A1. `package.json` name is `@bman654/clodex` (scoped — npm's name-similarity
-  guard rejected unscoped `clodex`; `publishConfig.access: public`), bin exposes
-  exactly `clodex` and `clodex-claude` (see section G).
-- A2. `bun dist/cli.js --help` (fresh `bun run build`) shows clodex branding; no
-  occurrence of `relay-ai`/`relay:` in any user-visible help/banner output.
-- A3. Config home is `~/.clodex/` with `CLODEX_HOME` override; no `RELAY_AI_*` env
-  vars remain in src (grep clean, excluding migration code reading legacy paths).
-- A4. One-time migration: with `CLODEX_HOME` pointing at an empty temp dir and a
-  populated fake legacy `~/.relay-ai`-style dir, first run copies config + auth state.
-  (Test with temp dirs — do not mutate the real `~/.relay-ai`.)
-- A5. Model-id prefix is `clodex:{provider}:{model}` everywhere (routes, MITM
-  matching, aliases, patcher, tests); `grep -rn "relay:" src/ tests/` shows no live
-  model-id prefix usage.
-- A6. Response-model echo preserved: proxy/MITM responses echo the exact model id the
-  client sent (alias or `clodex:` id), covered by a passing regression test.
-- A7. Git history preserved: branch `worktree-clodex` contains the relay-ai history
-  (`git log --oneline | wc -l` is large; no squash/orphan commit).
+- A1. `package.json` is version 3.3.0 and exposes only `clodex` and
+  `clodex-claude` as executable commands.
+- A2. `bun dist/cli.js --help`, after a fresh build, uses Clodex branding and
+  describes the daemon endpoint as the normal Claude transport.
+- A3. Runtime state uses `~/.clodex`, with `CLODEX_HOME` available for an
+  isolated test home.
+- A4. `clodex claude` requires a pristine Claude Code 2.1.251 or newer binary.
+  `CLODEX_CLAUDE_PATH` can pin the private Claudex copy without changing the
+  normal `claude` command. Main and wrapped child processes receive
+  `DISABLE_UPDATES=1`.
+- A5. Model picker settings and generated agents are written only when
+  `CLAUDE_CONFIG_DIR` names the isolated Claudex configuration. The normal
+  `~/.claude` directory is rejected even when inherited explicitly, and is not
+  read or changed by that sync.
+- A6. `src/patcher` and binary patch dependencies are absent. `clodex patch`
+  is a harmless compatibility command that never reads or changes a Claude
+  binary.
+- A7. `bun pm pack --dry-run` contains the built commands, docs, README,
+  license, and package metadata needed at runtime.
 
-## B. Stripping
+## B. Authenticated daemon endpoint
 
-- B1. Deleted (no files, no imports, no dispatch, no help text): UI (`src/ui*`),
-  antigravity (`src/antigravity*`, antigravity oauth), gemini client (`src/gemini*`),
-  codex client (`src/codex*`, codex proxy/app), claude desktop (`src/claude-app.ts`,
-  `src/claude-desktop/`), vertex (`--vertex`, `server/vertex-config.ts`).
-- B2. OpenCode integration gone: no `opencode serve` spawning, no Zen/Go backends, no
-  subscription tiers, no free-models filtering, no opencode import/auth in registry.
-- B3. Non-OpenAI OAuth gone (xai, github, antigravity); `data/xai-oauth-models.ts`
-  deleted. OpenAI OAuth (`oauth/openai.ts`, `responses-websocket.ts`, pkce, callback
-  server, refresh) intact.
-- B4. Only OpenAI providers are configurable/selectable: openai (API key) and openai
-  OAuth. No UI/prompt path offers google/mistral/groq/xai/etc.
-- B5. package.json dependencies: non-OpenAI `@ai-sdk/*` provider packages removed
-  (keep `@ai-sdk/openai`, `ai`, and `@ai-sdk/anthropic` only if imported).
-- B6. Commands `clodex ui`, `clodex gemini`, `clodex codex`, `clodex codex-app`,
-  `clodex chatgpt`, `clodex agy`/`antigravity` are gone: unknown-command error, and
-  absent from help.
-- B7. Stripped modules' tests are deleted, not skipped.
-- B8. No refactor binge: kept core modules (`sdk-adapter.ts`,
-  `oauth/responses-websocket.ts`, `proxy.ts`, `http-proxy/*`, `env.ts`,
-  `context-window.ts`, caching/auto-compaction logic) show only rename/import-pruning
-  diffs vs their relay-ai originals — no structural rewrites. Verify with
-  `git diff <fork-point> -- <file>` spot checks.
+- B1. `clodex daemon install` creates the per-user service. `clodex daemon
+  status` reports the expected version, process, endpoint port, and control
+  socket.
+- B2. `clodex claude` uses the restart-stable daemon endpoint. It does not use
+  the certificate-based proxy used by standalone `clodex server --proxy`.
+- B3. Every Claude launch receives a signed launch ticket. Requests without a
+  valid ticket fail before any provider request is made.
+- B4. Native Claude model names without an explicit built-in remap pass to
+  Anthropic with Claude Code's original authentication and request headers.
+- B5. Only enabled Clodex route ids and aliases are translated. Unknown,
+  disabled, malformed, or stale aliases fail clearly and never fall back to
+  Sol or another model.
+- B6. Translated Anthropic-format routes enforce the configured destination,
+  authentication, redirect, and beta-header rules.
+- B7. A launch ticket pins its provider account, compaction mode, and Fast
+  preference for the parent and inherited child processes.
 
-## C. Preserved functionality
+## C. Models, switching, and child agents
 
-- C1. `bun run typecheck`, `bun run test`, and `bun run build` all pass cleanly
-  with Bun 1.4.0 recorded in `packageManager`.
-- C2. `clodex claude --dry-run` completes a simulated launch (endpoint mode) without
-  writing state.
-- C3. Endpoint mode: `clodex server` starts; `GET /v1/models` (or `/models`) lists the
-  configured OpenAI models with context windows.
-- C4. Proxy mode: `clodex server --proxy` starts the MITM
-  proxy; CA cert + env instructions printed as before.
-- C5. `clodex models` favorites/alias management works against the OpenAI catalog.
-- C6. OAuth WebSocket continuation, prompt-cache key handling, and cache-token mapping
-  code paths are intact (tests from relay-ai for these still present and passing).
-- C7. **[E2E]** With real credentials: start `clodex server` (endpoint mode) and get a
-  successful completion through it from a real OpenAI model via
-  `ANTHROPIC_BASE_URL=http://127.0.0.1:<port> claude -p "reply with exactly: pong"`
-  (model set to a clodex OpenAI model via env/flag). Response arrives, is non-empty,
-  and the response model id echoes the requested id.
-- C8. **[E2E]** Same smoke test through proxy mode if feasible non-interactively
-  (HTTPS_PROXY + NODE_EXTRA_CA_CERTS env pointed at `clodex server --proxy`, then
-  `claude -p` with a `clodex:` model). If Claude Code's OAuth interaction makes this
-  impossible non-interactively, document why and verify the proxy accepts/routes a
-  raw curl request instead.
+- C1. `clodex models` manages enabled routes and aliases. Sol, Terra, and Luna
+  appear in Claude Code's `/model` menu when enabled.
+- C2. The model picker records each route's real context window in the isolated
+  Claude settings. The daemon resolves effort support at the provider route.
+- C3. Unsupported effort defaults to rounding down. The saved
+  `provider-default`, `up`, `down`, and `exact` policies behave as documented.
+- C4. Routing profiles save and restore favorites, aliases, and built-in
+  remaps without replacing provider credentials or session state. Context and
+  effort settings remain independent.
+- C5. The `PreModelSwitch` hook permits a switch only after the current turn
+  and tools complete. It denies a switch while Hybrid publication is pending
+  or when an OpenAI-locked branch targets an incompatible route.
+- C6. Without an explicit built-in remap, native Claude selectors stay on
+  Anthropic. A configured remap uses its exact Clodex route, while fully
+  qualified `claude-*` model ids remain native.
+- C7. Clodex creates only the available `clodex-sol`, `clodex-terra`, and
+  `clodex-luna` agent files. It never overwrites a user-owned file.
+- C8. A Claude parent can run those generated OpenAI agents. A GPT parent can
+  run a standard Claude child. Only each child's visible result returns to its
+  parent.
 
-## D. New features
+## D. Compaction
 
-### Bridge-mode defaults
-- D1. `--endpoint` / `--proxy` flags exist on both `claude` and `server` and select
-  the mode for that run only — they are never auto-persisted (`--http-proxy` is
-  removed entirely; `--proxy` is the only spelling).
-- D2. Persisting requires the explicit `--save-mode` flag together with a mode flag
-  (e.g. `clodex claude --endpoint --save-mode` saves endpoint as the claude default,
-  keys `claudeBridgeMode`/`serverBridgeMode`); `--save-mode` without a mode flag is
-  an error with guidance; `--dry-run` never persists anything. Verify with a temp
-  `CLODEX_HOME`: a bare run after `--endpoint` alone still selects proxy, after
-  `--endpoint --save-mode` selects endpoint.
-- D3. No flag and no saved mode → defaults to **proxy** for both commands; non-TTY
-  does not prompt or hang and gets the same proxy default.
-- D4. Modes are saved independently for `claude` vs `server`.
+- D1. Hybrid is the default. Portable and OpenAI-locked can be selected per
+  launch or as the saved default.
+- D2. A main-thread Hybrid boundary creates a readable Claude summary and an
+  opaque OpenAI checkpoint for the same completed transcript prefix.
+- D3. A Hybrid pair is published only after both halves succeed and are stored
+  durably. A failed half leaves the prior readable context usable.
+- D4. Portable mode uses readable Claude context only and never sends a native
+  OpenAI compaction request.
+- D5. OpenAI-locked mode locks one agent branch only after a native checkpoint
+  succeeds and is durable. A failed checkpoint does not lock it.
+- D6. Native compaction is available to compatible OpenAI OAuth routes,
+  including Sol, Terra, and Luna. Reuse requires the same account and endpoint,
+  plus a matching live compatibility hash. Without a hash, exact model and
+  effort must match.
+- D7. OpenAI opaque state is never sent to Anthropic. Anthropic private
+  reasoning or signatures are never sent to OpenAI.
+- D8. Recovery never replaces conversation content with an empty marker. A
+  pending or damaged Hybrid journal fails closed and preserves the last
+  complete context.
+- D9. Claude children use readable Claude context. Compatible GPT children use
+  native OpenAI state isolated by session and child identity.
+- D10. Automatic thresholds stay below the provider context limit. The
+  emergency `CLODEX_OPENAI_COMPACTION=0` switch disables native compaction.
 
-### `clodex patch`
-- D5. `clodex patch` exists as a first-class command (in help, with its own section).
-- D6. Auto-config: patch map built from clodex config (favorites + aliases), never a
-  hand-maintained model-config.json; context windows resolved from model metadata
-  automatically; unknown-window models warn and default to 200k.
-- D7. Auto-apply: no y/N confirmation, no raw tweakcc output requiring approval;
-  prints a summary of models/aliases/windows patched.
-- D8. Idempotence: second `clodex patch` with unchanged config is a fast no-op that
-  says the binary is already patched.
-- D9. Re-patch: after changing config (e.g. add a favorite/alias), `clodex patch`
-  restores the pristine backup first, then patches fresh (evidence: manifest hash
-  changes, backup file untouched, no double-patch).
-- D10. Pristine per-version backup exists; `clodex patch --restore` restores it.
-- D11. Patch manifest (`~/.clodex/patch-state.json` or similar) records claude
-  version + config hash and drives D8/D9 staleness detection.
-- D12. **[E2E]** Run the real patch against the installed claude binary once: patch
-  applies, `claude --version` still works, patched model names appear (e.g. via
-  `claude -p` with a patched alias as `--model`, or the binary strings contain the
-  alias). Then `clodex patch --restore` returns the binary to pristine (hash matches
-  backup). Leave the user's binary in its ORIGINAL state afterward.
+## E. Daemon, dashboard, and Secondwind
 
-### Launch-time patch check
-- D13. `clodex claude` compares desired patch config vs manifest; if stale/unpatched
-  and TTY, prompts y/N to patch; declining continues the launch.
-- D14. Non-TTY: no prompt, no hang; one-line notice suggesting `clodex patch`;
-  launch proceeds. (Verify by piping stdin/stdout: e.g. `clodex claude --dry-run </dev/null | cat`.)
-- D15. Concurrency: two simultaneous `clodex claude` launches (temp CLODEX_HOME,
-  stale patch state) cannot both run the patcher — lock file with pid + staleness
-  handling; loser skips with notice; no hang, no corrupted binary. Unit-test the lock
-  logic; E2E if practical.
+- E1. Closing the dashboard leaves the daemon running. `clodex start` starts
+  the service without opening the dashboard.
+- E2. The normal dashboard shows five views: Overview, Usage, Diagnostics,
+  Secondwind, and Models. It does not show xAI login or multi-account controls.
+- E3. Root help focuses on Claude and OpenAI. Optional upstream account and
+  xAI commands still parse and work when explicitly invoked.
+- E4. The Models view can stage route, effort, and compaction changes and saves
+  only after confirmation.
+- E5. Secondwind defaults to off. Shadow measures without changing the request.
+  On mode rewrites translated tool output and falls back to the original on an
+  optimizer failure. Native Claude requests always bypass it.
+- E6. Dashboard diagnostics show routing, failures, and native compaction
+  lifecycle without exposing prompts, OAuth tokens, launch tickets, or opaque
+  checkpoint content.
 
-## E. README & docs
+## F. Automated checks
 
-- E1. README is fully rewritten: one-paragraph description first.
-- E2. Attribution: brief note that clodex derives from the original relay-ai project,
-  heavily modified and streamlined for this single use case, full commit history
-  preserved — and nothing more (no relay-ai feature docs, no badges/links beyond at
-  most one to the original repo).
-- E3. "Get started" targets a ChatGPT/Codex-plan OAuth user: install (`bun add --global   clodex`), OAuth login, `clodex models`, `clodex patch`, `clodex claude` — in that
-  order, each with a one-liner.
-- E4. Full CLI reference covers every kept command/flag; no stripped feature is
-  mentioned anywhere in README, docs/, or help text.
-- E5. CHANGELOG retains the hand-written `## [0.1.0]` fork entry.
-- E6. `bun pm pack --dry-run` succeeds and the tarball contains only what's needed
-  (dist, README, LICENSE, package.json — no stripped assets/ui files).
-- E7. `.github/workflows/ci.yml` runs `bun run check:ci` on pull requests and pushes
-  to `main`.
-- E8. Husky v9 runs the full repository checks before local commits.
-- E9. Release-please and tag-triggered publish workflows are absent.
+- F1. `bun run check:ci` passes. This includes type checking, lint, dead-code
+  checks, lockfile checks, the full isolated test suite, and a clean build.
+- F2. Focused routing tests cover native Claude passthrough, explicit OpenAI
+  translation, stale-alias failure, and malformed request rejection.
+- F3. Focused compaction tests cover all three modes, atomic Hybrid publication,
+  compatibility hashes, recovery, and child isolation.
+- F4. Help and dashboard tests prove that optional account and xAI controls are
+  hidden from the normal entry points while the explicit account command still
+  parses.
+- F5. No automated test calls a paid Claude or OpenAI model.
 
-## G. Server discovery & `clodex-claude` wrapper
+## G. User-style smoke tests
 
-- G1. Runtime state file lifecycle: the standalone `clodex server` command in BOTH
-  modes writes `<CLODEX_HOME>/server-runtime.json` with `{mode, port, pid, caPath
-  (proxy mode only, absolute), startedAt}` after a successful start, and removes it
-  on graceful SIGINT/SIGTERM shutdown. The per-session MITM spawned by
-  `clodex claude --proxy` never writes it.
-- G2. Stale detection is reader-side and unit-tested as pure functions:
-  `parseServerRuntimeState` rejects malformed payloads (including proxy-mode state
-  without a caPath); `readLiveServerRuntimeState` returns null for missing files and
-  dead pids (`kill(pid,0)` probe, EPERM counts as alive). A crashed server's leftover
-  file wedges nothing.
-- G3. Wrapper env cases (pure `computeWrapperEnv`, unit-tested): live proxy-mode
-  server → `HTTPS_PROXY`/`HTTP_PROXY` (+ lowercase variants) set to
-  `http://127.0.0.1:<port>`, `NODE_EXTRA_CA_CERTS` = advertised caPath,
-  `ANTHROPIC_BASE_URL` removed; live endpoint-mode server → `ANTHROPIC_BASE_URL` =
-  `http://127.0.0.1:<port>/anthropic` plus a non-empty local `ANTHROPIC_API_KEY`,
-  proxy vars removed; no live server → env returned untouched (clean fallback:
-  claude always launches).
-- G4. Wrapper arg contract: an executable-file first arg is treated as the claude
-  binary path (the `CLAUDE_CODE_PROCESS_WRAPPER` shape) with remaining args passed
-  through; otherwise the binary is discovered like `clodex claude` does
-  (`CLODEX_CLAUDE_PATH` honored) and all args pass through. Child exit code is
-  preserved; stdio is inherited.
-- G5. Packaging: `package.json` bin maps `clodex-claude` → `dist/claude-wrapper.js`;
-  Bun.build emits both entries; `bun pm pack --dry-run` shows `dist/claude-wrapper.js` and
-  `docs/background-agents.md` in the tarball.
-- G6. README Bridge modes section contains two mermaid diagrams matching the code
-  (proxy: clodex:/alias decision, OpenAI via OAuth WebSocket or API-key HTTPS with
-  clodex-managed credentials, passthrough carrying Claude Code's own Anthropic
-  credentials; endpoint: `ANTHROPIC_BASE_URL` + local API key, `/v1/models` catalog
-  fetch feeding the `/model` menu) and ends with the pointer to
-  `docs/background-agents.md`.
-- G7. **[E2E]** With a temp `CLODEX_HOME`: start `clodex server --proxy` — the
-  runtime file appears with the real port and caPath and disappears on SIGINT.
-  Run `clodex-claude` against a fake env-dumping claude script in both invocation
-  shapes and verify all three env cases of G3 plus the stale-pid fallback.
+Run these with a separate `CLODEX_HOME`, `CLAUDE_CONFIG_DIR`, daemon port, and
+private Claude binary. Do not restart or modify the production daemon.
 
-## F. Meta
+- G1. **[LIVE]** Start on Fable, resume the same thread on Sol, then resume it
+  on Fable. Each answer must see the earlier visible messages.
+- G2. **[LIVE]** From a Claude parent, run `clodex-sol` and verify that the child
+  reaches OpenAI and returns its visible answer.
+- G3. **[LIVE]** From a Sol parent, run a Fable child and verify that the child
+  reaches Anthropic and returns its visible answer.
+- G4. **[LIVE]** Run one direct Terra request and verify the OpenAI route.
+- G5. **[LIVE]** Confirm from sanitized daemon logs and local connection data
+  that Claude requests go to Anthropic and Sol/Terra/Luna requests go to
+  OpenAI. Do not infer routing from model text alone.
+- G6. Open the candidate dashboard, inspect all five normal views, close it,
+  and verify that the candidate daemon remains running.
+- G7. **[LIVE, PENDING]** From one Claude parent, start one tiny native Claude
+  child and one tiny `clodex-sol` child in parallel. Verify both exact short
+  replies, both provider routes in sanitized logs, and both results returning to
+  the parent. This low-cost parallel check has not been run for this candidate.
+- G8. Do not force a paid compaction by flooding the context window unless the
+  user separately approves that cost. Automated tests provide the normal
+  compaction release gate.
 
-- F1. No `claude -p`/E2E invocations exist inside `tests/` or any Bun test file.
-- F2. CLODEX-BRIEF.md's "Prime directive" was honored — the verifier's spot-check
-  diffs (B8) found no gratuitous rewrites.
-- F3. All work is committed on `worktree-clodex` with a clean `git status`. `dist/`
-  is NOT tracked (gitignored); it is rebuilt by `prepublishOnly`.
-- F4. CI workflow YAML files parse successfully.
+## H. Cleanup and release
+
+- H1. Stop the candidate daemon and remove temporary candidate credentials and
+  test state after recording evidence.
+- H2. Keep the previous private Claude binary and Clodex package available for
+  rollback.
+- H3. Do not promote the launcher or restart the production daemon while an old
+  private Claude session is still active.
+- H4. Run `git diff --check` and `git status`. Commit only intended release
+  files, update the roadmap/report, and push the tested branch before merging.

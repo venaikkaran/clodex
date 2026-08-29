@@ -6,6 +6,7 @@ import {
   getDaemonControlSocketPath,
   getDaemonLaunchAgentPath,
   getLogsPath,
+  getResponsesCheckpointsPath,
 } from '../config/paths.js';
 import { VERSION } from '../constants.js';
 import {
@@ -13,7 +14,6 @@ import {
   loadHttpProxyRoutes,
 } from '../http-proxy/index.js';
 import { startHttpProxy, type HttpProxyHandle } from '../http-proxy/server.js';
-import { ensureHttpProxyCaBundle } from '../http-proxy/ca.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import {
@@ -56,6 +56,9 @@ import {
 } from '../observability/diagnostic-log-mode.js';
 import { resolveCompactionMode } from '../compaction-mode.js';
 import { withRegistryWriteLock } from '../registry/lock.js';
+import { createModelSwitchGuard } from './model-switch-guard.js';
+import { applyClodexClaudeConfigDir } from '../runtime/claude-isolation.js';
+import { readClaudeEffortLevel } from '../runtime/claude-settings.js';
 
 interface DaemonStatusResponse {
   running: boolean;
@@ -91,7 +94,7 @@ export function resolveDaemonPort(
 export function daemonHelpText(): string {
   return `${pc.bold('clodex daemon')} v${VERSION}
 Manage one persistent per-user Clodex process. The daemon owns the shared
-selective proxy, OpenAI WebSocket pools, compaction checkpoints, metrics, and
+authenticated endpoint, OpenAI WebSocket pools, compaction checkpoints, metrics, and
 session diagnostics.
 
 ${pc.bold('Usage:')}
@@ -357,13 +360,14 @@ export async function restartDaemonIfRunning(
 function formatStatus(status: DaemonStatusResponse): string {
   const ws = status.websocket;
   return [
-    `${pc.green('●')} clodex ${status.version} ready (pid ${status.pid}, proxy ${status.port})`,
+    `${pc.green('●')} clodex ${status.version} ready (pid ${status.pid}, endpoint ${status.port})`,
     `  uptime: ${Math.floor(status.uptimeSeconds / 60)}m · active sessions: ${status.activeSessions}`,
     `  WebSockets: ${ws.total} total · ${ws.inFlight} in-flight · ${ws.established} established · ${ws.nursery} nursery · ${ws.isolated} isolated`,
   ].join('\n');
 }
 
 async function runDaemonProcess(): Promise<number> {
+  applyClodexClaudeConfigDir(process.env);
   const previous = readDaemonRuntimeState();
   if (previous && isPidAlive(previous.pid) && previous.pid !== process.pid) {
     console.error(`Clodex daemon is already running (pid ${previous.pid})`);
@@ -457,34 +461,29 @@ async function runDaemonProcess(): Promise<number> {
         }),
       ),
       compactionModeForLaunchTicket: ticket => accounts.compactionModeForTicket(ticket),
+      endpointMode: true,
       shouldLogWebSocketDiagnostic: event => shouldWriteDiagnosticEvent(
         activeDiagnosticLogMode,
         event,
       ),
     });
-    endpoint.caCertPath = ensureHttpProxyCaBundle(
-      endpoint.caCertPath,
-      process.env['NODE_EXTRA_CA_CERTS'],
-    );
     let updateNativeCompactionCapability: ((capable: boolean) => void) | undefined;
     runtime = createDaemonRuntimeState({
       pid: process.pid,
       bunPath: process.execPath,
       cliPath: process.argv[1] ?? '',
       ready: false,
-      mode: 'proxy',
+      mode: 'endpoint',
       port: endpoint.port,
-      caPath: endpoint.caCertPath,
       controlSocketPath: getDaemonControlSocketPath(),
       version: VERSION,
       builtinModelOverrides,
     });
     writeDaemonRuntimeState(runtime);
     registerServerRuntimeState({
-      mode: 'proxy',
+      mode: 'endpoint',
       port: endpoint.port,
       pid: process.pid,
-      caPath: endpoint.caCertPath,
       builtinModelOverrides,
       startedAt: runtime.startedAt,
     });
@@ -495,10 +494,9 @@ async function runDaemonProcess(): Promise<number> {
         runtime = { ...runtime, builtinModelOverrides: overrides };
         writeDaemonRuntimeState(runtime);
         registerServerRuntimeState({
-          mode: 'proxy',
+          mode: 'endpoint',
           port: runtime.port,
           pid: runtime.pid,
-          caPath: runtime.caPath,
           builtinModelOverrides: overrides,
           startedAt: runtime.startedAt,
         });
@@ -526,6 +524,17 @@ async function runDaemonProcess(): Promise<number> {
       }),
       compactionMode: startupCompactionMode,
       setCompactionMode: mode => savePreferences({ compactionMode: mode }),
+      checkModelSwitch: createModelSwitchGuard({
+        compactionModeForTicket: ticket => accounts.compactionModeForTicket(ticket),
+        resolveNativeCompactionIdentity: (modelId, launchTicket) => (
+          endpoint!.resolveNativeCompactionIdentity(
+            modelId,
+            launchTicket,
+            readClaudeEffortLevel(process.env),
+          )
+        ),
+        checkpointsDirectory: getResponsesCheckpointsPath(),
+      }),
       requestRestart,
       requestStop: requestShutdown,
     });
@@ -541,7 +550,7 @@ async function runDaemonProcess(): Promise<number> {
       reason: 'persistent daemon',
     });
     console.log(
-      `Clodex daemon ready (pid ${process.pid}, proxy ${endpoint.port})`,
+      `Clodex daemon ready (pid ${process.pid}, endpoint ${endpoint.port})`,
     );
     await shutdown;
   } catch (error) {
@@ -568,7 +577,7 @@ export async function runDaemonCommand(args: string[], cliPath: string): Promise
     try {
       const runtime = await ensureDaemonRunning(cliPath);
       console.log(
-        `${pc.green('●')} Clodex daemon ready (pid ${runtime.pid}, proxy ${runtime.port})`,
+        `${pc.green('●')} Clodex daemon ready (pid ${runtime.pid}, endpoint ${runtime.port})`,
       );
       return 0;
     } catch (error) {

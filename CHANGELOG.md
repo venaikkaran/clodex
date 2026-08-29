@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.3.0 (2026-08-28)
+
+- Run a pristine private Claude Code 2.1.251 or newer client. The user's normal
+  Claude installation and settings remain separate. Require a stable private
+  binary pin instead of silently falling back to the normal `claude` command,
+  and disable self-updates in private Claude processes.
+- Replace binary patching with supported Claude settings, generated agent
+  files, and a restart-stable authenticated local endpoint. Keep those files
+  synchronized after CLI, profile, and dashboard catalog changes.
+- Keep unremapped native Claude names on Anthropic while exposing explicit
+  OpenAI aliases for Sol, Terra, and Luna in the model picker and child agents.
+- Make Hybrid the default compaction mode. Each main-thread compact boundary
+  publishes a readable Claude summary and opaque OpenAI checkpoint for the same
+  prefix. Portable and OpenAI-locked modes remain selectable.
+- Use live OpenAI compatibility metadata for native checkpoint reuse, and fail
+  without discarding readable context when opaque state is unavailable.
+- Keep favorites, explicit aliases, and validated built-in remaps in routing
+  profiles. Stale remap targets fail closed, and effort fallback now defaults
+  to rounding down.
+- Keep the daemon as the background engine, the dashboard as an optional
+  control panel, and Secondwind installed but off by default.
+- The full automated gate and paid Fable/Sol/Terra routing, switching, child
+  agent, daemon, and dashboard smoke tests pass. A paid live compaction was not
+  forced because filling the context window would be expensive.
+
 ## 3.2.0 (2026-08-27)
 
 - Update the isolated client to Claude Code 2.1.250.

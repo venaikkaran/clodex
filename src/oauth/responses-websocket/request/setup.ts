@@ -1,4 +1,8 @@
-import { CODEX_RESPONSES_WEBSOCKETS_BETA } from '../../../constants.js';
+import {
+  CODEX_BETA_FEATURES_HEADER,
+  CODEX_REMOTE_COMPACTION_FEATURE,
+  CODEX_RESPONSES_WEBSOCKETS_BETA,
+} from '../../../constants.js';
 import { isObject } from '../../../runtime/type-guards.js';
 import type {
   JsonObject,
@@ -75,6 +79,17 @@ function deleteHeader(headers: HeaderRecord, name: string): void {
   if (key) delete headers[key];
 }
 
+function ensureHeaderToken(headers: HeaderRecord, name: string, token: string): void {
+  const key = Object.keys(headers).find(candidate => candidate.toLowerCase() === name);
+  const values = (key ? headers[key] ?? '' : '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean);
+  if (!values.includes(token)) values.push(token);
+  if (key && key !== name) delete headers[key];
+  headers[name] = values.join(',');
+}
+
 export function prepareResponsesRequest(
   wsUrl: string,
   init: RequestInit | undefined,
@@ -83,6 +98,7 @@ export function prepareResponsesRequest(
 ) {
   const headers = toHeaderRecord(init?.headers);
   headers['OpenAI-Beta'] = CODEX_RESPONSES_WEBSOCKETS_BETA;
+  ensureHeaderToken(headers, CODEX_BETA_FEATURES_HEADER, CODEX_REMOTE_COMPACTION_FEATURE);
 
   let payload: JsonObject;
   try {

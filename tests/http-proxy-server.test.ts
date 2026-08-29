@@ -756,7 +756,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     });
 
     try {
-      const body = Buffer.from('{\n  "model" : "claude-sonnet-4-6",\n  "messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"private-image-data"}},{"type":"text","text":"identify this Sonnet request"}]}],\n  "stream":true\n}\n');
+      const body = Buffer.from('{\n  "model" : "claude-sonnet-4-6",\n  "messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"private-image-data"}},{"type":"text","text":"identify this Sonnet request"}]}],\n  "stream":true\n}\n');
       const secure = await connectMitm(proxy.port, certificates.caCert);
       let rawResponse = '';
       secure.on('data', chunk => { rawResponse += chunk.toString(); });
@@ -1247,7 +1247,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       const body = JSON.stringify({
         model: 'claude-haiku-4-5',
         system: [{ type: 'text', text: 'Generate a concise title for this Claude Code session.' }],
-        messages: [{ role: 'user', content: [{ type: 'tool_result', content: 'private tool output' }] }],
+        messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_test', content: 'private tool output' }] }],
         stream: true,
       });
       const secure = await connectMitm(proxy.port, certificates.caCert);
@@ -1574,7 +1574,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         statusCode: 200,
       }));
 
-      const aliasBody = JSON.stringify({ model: 'llama', messages: [], stream: true });
+      const aliasBody = JSON.stringify({ model: 'LLaMa', messages: [], stream: true });
       const aliasSocket = await connectMitm(proxy.port, certificates.caCert);
       aliasSocket.resume();
       aliasSocket.write([
@@ -1593,17 +1593,17 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       // The alias name reaches the adapter unrewritten: the adapter resolves it
       // via its own modelAliases and echoes it back as the response model id.
       expect(JSON.parse(adapterBody)).toMatchObject({
-        model: 'llama',
+        model: 'LLaMa',
         messages: [],
       });
       const aliasEntries = (await readFlushedLog(inferenceLogPath)).trim().split('\n').map(line => JSON.parse(line));
-      expect(aliasEntries.find(entry => !entry.event && entry.modelId === 'llama')).toMatchObject({
+      expect(aliasEntries.find(entry => !entry.event && entry.modelId === 'LLaMa')).toMatchObject({
         provider: 'groq',
         route: 'translated',
       });
 
       const normalizedRouteBody = JSON.stringify({
-        model: 'clodex:groq:llama-3.3-70b[1M]',
+        model: 'CLODEX:groq:llama-3.3-70b[1M]',
         messages: [],
         stream: true,
       });
@@ -1614,9 +1614,9 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         normalizedRouteBody,
       );
       expect(normalizedRouteResponse).toContain('200 OK');
-      expect(JSON.parse(adapterBody).model).toBe('clodex:groq:llama-3.3-70b[1M]');
+      expect(JSON.parse(adapterBody).model).toBe('CLODEX:groq:llama-3.3-70b[1M]');
 
-      const compressedRouteBody = JSON.stringify({ model: 'llama', messages: [], stream: true });
+      const compressedRouteBody = JSON.stringify({ model: 'LLAMA', messages: [], stream: true });
       const compressedRouteResponse = await requestMitm(
         proxy.port,
         certificates.caCert,
@@ -1625,12 +1625,12 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         { 'Content-Encoding': 'gzip' },
       );
       expect(compressedRouteResponse).toContain('200 OK');
-      expect(JSON.parse(adapterBody).model).toBe('llama');
+      expect(JSON.parse(adapterBody).model).toBe('LLAMA');
 
       const rejectedCases = [
         { model: 'clodex:groq:typo', path: '/v1/messages' },
-        { model: 'LLaMa', path: '/v1/messages' },
-        { model: 'LLAMA', path: '/v1/messages' },
+        { model: 'CLODEX:groq:typo', path: '/v1/messages' },
+        { model: 'CLODEX:GROQ:LLAMA-3.3-70b', path: '/v1/messages' },
         { model: 'orbit', path: '/v1/messages' },
         { model: 'missing-route', path: '/v1/messages' },
         { model: 'missing-route[1m]', path: '/v1/messages' },

@@ -89,8 +89,6 @@ bun run build
 bun run test
 bun run typecheck
 bun run dev
-
-bun test tests/patcher.test.ts
 ```
 
 Development and the published CLI require **Bun 1.4.0 or newer**. CI uses Bun
@@ -131,6 +129,10 @@ Much of clodex can't be covered by the automated suite, because it involves laun
 Claude Code against a real provider. The tests cover pure functions; interactive launch
 flows and real-provider behavior are verified by hand.
 
+Real-provider smoke tests spend paid model requests. Do not imply that they ran
+unless you actually ran them. Record the exact model, route direction, and result;
+otherwise state that paid smoke tests remain outstanding.
+
 If your change touches a launch path, please say in the PR description what you exercised
 manually. Useful commands:
 
@@ -150,10 +152,13 @@ real `~/.clodex`.
 - **Never publish locally.** Publication is a maintainer action.
 - **Never hardcode a version string.** `package.json` is the single source of truth.
 - **Never add `claude -p` end-to-end tests to the automated suite.** They're manual only.
+- **Never modify the private Claude Code executable.** Integrate through supported
+  settings, agent files, and the local endpoint.
 - **Don't restructure `src/oauth/responses-websocket.ts`.** The OAuth WebSocket
   continuation logic took extensive real-world testing. Surgical changes only.
-- **Don't touch `~/.claude/settings.json`** from clodex code, and never mutate a legacy
-  `~/.relay-ai` directory.
+- **Don't touch the user's normal `~/.claude` directory.** Claudex may write only
+  inside the isolated `CLAUDE_CONFIG_DIR`. Never mutate a legacy `~/.relay-ai`
+  directory.
 
 ## Review
 

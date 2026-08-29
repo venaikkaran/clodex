@@ -10,7 +10,7 @@
 //      claude binary to exec.
 //   2. Direct terminal use: `clodex-claude [args...]` — the claude binary is
 //      discovered the same way `clodex claude` discovers it
-//      (CLODEX_CLAUDE_PATH override, config override, PATH, fallbacks).
+//      (an explicit private override or the stable private binary pin).
 //
 // With a live proxy-mode server: HTTPS_PROXY/HTTP_PROXY + NODE_EXTRA_CA_CERTS
 // point at it and ANTHROPIC_BASE_URL is removed (claude keeps its own
@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { findClaudeBinary } from './runtime/launch.js';
+import { applyClodexClaudeLaunchEnv } from './runtime/claude-isolation.js';
 import { waitForTcpListenerCandidate } from './transport/listener-ready.js';
 import {
   orderWrapperServerCandidates,
@@ -209,9 +210,10 @@ async function main(): Promise<void> {
       process.exit(1);
     }
   }
-  const wrapperBaseEnv = attachedCompactionMode
+  const wrapperBaseEnv: NodeJS.ProcessEnv = attachedCompactionMode
     ? { ...process.env, CLODEX_COMPACTION_MODE: attachedCompactionMode }
-    : process.env;
+    : { ...process.env };
+  applyClodexClaudeLaunchEnv(wrapperBaseEnv);
   const env = computeWrapperEnv(wrapperBaseEnv, state, launchTicket);
 
   execIntoClaude(claudePath!, claudeArgs, env);

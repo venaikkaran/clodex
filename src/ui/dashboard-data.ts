@@ -149,7 +149,7 @@ export interface DashboardPanelSnapshot {
 const PERIODS: UsagePeriod[] = ['day', 'last7', 'last30'];
 const CHART_WIDTH = 56;
 const CHART_HEIGHT = 6;
-export const VIEW_SWITCH_HINT = 'Press 1–6 to switch views';
+export const VIEW_SWITCH_HINT = 'Press a number key to switch views';
 export const COMPACTION_MODE_OPTIONS = [
   {
     mode: 'hybrid',
@@ -260,21 +260,17 @@ function compactionInput(detail: DiagnosticRecord | undefined): number | undefin
 }
 
 export function diagnosticLines(diagnostic: Diagnostic): string[] {
-  const detail = diagnostic.detail;
-  const outcome = diagnosticText(detail, 'outcome');
-  const stage = diagnosticNumber(detail, 'stage');
-  const lifecycle = diagnostic.kind === 'ws_compaction'
-    ? `compaction ${outcome ?? 'event'}${stage ? ` · stage ${stage}` : ''}`
-    : diagnostic.kind;
-  const header = `${new Date(diagnostic.timestamp).toLocaleString()} · ${lifecycle}`
-    + (diagnostic.statusCode ? ` · HTTP ${diagnostic.statusCode}` : '')
-    + (diagnostic.code ? ` · ${diagnostic.code}` : '');
+  const header = `${new Date(diagnostic.timestamp).toLocaleString()} · ${diagnosticHeadline(diagnostic)}`;
   const lines = [header];
-  if (diagnostic.threadName || diagnostic.sessionId) {
-    lines.push(`thread ${diagnostic.threadName ?? 'untitled'} · ${diagnostic.sessionId ?? diagnostic.sessionHash}`);
-  }
+  const session = diagnostic.sessionId ?? diagnostic.sessionHash;
+  const identity = [
+    diagnostic.threadName ? `title ${diagnostic.threadName}` : undefined,
+    session ? `session ${session}` : undefined,
+  ].filter((value): value is string => Boolean(value));
+  if (identity.length) lines.push(identity.join(' · '));
   if (diagnostic.kind !== 'ws_compaction') return lines;
 
+  const detail = diagnostic.detail;
   const input = compactionInput(detail);
   const output = diagnosticNumber(detail, 'outputTokens');
   const result = diagnosticNumber(detail, 'estimatedRebasedTokens');
@@ -296,6 +292,26 @@ export function diagnosticLines(diagnostic: Diagnostic): string[] {
   ].filter((value): value is string => Boolean(value));
   if (context.length) lines.push(context.join(' · '));
   return lines;
+}
+
+export function diagnosticOverviewLine(diagnostic: Diagnostic): string {
+  const line = `${new Date(diagnostic.timestamp).toLocaleTimeString()} · ${diagnosticHeadline(diagnostic)}`;
+  if (diagnostic.kind !== 'ws_compaction') return line;
+  const sessionId = diagnostic.sessionId ?? diagnostic.sessionHash;
+  const identity = diagnostic.threadName ?? sessionId?.slice(0, 8);
+  return identity ? `${line} · session ${identity}` : line;
+}
+
+export function diagnosticHeadline(diagnostic: Diagnostic): string {
+  const outcome = diagnosticText(diagnostic.detail, 'outcome');
+  const stage = diagnosticNumber(diagnostic.detail, 'stage');
+  const lifecycle = diagnostic.kind === 'ws_compaction'
+    ? `compaction ${outcome === 'completed' ? 'finished' : outcome ?? 'event'}`
+      + (stage === undefined ? '' : ` · stage ${stage}`)
+    : diagnostic.kind;
+  return lifecycle
+    + (diagnostic.statusCode ? ` · HTTP ${diagnostic.statusCode}` : '')
+    + (diagnostic.code ? ` · ${diagnostic.code}` : '');
 }
 
 function formatDiagnosticDuration(durationMs: number): string {

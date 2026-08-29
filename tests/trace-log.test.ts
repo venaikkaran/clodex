@@ -60,6 +60,31 @@ describe('trace log redaction', () => {
   });
 
   it.each([
+    [
+      '{"headers":{"x-clodex-launch-ticket":"signed.ticket"}}',
+      '{"headers":{"x-clodex-launch-ticket":"[REDACTED]"}}',
+    ],
+    [
+      '{"env":{"CLODEX_LAUNCH_TICKET":"signed.ticket"}}',
+      '{"env":{"CLODEX_LAUNCH_TICKET":"[REDACTED]"}}',
+    ],
+    [
+      'x-clodex-launch-ticket: signed.ticket',
+      'x-clodex-launch-ticket: [REDACTED]',
+    ],
+    [
+      "CLODEX_LAUNCH_TICKET='signed.ticket'",
+      "CLODEX_LAUNCH_TICKET='[REDACTED]'",
+    ],
+    [
+      'X-CloDeX-LaUnCh-TiCkEt: signed.ticket; clodex_launch_ticket=signed.ticket',
+      'X-CloDeX-LaUnCh-TiCkEt: [REDACTED]; clodex_launch_ticket=[REDACTED]',
+    ],
+  ])('redacts launch tickets from raw trace lines', (line, expected) => {
+    expect(redactTraceLine(line)).toBe(expected);
+  });
+
+  it.each([
     ['x-auth', 'x-auth-secret'],
     ['authentication', 'authentication-secret'],
     ['x-auth-key', 'x-auth-key-secret'],
@@ -143,6 +168,8 @@ describe('inference request log', () => {
           ' Authentication ': 'private-spaced-authentication',
           ' X-Auth-Key ': 'private-spaced-x-auth-key',
           ' XApiKey ': 'private-spaced-xapikey',
+          'x-clodex-launch-ticket': 'private-launch-ticket',
+          ' X-Clodex-Diagnostic ': 'private-local-header',
           'x-claude-code-session-id': '927b8642-15d2-4535-ab27-1430ae54c4aa',
           'user-agent': 'claude-cli/1.2.3',
         },
@@ -174,6 +201,8 @@ describe('inference request log', () => {
           ' authentication ': '[REDACTED]',
           ' x-auth-key ': '[REDACTED]',
           ' xapikey ': '[REDACTED]',
+          'x-clodex-launch-ticket': '[REDACTED]',
+          ' x-clodex-diagnostic ': '[REDACTED]',
           'x-claude-code-session-id': '927b8642-15d2-4535-ab27-1430ae54c4aa',
           'user-agent': 'claude-cli/1.2.3',
         },
@@ -188,6 +217,8 @@ describe('inference request log', () => {
         },
       });
       expect(raw).not.toContain('private-token');
+      expect(raw).not.toContain('private-launch-ticket');
+      expect(raw).not.toContain('private-local-header');
       expect(raw).not.toContain('private-api-key');
       expect(raw).not.toContain('private-cookie');
       expect(raw).not.toContain('private-x-auth');

@@ -28,12 +28,10 @@ async function runDashboardKeys(
   for (const key of keys) {
     const offset = stdout.length;
     await child.stdin.write(key);
-    if (key === '6') {
+    if (key === '5') {
       await waitForRender('Press e to choose the next policy.', offset);
     } else if (key === '3') {
-      await waitForRender('No managed accounts.', offset);
-    } else if (key === 'o' && scenario === 'login') {
-      await waitForRender('dashboard@example.com', offset);
+      await waitForRender('Recent diagnostics', offset);
     } else if (key === 'h' || key === 'p' || key === 'l') {
       pendingMode = key === 'h' ? 'hybrid' : key === 'p' ? 'portable' : 'openai-locked';
       await waitForRender('Confirm compaction mode change', offset);
@@ -48,6 +46,8 @@ async function runDashboardKeys(
     } else if (pendingMode) {
       await waitForRender('Compaction mode change cancelled.', offset);
       pendingMode = undefined;
+    } else {
+      await Bun.sleep(25);
     }
   }
   await child.stdin.write('q');
@@ -58,6 +58,11 @@ async function runDashboardKeys(
     stdoutDrain,
   ]);
   expect(exitCode).toBe(0);
+  if (scenario === 'login') {
+    expect(stdout).not.toContain('SuperGrok');
+    expect(stdout).not.toContain('login xAI');
+    expect(stdout).not.toContain('Accounts and subscription limits');
+  }
   const result = stderr.match(/DASHBOARD_RESULT (\{.*\})/s)?.[1];
   if (!result) throw new Error(`Dashboard fixture did not return a result: ${stderr}`);
   // SAFETY: The fixture emits this exact JSON object from typed local state.
@@ -67,7 +72,7 @@ async function runDashboardKeys(
 describe('dashboard compaction keyboard controls', () => {
   it('stages h, p, and l, then saves only after Enter', async () => {
     const result = await runDashboardKeys([
-      '6',
+      '5',
       'p', 'x',
       'p', '\r',
       'l', '\r',
@@ -81,7 +86,7 @@ describe('dashboard compaction keyboard controls', () => {
   });
 
   it('keeps the current mode after an API failure', async () => {
-    const result = await runDashboardKeys(['6', 'l', '\r'], 'failure');
+    const result = await runDashboardKeys(['5', 'l', '\r'], 'failure');
 
     expect(result).toEqual({
       mode: 'hybrid',
@@ -89,9 +94,9 @@ describe('dashboard compaction keyboard controls', () => {
     });
   });
 
-  it('reloads the daemon after dashboard OAuth login', async () => {
+  it('does not expose account login in the normal dashboard views', async () => {
     const result = await runDashboardKeys(['3', 'o'], 'login');
 
-    expect(result).toMatchObject({ reloads: 1, logins: 1 });
+    expect(result).toMatchObject({ reloads: 0, logins: 0 });
   });
 });

@@ -156,15 +156,11 @@ describe('resolveCatalogModelAliases', () => {
       [alias],
       () => aliasTargetRoute,
       [exactCatalogRoute, aliasTargetRoute],
-    )).toEqual([
-      {
-        name: 'claude-sonnet-4',
-        savedName: 'CLAUDE-SONNET-4',
-        sourceNames: ['CLAUDE-SONNET-4'],
-        routeId: 'anthropic-other__model-a',
-        unavailableReason: 'conflicts with a catalog model id',
-      },
-    ]);
+    )).toEqual([{
+      name: 'claude-sonnet-4',
+      savedName: 'CLAUDE-SONNET-4',
+      unavailableReason: 'native Claude name always routes to Anthropic',
+    }]);
   });
 
   it('rejects malformed array elements before resolving catalog routes', () => {

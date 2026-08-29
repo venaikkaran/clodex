@@ -65,6 +65,10 @@ export interface ResponsesWebSocketDiagnosticContext {
   estimatedInputTokens?: number;
   claudeCompactionRequest?: boolean;
   forceCompaction?: boolean;
+  /** Internal bridge for atomically pairing a native checkpoint with a readable summary. */
+  onCompactionCheckpoint?: (checkpoint: HydratedCompactionCheckpoint) => void;
+  /** Build a native checkpoint without publishing it before its readable half commits. */
+  stageCompactionCheckpoint?: boolean;
 }
 
 export const diagnosticContext = new AsyncLocalStorage<ResponsesWebSocketDiagnosticContext>();
@@ -124,6 +128,10 @@ export interface RequestContext {
   claudeCompactionRequest?: boolean;
   /** Portable summary anchor inherited by a continuation of compacted state. */
   claudeCompactionSummaryHash?: string;
+  onCompactionCheckpoint?: (checkpoint: HydratedCompactionCheckpoint) => void;
+  stageCompactionCheckpoint?: boolean;
+  /** Do not release the completion event until the paired checkpoint is durable. */
+  requireDurableCompactionCheckpoint?: boolean;
   claudeAgentId?: string;
   promptFieldHashes: Record<string, string>;
   instructionsSnapshot?: string;

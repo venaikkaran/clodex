@@ -41,7 +41,7 @@ export default defineConfig({
     'no-dupe-else-if': 'error',
     'no-else-return': ['error', { allowElseIf: false }],
     'no-lone-blocks': 'error',
-    // Clodex uses ordered retry, stream, patch, and filesystem loops where
+    // Clodex uses ordered retry, stream, and filesystem loops where
     // concurrent iteration would change behavior.
     'no-await-in-loop': 'off',
     'no-unreachable': 'error',

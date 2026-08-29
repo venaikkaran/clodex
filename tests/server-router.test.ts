@@ -1,5 +1,5 @@
 import { importActual } from './bun-import-actual.js';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'bun:test';
 import { APICallError } from 'ai';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -220,6 +220,23 @@ async function closeHandle(handle: ServerHandle | { close: () => Promise<void> }
   await handle.close();
 }
 
+function rawGet(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', headers }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 afterEach(async () => {
   asMocked(createLanguageModel).mockClear();
   asMocked(resolveProviderCredential).mockReset();
@@ -237,6 +254,36 @@ afterEach(async () => {
     const handle = handles.pop();
     if (handle) await closeHandle(handle);
   }
+});
+
+describe('server router loopback guards', () => {
+  it('blocks rebound Host and unsafe Origin headers before health', async () => {
+    const server = await startTestServer();
+    const localHost = `127.0.0.1:${server.port}`;
+    expect((await rawGet(server.port, '/health', { Host: localHost })).status).toBe(200);
+    expect((await rawGet(server.port, '/health', { Host: 'attacker.example' })).status).toBe(403);
+    for (const origin of ['null', 'not a url', 'https://attacker.example']) {
+      const response = await rawGet(server.port, '/health', { Host: localHost, Origin: origin });
+      expect(response.status, origin).toBe(403);
+    }
+  });
+
+  it('allows loopback and native app origins', async () => {
+    const server = await startTestServer();
+    const host = `127.0.0.1:${server.port}`;
+    for (const origin of [`http://127.0.0.1:${server.port}`, 'app://claude-desktop']) {
+      expect((await rawGet(server.port, '/health', { Host: host, Origin: origin })).status, origin).toBe(200);
+    }
+  });
+
+  it('keeps password-protected LAN mode available', async () => {
+    const server = await startTestServer({ host: '0.0.0.0', serverPassword: 'secret' });
+    const response = await rawGet(server.port, '/models', {
+      Host: 'clodex-box.local',
+      'x-api-key': 'secret',
+    });
+    expect(response.status).toBe(200);
+  });
 });
 
 it('logs inference routing metadata without request content', async () => {
@@ -761,6 +808,33 @@ it('logs inference routing metadata without request content', async () => {
     expect(await response.json()).toMatchObject({
       error: { message: expect.stringContaining('No SDK provider') },
     });
+  });
+
+  it('rejects unsupported translated system blocks before SDK dispatch', async () => {
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([{
+        ...model('translated-system', 'openai', 'go'),
+        npm: '@ai-sdk/openai-compatible',
+        apiBaseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'provider-key',
+      }]),
+    });
+
+    const response = await fetch(`${server.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'anthropic-go__translated-system',
+        system: [{ type: 'future_system_block', text: 'future instruction' }],
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { message: 'Invalid Anthropic request body' },
+    });
+    expect(generateAnthropicResponse).not.toHaveBeenCalled();
   });
 
   it('enables endpoint native compaction only for a wrapper capability', async () => {

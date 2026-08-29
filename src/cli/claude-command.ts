@@ -1,5 +1,6 @@
 import pc from 'picocolors';
 import * as p from '@clack/prompts';
+import { spawnSync } from 'node:child_process';
 import { findClaudeBinary, launchClaude } from '../runtime/launch.js';
 import { loadPreferences, recordLaunchSelection, savePreferences } from '../config/config.js';
 import {
@@ -17,7 +18,6 @@ import {
   type LoadedHttpProxyRoutes,
 } from '../http-proxy/index.js';
 import { httpProxyModelId } from '../http-proxy/routes.js';
-import { runLaunchPatchCheck } from '../patcher/index.js';
 import { ensureDaemonRunning } from '../daemon/index.js';
 import { daemonControlRequest } from '../daemon/control-client.js';
 import { computeWrapperEnv } from '../runtime/wrapper-env.js';
@@ -29,6 +29,13 @@ import {
   applyClaudeCompactionModeEnv,
   syncClaudeModelPickerSettings,
 } from '../runtime/claude-settings.js';
+import { syncClaudeNativeAgents } from '../runtime/claude-agents.js';
+import {
+  applyClodexClaudeLaunchEnv,
+  applyClodexClaudeConfigDir,
+  defaultClodexClaudeBinaryPath,
+} from '../runtime/claude-isolation.js';
+import { PRE_MODEL_SWITCH_HOOK_COMMAND } from '../runtime/model-switch-hook.js';
 import type { ParsedArgs, UserPreferences } from '../types.js';
 
 interface LaunchAttachRequest {
@@ -40,6 +47,44 @@ interface LaunchAttachRequest {
 interface ExplicitLaunchTarget {
   providerId: string;
   modelId: string;
+}
+
+const MINIMUM_CLAUDE_CODE_VERSION = { major: 2, minor: 1, patch: 251 } as const;
+
+export interface ClaudeCodeVersion {
+  major: number;
+  minor: number;
+  patch: number;
+  display: string;
+}
+
+export function parseClaudeCodeVersion(output: string): ClaudeCodeVersion | undefined {
+  const match = /^\s*(\d+)\.(\d+)\.(\d+)(?:[-+\s(]|$)/.exec(output);
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (![major, minor, patch].every(Number.isSafeInteger)) return undefined;
+  return { major, minor, patch, display: `${major}.${minor}.${patch}` };
+}
+
+export function supportsClaudexModelSwitchHook(version: ClaudeCodeVersion): boolean {
+  const minimum = MINIMUM_CLAUDE_CODE_VERSION;
+  return version.major > minimum.major
+    || (version.major === minimum.major && version.minor > minimum.minor)
+    || (version.major === minimum.major
+      && version.minor === minimum.minor
+      && version.patch >= minimum.patch);
+}
+
+function installedClaudeCodeVersion(path: string): ClaudeCodeVersion | undefined {
+  const result = spawnSync(path, ['--version'], {
+    encoding: 'utf8',
+    env: applyClodexClaudeLaunchEnv({ ...process.env }),
+    timeout: 10_000,
+  });
+  if (result.error || result.status !== 0) return undefined;
+  return parseClaudeCodeVersion(`${result.stdout}\n${result.stderr}`);
 }
 
 export type DaemonLaunchResolution =
@@ -189,6 +234,7 @@ async function runClaudeDaemonEndpointCommand(
   claudeArgs: string[],
   agentStdout: boolean,
   runtimePaths: CliRuntimePaths,
+  claudePath: string,
 ): Promise<number> {
   const resolution = await loadDaemonLaunchResolution(parsed, claudeArgs);
   if ('error' in resolution) {
@@ -243,6 +289,7 @@ async function runClaudeDaemonEndpointCommand(
     );
   }
   const childEnv = computeWrapperEnv(process.env, runtime, launchTicket);
+  applyClodexClaudeConfigDir(childEnv);
   if (parsed.fast) childEnv['CLODEX_CLAUDE_FAST_DEFAULT'] = '1';
   childEnv['CLODEX_COMPACTION_MODE'] = compactionMode;
   childEnv['CLODEX_REQUIRE_SERVER'] = '1';
@@ -250,7 +297,7 @@ async function runClaudeDaemonEndpointCommand(
   applyClaudeCompactionModeEnv(childEnv, resolution.loaded.routes, compactionMode);
   if (!agentStdout) {
     p.log.info(
-      `Using ${resolution.launchModel} through the shared Clodex daemon proxy on port ${runtime.port}.`,
+      `Using ${resolution.launchModel} through the shared Clodex daemon endpoint on port ${runtime.port}.`,
     );
   }
   const debugLogPath = parsed.trace
@@ -260,15 +307,21 @@ async function runClaudeDaemonEndpointCommand(
   try {
     syncClaudeModelPickerSettings(resolution.loaded.routes, resolution.loaded.aliases, {
       env: childEnv,
+      modelSwitchHook: {
+        command: process.execPath,
+        args: [runtimePaths.cliPath, PRE_MODEL_SWITCH_HOOK_COMMAND],
+      },
     });
+    syncClaudeNativeAgents(resolution.loaded.routes, resolution.loaded.aliases, childEnv);
   } catch (error) {
-    p.log.error(`Could not update the isolated Claude model picker: ${error instanceof Error ? error.message : String(error)}`);
+    p.log.error(`Could not update the isolated Claude configuration: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
   }
   const exitCode = await launchClaude(
     childEnv,
     requestedClaudeModel(claudeArgs) ? undefined : resolution.launchModel,
     [...traceArgs, ...claudeArgs],
+    claudePath,
   );
   if (debugLogPath) printTraceLog(debugLogPath);
   return exitCode;
@@ -281,11 +334,26 @@ export async function runClaudeCommand(
   const claudeArgs = normalizeClaudeAgentArgs(parsed.claudeArgs);
   const agentStdout = wantsCleanAgentStdout('claude', claudeArgs);
 
-  if (!findClaudeBinary()) {
-    console.error(pc.red('\nError: claude binary not found on PATH.\n'));
-    console.error('Install Claude Code:');
-    console.error('  bun add --global @anthropic-ai/claude-code\n');
+  const claudePath = findClaudeBinary();
+  if (!claudePath) {
+    console.error(pc.red('\nError: private Claude Code binary not found.\n'));
+    console.error('Clodex deliberately does not use the normal claude command. Expected:');
+    console.error(`  ${defaultClodexClaudeBinaryPath()}`);
+    console.error('Set CLODEX_CLAUDE_PATH to a separately installed Claude Code 2.1.251 or newer binary.\n');
     return 1;
+  }
+  if (!parsed.dryRun) {
+    const version = installedClaudeCodeVersion(claudePath);
+    if (!version) {
+      p.log.error(`Could not verify the Claude Code version at ${claudePath}. Claudex requires 2.1.251 or newer.`);
+      return 1;
+    }
+    if (!supportsClaudexModelSwitchHook(version)) {
+      p.log.error(
+        `Claudex requires Claude Code 2.1.251 or newer for safe model switching. Found ${version.display} at ${claudePath}.`,
+      );
+      return 1;
+    }
   }
   if (parsed.bridgeMode === 'proxy') {
     p.log.error('clodex claude uses one persistent endpoint; --proxy is only available to clodex server.');
@@ -295,7 +363,11 @@ export async function runClaudeCommand(
     savePreferences({ claudeBridgeMode: 'endpoint' });
   }
 
-  const patchReady = await runLaunchPatchCheck({ agentStdout, dryRun: parsed.dryRun });
-  if (!patchReady) return 1;
-  return runClaudeDaemonEndpointCommand(parsed, claudeArgs, agentStdout, runtimePaths);
+  return runClaudeDaemonEndpointCommand(
+    parsed,
+    claudeArgs,
+    agentStdout,
+    runtimePaths,
+    claudePath,
+  );
 }

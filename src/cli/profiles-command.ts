@@ -44,9 +44,7 @@ function normalizeBuiltinOverrides<Value>(value: Value): BuiltinModelOverrides |
   if (!isRecord(value)) return null;
   const overrides: BuiltinModelOverrides = {};
   for (const [alias, target] of Object.entries(value)) {
-    if (!isBuiltinAliasName(alias)
-      || !isString(target)
-      || !target.trim()) return null;
+    if (!isBuiltinAliasName(alias) || !isString(target) || !target.trim()) return null;
     overrides[alias] = target.trim();
   }
   return overrides;

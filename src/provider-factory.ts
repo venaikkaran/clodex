@@ -968,14 +968,14 @@ export function getReasoningCapabilities(
 }
 
 /**
- * Capabilities safe to advertise through the patched client's native effort UI.
+ * Capabilities safe to advertise through Claude Code's native effort UI.
  *
  * Provider capabilities describe accepted Clodex inputs, including values that
  * a provider adapter may approximate on the wire. Native client metadata must
  * be stricter: every advertised level must emit a distinct provider option so
  * the selected effort cannot silently collapse onto another choice.
  */
-export function getPatchReasoningCapabilities(
+export function getClientReasoningCapabilities(
   npm: string,
   modelId: string,
   metadata?: ReasoningMetadata,

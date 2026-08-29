@@ -372,7 +372,8 @@ describe('mixed-provider selective routing', () => {
         role: 'user',
         content: 'This session is being continued from a previous conversation that ran out of context. '
           + 'The summary below covers the earlier portion of the conversation.\n\n'
-          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint '
+          + '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb. Continue from the attached native context.</summary>',
       }])).resolves.toMatchObject({
         statusCode: 409,
         body: expect.stringContaining('can only continue on a compatible OpenAI route'),
@@ -381,13 +382,15 @@ describe('mixed-provider selective routing', () => {
         role: 'user',
         content: 'This session is being continued from a previous conversation that ran out of context. '
           + 'The summary below covers the earlier portion of the conversation.\n\n'
-          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint '
+          + '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb. Continue from the attached native context.</summary>',
       }])).resolves.toMatchObject({ statusCode: 409 });
       await expect(send('malformed-sol', [{
         role: 'user',
         content: 'This session is being continued from a previous conversation that ran out of context. '
           + 'The summary below covers the earlier portion of the conversation.\n\n'
-          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint test.</summary>',
+          + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint '
+          + '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb. Continue from the attached native context.</summary>',
       }])).resolves.toMatchObject({ statusCode: 409 });
       await expect(send('claude-future-unknown')).resolves.toMatchObject({ statusCode: 200 });
 

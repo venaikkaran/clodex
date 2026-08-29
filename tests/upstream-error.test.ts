@@ -110,6 +110,50 @@ describe('sdkUpstreamErrorDetails retry-after extraction', () => {
     expect(details?.retryAfterSeconds).toBe(60);
   });
 
+  it('omits an oversized plan reset instead of reporting the 60s throttle cap', () => {
+    const details = sdkUpstreamErrorDetails(apiCallError({
+      statusCode: 429,
+      responseBody: JSON.stringify({
+        error: {
+          type: 'usage_limit_reached',
+          message: 'Weekly usage limit reached',
+          retry_after_seconds: 21_600,
+        },
+      }),
+    }));
+    expect(details).toMatchObject({ statusCode: 429, isRetryable: true, planUsageLimit: true });
+    expect(details?.retryAfterSeconds).toBeUndefined();
+  });
+
+  it('finds serialized plan-limit codes and maps a generic server status to 429', () => {
+    const error = apiCallError({
+      statusCode: 500,
+      responseBody: JSON.stringify({
+        error: {
+          code: 'usage_limit_reached',
+          message: 'Plan allowance exhausted',
+        },
+      }),
+      responseHeaders: { 'retry-after': '21600' },
+    });
+    expect(sdkUpstreamErrorDetails(error)).toMatchObject({
+      statusCode: 429,
+      isRetryable: true,
+      planUsageLimit: true,
+    });
+    expect(sdkUpstreamErrorDetails(error)?.retryAfterSeconds).toBeUndefined();
+    expect(formatUpstreamError(error)).toContain('HTTP 429');
+  });
+
+  it('keeps a short plan reset and caps an ordinary throttle', () => {
+    const shortPlan = apiCallError({
+      statusCode: 429,
+      data: { error: { type: 'usage_limit_reached', message: 'plan limit', retry_after_seconds: 30 } },
+    });
+    expect(sdkUpstreamErrorDetails(shortPlan)?.retryAfterSeconds).toBe(30);
+    expect(sdkUpstreamErrorDetails(rateLimitFrame('slow down; retry after 3600s'))?.retryAfterSeconds).toBe(60);
+  });
+
   it('carries no backoff hint on non-rate-limit failures', () => {
     const details = sdkUpstreamErrorDetails(apiCallError({
       statusCode: 500,

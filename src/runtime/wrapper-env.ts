@@ -138,12 +138,6 @@ export function addGatewayNoProxyBypass(env: NodeJS.ProcessEnv, gatewayUrl: stri
   env['no_proxy'] = value;
 }
 
-/**
- * Any non-empty key satisfies the local endpoint gateway (`isAuthorized`
- * accepts everything when no server password is set, i.e. local listen mode).
- */
-export const LOCAL_GATEWAY_API_KEY = 'clodex-local';
-
 export function wrapperRequiresServer(env: NodeJS.ProcessEnv): boolean {
   return env[REQUIRE_SERVER_ENV] === '1';
 }
@@ -199,18 +193,17 @@ export function computeWrapperEnv(
     return env;
   }
 
-  // Endpoint gateway: all traffic goes to the local Anthropic-format gateway.
-  env['ANTHROPIC_BASE_URL'] = `http://127.0.0.1:${state.port}/anthropic`;
+  // Endpoint gateway: only Claude's Anthropic API requests use the daemon.
+  // Keep Claude's own subscription credentials intact; the signed launch
+  // ticket authenticates this local hop independently.
+  env['ANTHROPIC_BASE_URL'] = `http://127.0.0.1:${state.port}`;
   addGatewayNoProxyBypass(env, env['ANTHROPIC_BASE_URL']);
   const ticket = launchTicket ?? env[LAUNCH_TICKET_ENV];
   if (ticket) {
     env[LAUNCH_TICKET_ENV] = ticket;
-    const currentKey = env['ANTHROPIC_API_KEY']?.trim();
-    const localToken = currentKey?.split('.', 1)[0] || LOCAL_GATEWAY_API_KEY;
-    env['ANTHROPIC_API_KEY'] = localToken;
     setAnthropicCustomHeader(env, LAUNCH_TICKET_HEADER, ticket);
   } else {
-    env['ANTHROPIC_API_KEY'] ||= LOCAL_GATEWAY_API_KEY;
+    delete env[LAUNCH_TICKET_ENV];
     setAnthropicCustomHeader(env, LAUNCH_TICKET_HEADER, undefined);
   }
   applyBuiltinModelOverridesWithProvenance(env, state.builtinModelOverrides, baseEnv);

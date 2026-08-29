@@ -251,6 +251,52 @@ describe('Responses checkpoint store', () => {
       .toBeUndefined();
   });
 
+  it('replaces only the directly continued locked lineage after the new checkpoint is durable', () => {
+    const directory = storeDirectory('checkpoint-locked-lineage');
+    const key = '7'.repeat(64);
+    const sibling = checkpoint(key, randomUUID(), 1, 'locked');
+    let current = checkpoint(key, randomUUID(), 2, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, sibling, 2, 2).ok).toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, current, 2, 2).ok).toBe(true);
+
+    for (let index = 3; index <= 20; index += 1) {
+      const next = checkpoint(key, randomUUID(), index, 'locked');
+      expect(saveStoredResponsesCheckpoint(
+        directory,
+        next,
+        2,
+        2,
+        current.lineageKey,
+      )).toEqual({ ok: true, retention: 'locked', evicted: 0 });
+      expect(loadStoredResponsesCheckpoint(directory, key, current.lineageKey)).toBeUndefined();
+      current = next;
+    }
+
+    const restarted = loadStoredResponsesCheckpoints(directory, 21, 1);
+    expect(restarted).toHaveLength(2);
+    expect(restarted.map(value => value.lineageKey).toSorted()).toEqual([
+      sibling.lineageKey,
+      current.lineageKey,
+    ].toSorted());
+  });
+
+  it('keeps the prior locked lineage when its replacement is rejected', () => {
+    const directory = storeDirectory('checkpoint-locked-replacement-failure');
+    const key = '8'.repeat(64);
+    const prior = checkpoint(key, randomUUID(), 1, 'locked');
+    expect(saveStoredResponsesCheckpoint(directory, prior, 1, 1).ok).toBe(true);
+    const invalid = {
+      ...checkpoint(key, randomUUID(), 2, 'locked'),
+      markerId: randomUUID(),
+    };
+
+    expect(saveStoredResponsesCheckpoint(directory, invalid, 1, 1, prior.lineageKey))
+      .toEqual({ ok: false, reason: 'invalid' });
+    expect(loadStoredResponsesCheckpoint(directory, key, prior.lineageKey))
+      .toMatchObject({ markerId: prior.markerId });
+    expect(listStoredResponsesCheckpointFiles(directory, 3, 1)).toHaveLength(1);
+  });
+
   it('rejects checkpoints whose embedded identity differs from the filename', () => {
     const directory = storeDirectory('checkpoint-renamed');
     const value = checkpoint('6'.repeat(64));
