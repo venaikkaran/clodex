@@ -1,5 +1,11 @@
 # Native OpenAI/Codex compaction
 
+> **Current branch status (2026-08-28):** Native compaction is not release
+> ready. Live Hybrid and OpenAI-locked `/compact` requests reached the ChatGPT
+> OAuth backend, but the cold/manual `/responses/compact` fallback returned
+> HTTP 404. Portable compaction passed. The candidate must not be promoted until
+> the OAuth path matches current Codex behavior and the live tests pass.
+
 OpenAI native compaction is a Responses API feature. It is not a prompt that
 asks a model to summarize a chat.
 

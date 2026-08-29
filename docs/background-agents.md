@@ -137,9 +137,9 @@ branch. Claude Code's own nesting and concurrency limits still apply.
 
 Clodex does not patch the stock Workflow runner or raise its timeouts, token
 budgets, or agent caps. Long silent Workflow behavior was not live-validated on
-the pristine 2.1.251 candidate. The live smoke covered one normal named child in
-each provider direction. Prefer named Agent children for that tested behavior;
-the low-cost two-child parallel smoke remains pending.
+the pristine 2.1.251 candidate. Live smoke covered both parent directions and a
+Fable plus Sol two-child parallel run. Candidate-daemon-only network capture
+proved that the Claude child reached Anthropic and the Sol child reached OpenAI.
 
 See [native compaction](native-codex-compaction.md) for hybrid, portable, and
 OpenAI-locked behavior.

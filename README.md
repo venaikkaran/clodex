@@ -186,6 +186,12 @@ Clodex therefore offers three modes for each new launch:
 | `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
 | `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
+> **Release blocker (2026-08-28):** Portable mode passed a live `/compact`,
+> restart, and cross-provider resume. Hybrid and OpenAI-locked live `/compact`
+> requests reached the ChatGPT OAuth backend but its `/responses/compact` route
+> returned HTTP 404. Do not promote this branch until the OAuth transport is
+> aligned with current Codex remote compaction and both modes pass again.
+
 Choose a mode for one launch with:
 
 ```bash

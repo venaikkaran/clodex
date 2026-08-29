@@ -147,9 +147,12 @@ private Claude binary. Do not restart or modify the production daemon.
   the parent. The candidate returned `PARALLEL_FABLE_OK` and
   `PARALLEL_SOL_OK`; sanitized logs recorded concurrent Anthropic and OpenAI
   completions.
-- G8. Do not force a paid compaction by flooding the context window unless the
-  user separately approves that cost. Automated tests provide the normal
-  compaction release gate.
+- G8. **[LIVE, FAILED 2026-08-28]** A low-cost manual `/compact` did not require
+  flooding the context window. Portable passed across provider switch, daemon
+  restart, and resume. Hybrid and OpenAI-locked both reached the ChatGPT OAuth
+  backend but `/responses/compact` returned HTTP 404, so no native checkpoint
+  was stored. This blocks release. Full-window automatic compaction remains an
+  automated test because forcing it live is unnecessarily expensive.
 
 ## H. Cleanup and release
 
