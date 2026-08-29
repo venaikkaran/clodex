@@ -990,7 +990,7 @@ const COMPACT_TEXT_ONLY_END = 'REMINDER: Do NOT call any tools. Respond with pla
 export function isClaudeCodeCompactRequest(body: AnthropicRequest): boolean {
   if (body.diagnostics !== undefined) return false;
 
-  const finalMessage = body.messages.at(-1);
+  const finalMessage = body.messages.findLast(message => message.role !== 'system');
   if (!finalMessage || finalMessage.role !== 'user') return false;
   const text = isString(finalMessage.content)
     ? finalMessage.content

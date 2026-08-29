@@ -1384,6 +1384,13 @@ describe('translateRequest effort and cache policy', () => {
     expect(isClaudeCodeStructuredOutputCompactRequest(compactBody)).toBe(true);
     expect(isClaudeCodeCompactRequest(genericCompactBody)).toBe(true);
     expect(isClaudeCodeStructuredOutputCompactRequest(genericCompactBody)).toBe(false);
+    expect(isClaudeCodeCompactRequest({
+      ...compactBody,
+      messages: [
+        ...compactBody.messages,
+        { role: 'system', content: '<system-reminder>current context</system-reminder>' },
+      ],
+    })).toBe(true);
     expect(compact.tools && Object.keys(compact.tools)).toEqual(['Read', 'StructuredOutput']);
     expect(compact.toolChoice).toBe('none');
     expect(compact.providerOptions?.openai).toMatchObject({
