@@ -40,10 +40,9 @@ const checkpointStoreNextScanAt = new Map<string, number>();
 const CHECKPOINT_STORE_RESCAN_INTERVAL_MS = 5_000;
 const MAX_COMPACTION_CHECKPOINTS_PER_PARTITION = 16;
 const MAX_HYDRATED_DURABLE_CHECKPOINTS = 8;
-// 64 global records is only four fully branched Claude sessions. Workflow-heavy
-// use reaches that while sessions are still active, so a restart can lose the
-// only canonical rebase. The seven-day TTL remains the primary retention bound.
-const MAX_COMPACTION_CHECKPOINTS = 256;
+// Cache and transcript-addressable locked checkpoints have independent caps.
+// A lock is never evicted because its Claude transcript marker needs it.
+const MAX_COMPACTION_CHECKPOINTS_PER_RETENTION = 256;
 let nextConnectionDebugId = 1;
 let nextLineageDebugId = 1;
 
@@ -129,10 +128,11 @@ function upsertCompactionCheckpoint(
   const cache = partition.filter(candidate => candidate.retention === 'cache');
   compactionCheckpoints.set(
     checkpoint.key,
-    [...locked, ...cache.slice(0, Math.max(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION - locked.length))],
+    [...locked, ...cache.slice(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION)],
   );
 
-  while (checkpointEntries().length > MAX_COMPACTION_CHECKPOINTS) {
+  while (checkpointEntries().filter(candidate => candidate.retention === 'cache').length
+    > MAX_COMPACTION_CHECKPOINTS_PER_RETENTION) {
     const oldest = checkpointEntries()
       .filter(candidate => candidate.retention === 'cache')
       .toSorted((left, right) => left.lastUsedAt - right.lastUsedAt)[0];
@@ -214,7 +214,6 @@ export type PersistCompactionCheckpointResult = SaveStoredResponsesCheckpointRes
 export function persistCompactionCheckpoint(
   checkpoint: HydratedCompactionCheckpoint,
   debug: (message: string) => void,
-  supersededLineageKey?: string,
 ): PersistCompactionCheckpointResult {
   if (!checkpoint.checkpointStoreDir) {
     if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
@@ -238,8 +237,8 @@ export function persistCompactionCheckpoint(
         claudeCompactionSummaryHash: checkpoint.claudeCompactionSummaryHash,
         promptFieldHashes: checkpoint.promptFieldHashes,
         lastUsedAt: checkpoint.lastUsedAt,
-    }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION, MAX_COMPACTION_CHECKPOINTS,
-    supersededLineageKey);
+    }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION,
+    MAX_COMPACTION_CHECKPOINTS_PER_RETENTION);
     if (!persisted.ok) {
       debug(`compact checkpoint persistence refused: ${persisted.reason}`);
       if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
@@ -247,12 +246,6 @@ export function persistCompactionCheckpoint(
     }
     // Keep only a small hot set. Older durable payloads are hydrated after
     // their lightweight lineage metadata matches.
-    if (supersededLineageKey !== undefined) {
-      const partition = (compactionCheckpoints.get(checkpoint.key) ?? [])
-        .filter(candidate => candidate.lineageKey !== supersededLineageKey);
-      if (partition.length) compactionCheckpoints.set(checkpoint.key, partition);
-      else compactionCheckpoints.delete(checkpoint.key);
-    }
     upsertCompactionCheckpoint(checkpoint);
     return persisted;
   } catch (error) {

@@ -229,7 +229,7 @@ describe('Responses checkpoint store', () => {
     expect(readdirSync(directory)).toEqual([]);
   });
 
-  it('evicts cache entries before locks and refuses a new lock when locked quota is full', () => {
+  it('caps cache and locked checkpoints separately', () => {
     const directory = storeDirectory('checkpoint-locked-quota');
     const key = 'a'.repeat(64);
     const firstLock = checkpoint(key, randomUUID(), 1, 'locked');
@@ -237,11 +237,11 @@ describe('Responses checkpoint store', () => {
     expect(saveStoredResponsesCheckpoint(directory, checkpoint(key, randomUUID(), 2), 2, 2).ok)
       .toBe(true);
     expect(saveStoredResponsesCheckpoint(directory, checkpoint(key, randomUUID(), 3), 2, 2))
-      .toEqual({ ok: true, retention: 'cache', evicted: 1 });
+      .toEqual({ ok: true, retention: 'cache', evicted: 0 });
 
     const secondLock = checkpoint(key, randomUUID(), 4, 'locked');
     expect(saveStoredResponsesCheckpoint(directory, secondLock, 2, 2))
-      .toEqual({ ok: true, retention: 'locked', evicted: 1 });
+      .toEqual({ ok: true, retention: 'locked', evicted: 0 });
     const refused = checkpoint(key, randomUUID(), 5, 'locked');
     expect(saveStoredResponsesCheckpoint(directory, refused, 2, 2))
       .toEqual({ ok: false, reason: 'quota-full' });
@@ -249,52 +249,52 @@ describe('Responses checkpoint store', () => {
       .toMatchObject({ markerId: firstLock.markerId });
     expect(loadStoredResponsesCheckpoint(directory, refused.checkpointKey, refused.lineageKey))
       .toBeUndefined();
+    expect(listStoredResponsesCheckpointFiles(directory, 6, 1)).toHaveLength(4);
   });
 
-  it('replaces only the directly continued locked lineage after the new checkpoint is durable', () => {
+  it('retains every transcript-addressable locked lineage across restart', () => {
     const directory = storeDirectory('checkpoint-locked-lineage');
     const key = '7'.repeat(64);
     const sibling = checkpoint(key, randomUUID(), 1, 'locked');
-    let current = checkpoint(key, randomUUID(), 2, 'locked');
-    expect(saveStoredResponsesCheckpoint(directory, sibling, 2, 2).ok).toBe(true);
-    expect(saveStoredResponsesCheckpoint(directory, current, 2, 2).ok).toBe(true);
+    const linear = Array.from({ length: 18 }, (_, index) => (
+      checkpoint(key, randomUUID(), index + 2, 'locked')
+    ));
+    expect(saveStoredResponsesCheckpoint(directory, sibling, 16, 256).ok).toBe(true);
 
-    for (let index = 3; index <= 20; index += 1) {
-      const next = checkpoint(key, randomUUID(), index, 'locked');
-      expect(saveStoredResponsesCheckpoint(
-        directory,
-        next,
-        2,
-        2,
-        current.lineageKey,
-      )).toEqual({ ok: true, retention: 'locked', evicted: 0 });
-      expect(loadStoredResponsesCheckpoint(directory, key, current.lineageKey)).toBeUndefined();
-      current = next;
+    for (const value of linear) {
+      expect(saveStoredResponsesCheckpoint(directory, value, 16, 256))
+        .toEqual({ ok: true, retention: 'locked', evicted: 0 });
     }
 
     const restarted = loadStoredResponsesCheckpoints(directory, 21, 1);
-    expect(restarted).toHaveLength(2);
+    expect(restarted).toHaveLength(19);
     expect(restarted.map(value => value.lineageKey).toSorted()).toEqual([
       sibling.lineageKey,
-      current.lineageKey,
+      ...linear.map(value => value.lineageKey),
     ].toSorted());
   });
 
-  it('keeps the prior locked lineage when its replacement is rejected', () => {
-    const directory = storeDirectory('checkpoint-locked-replacement-failure');
+  it('refuses the 257th lock without deleting any addressable checkpoint', () => {
+    const directory = storeDirectory('checkpoint-locked-capacity');
     const key = '8'.repeat(64);
-    const prior = checkpoint(key, randomUUID(), 1, 'locked');
-    expect(saveStoredResponsesCheckpoint(directory, prior, 1, 1).ok).toBe(true);
-    const invalid = {
-      ...checkpoint(key, randomUUID(), 2, 'locked'),
-      markerId: randomUUID(),
-    };
+    const retained = Array.from({ length: 256 }, (_, index) => (
+      checkpoint(key, randomUUID(), index + 1, 'locked')
+    ));
+    for (const value of retained) {
+      expect(saveStoredResponsesCheckpoint(directory, value, 16, 256).ok).toBe(true);
+    }
+    const refused = checkpoint(key, randomUUID(), 257, 'locked');
 
-    expect(saveStoredResponsesCheckpoint(directory, invalid, 1, 1, prior.lineageKey))
-      .toEqual({ ok: false, reason: 'invalid' });
-    expect(loadStoredResponsesCheckpoint(directory, key, prior.lineageKey))
-      .toMatchObject({ markerId: prior.markerId });
-    expect(listStoredResponsesCheckpointFiles(directory, 3, 1)).toHaveLength(1);
+    expect(saveStoredResponsesCheckpoint(directory, refused, 16, 256))
+      .toEqual({ ok: false, reason: 'quota-full' });
+    expect(listStoredResponsesCheckpointFiles(directory, 258, 1)).toHaveLength(256);
+    expect(loadStoredResponsesCheckpoint(directory, key, retained[0]!.lineageKey))
+      .toMatchObject({ markerId: retained[0]!.markerId });
+    expect(loadStoredResponsesCheckpoint(directory, key, retained[128]!.lineageKey))
+      .toMatchObject({ markerId: retained[128]!.markerId });
+    expect(loadStoredResponsesCheckpoint(directory, key, retained[255]!.lineageKey))
+      .toMatchObject({ markerId: retained[255]!.markerId });
+    expect(loadStoredResponsesCheckpoint(directory, key, refused.lineageKey)).toBeUndefined();
   });
 
   it('rejects checkpoints whose embedded identity differs from the filename', () => {

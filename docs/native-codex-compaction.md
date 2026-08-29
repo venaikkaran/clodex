@@ -169,9 +169,10 @@ OpenAI state. A paired record binds both halves to the same transcript cursor.
   expiry and is never silently evicted.
 - Hybrid store version 5 keeps at most 16 synchronized pairs per partition and
   removes the oldest pair only after a newer complete pair is durable.
-- Native store version 4 separates cache and locked files and allows at most 16
-  checkpoints per partition and 256 total. If locked entries fill a quota, a
-  new locked compact fails instead of deleting an old one.
+- Native store version 4 separates cache and locked files. Cache checkpoints
+  are limited to 16 per partition and 256 total. Locked checkpoints have their
+  own 256-entry global limit, so repeated compaction does not evict an older
+  transcript marker. The 257th lock fails instead of deleting an old one.
 - Valid version 3 native files are migrated conservatively; invalid or
   unscoped old state is not reused.
 

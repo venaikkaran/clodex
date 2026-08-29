@@ -474,9 +474,12 @@ function pruneCaches(
       evicted += 1;
     }
   };
-  const partition = retained.filter(file => file.checkpointKey === checkpointKey);
+  const partition = retained.filter(file => (
+    file.retention === 'cache' && file.checkpointKey === checkpointKey
+  ));
   prune(partition, partition.length - maxPerPartition);
-  prune(retained, retained.length - maxTotal);
+  const cache = retained.filter(file => file.retention === 'cache');
+  prune(cache, cache.length - maxTotal);
   return evicted;
 }
 
@@ -491,14 +494,12 @@ export function saveStoredResponsesCheckpoint(
   checkpoint: StoredResponsesCheckpoint,
   maxPerPartition: number,
   maxTotal: number,
-  supersededLineageKey?: string,
 ): SaveStoredResponsesCheckpointResult;
 export function saveStoredResponsesCheckpoint(
   directory: string,
   checkpoint: StoredResponsesCheckpoint | LegacyStoredResponsesCheckpoint,
   maxPerPartition: number,
   maxTotal: number,
-  supersededLineageKey?: string,
 ): SaveStoredResponsesCheckpointResult | boolean {
   const legacyResult = checkpoint.version === LEGACY_STORE_VERSION;
   const finish = (result: SaveStoredResponsesCheckpointResult): SaveStoredResponsesCheckpointResult | boolean => (
@@ -509,11 +510,7 @@ export function saveStoredResponsesCheckpoint(
     || !Number.isSafeInteger(maxPerPartition)
     || maxPerPartition < 1
     || !Number.isSafeInteger(maxTotal)
-    || maxTotal < 1
-    || (supersededLineageKey !== undefined
-      && (normalized.retention !== 'locked'
-        || !UUID_PATTERN.test(supersededLineageKey)
-        || supersededLineageKey === normalized.lineageKey))) {
+    || maxTotal < 1) {
     return finish({ ok: false, reason: 'invalid' });
   }
   const serialized = `${JSON.stringify(normalized)}\n`;
@@ -536,12 +533,8 @@ export function saveStoredResponsesCheckpoint(
     ));
     const locked = files.filter(file => file.retention === 'locked');
     const lockedInPartition = locked.filter(file => file.checkpointKey === normalized.checkpointKey);
-    const replacesLocked = supersededLineageKey !== undefined && lockedInPartition.some(file => (
-      file.lineageKey === supersededLineageKey
-    ));
     if (!alreadyLocked
-      && (locked.length - Number(replacesLocked) >= maxTotal
-        || lockedInPartition.length - Number(replacesLocked) >= maxPerPartition)) {
+      && (locked.length >= maxTotal || lockedInPartition.length >= maxTotal)) {
       return finish({ ok: false, reason: 'quota-full' });
     }
   }
@@ -553,13 +546,6 @@ export function saveStoredResponsesCheckpoint(
     normalized.lineageKey,
   );
   writeCheckpoint(path, serialized);
-  if (supersededLineageKey !== undefined) {
-    deleteStoredResponsesCheckpoint(
-      directory,
-      normalized.checkpointKey,
-      supersededLineageKey,
-    );
-  }
   if (normalized.retention === 'locked') {
     rmSync(checkpointPath(directory, 'cache', normalized.checkpointKey, normalized.lineageKey), {
       force: true,

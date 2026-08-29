@@ -230,17 +230,6 @@ function claudeCompactionCheckpoint(options: {
   };
 }
 
-function directlyContinuedLockedLineage(
-  plan: ReturnType<typeof planResponsesSessionHead>,
-): string | undefined {
-  if (plan.selectedMatch && plan.selected?.checkpointRetention === 'locked') {
-    return plan.selected.lineageKey;
-  }
-  return plan.checkpointMatch && plan.selectedCheckpoint?.retention === 'locked'
-    ? plan.selectedCheckpoint.lineageKey
-    : undefined;
-}
-
 /**
  * Build a fetch transport backed by persistent, session-aware Responses sockets.
  * Each returned Response still represents exactly one AI SDK request.
@@ -321,7 +310,6 @@ export function createResponsesWebSocketFetch(
       claudeAgentId: diagnosticCorrelation?.claudeAgentId,
       hydrateCheckpoint: hydrateCompactionCheckpoint,
     });
-    const supersededLockedLineageKey = directlyContinuedLockedLineage(headPlan);
     const {
       preparedConversation,
       diagnosticEntry,
@@ -1207,11 +1195,7 @@ export function createResponsesWebSocketFetch(
           compactionUsage,
         );
       }
-      const checkpointDurable = persistCompactionCheckpoint(
-        checkpoint,
-        debug,
-        supersededLockedLineageKey,
-      );
+      const checkpointDurable = persistCompactionCheckpoint(checkpoint, debug);
       if (!checkpointDurable.ok) {
         emitDiagnostic(options, {
           event: 'ws_compaction',

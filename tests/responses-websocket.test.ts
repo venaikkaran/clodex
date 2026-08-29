@@ -2147,7 +2147,7 @@ beforeEach(() => {
       { accountId },
       '',
     )!;
-    for (let index = 0; index < 16; index += 1) {
+    for (let index = 0; index < 256; index += 1) {
       const markerId = randomUUID();
       const summary = syntheticClaudeCompactionSummary(markerId);
       const assistant = syntheticAssistantMessage(`msg_quota_${index}`, summary);
@@ -2205,7 +2205,7 @@ beforeEach(() => {
     });
     expect(compactFetch).toHaveBeenCalledOnce();
     expect(fakeSockets).toHaveLength(0);
-    expect(readdirSync(checkpointStoreDir)).toHaveLength(16);
+    expect(readdirSync(checkpointStoreDir)).toHaveLength(256);
     expect(readdirSync(checkpointStoreDir).every(name => name.startsWith('v4-l-'))).toBe(true);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
@@ -2733,7 +2733,7 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
-  it('replaces a linear locked checkpoint across repeated manual compactions and restart', async () => {
+  it('retains old, middle, and current markers across repeated manual compactions and restart', async () => {
     const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-locked-linear-'));
     let compactCall = 0;
     const compactFetch = vi.fn(async () => new Response(JSON.stringify({
@@ -2763,6 +2763,7 @@ beforeEach(() => {
       role: 'user',
       content: [{ type: 'input_text', text: 'Original task.' }],
     }];
+    const compactedHistories: JsonValue[][] = [];
 
     for (let index = 1; index <= 18; index += 1) {
       const response = await withResponsesWebSocketDiagnosticContext(
@@ -2785,13 +2786,36 @@ beforeEach(() => {
           text: `${continuationPrefix}Summary:\n${summary.slice(9, -10)}\n${continuationSuffix}`,
         }],
       }];
+      compactedHistories.push(history);
       if (index === 9) resetResponsesWebSocketConnectionsForTests();
     }
 
     expect(compactFetch).toHaveBeenCalledTimes(18);
     expect(readdirSync(checkpointStoreDir).filter(name => name.startsWith('v4-l-')))
-      .toHaveLength(1);
-    expect(fakeSockets).toHaveLength(0);
+      .toHaveLength(18);
+
+    for (const index of [0, 8, 17]) {
+      resetResponsesWebSocketConnectionsForTests();
+      fakeSockets.length = 0;
+      const resumed = await wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([
+          ...compactedHistories[index]!,
+          { role: 'user', content: [{ type: 'input_text', text: `Resume branch ${index}.` }] },
+        ])),
+      });
+      const socket = lastSocket();
+      socket.emit('open');
+      // SAFETY: The fake socket records serialized response.create payloads.
+      const sent = JSON.parse(socket.send.mock.calls[0]![0] as string);
+      expect(JSON.stringify(sent.input)).toContain(`opaque-${index + 1}`);
+      emitTextResponse(socket, `resp_locked_resume_${index}`, 'Resumed.');
+      await readAll(resumed);
+    }
+
+    expect(readdirSync(checkpointStoreDir).filter(name => name.startsWith('v4-l-')))
+      .toHaveLength(18);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
