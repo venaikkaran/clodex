@@ -384,7 +384,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
         + '<summary>Context compacted natively by OpenAI and retained in Clodex checkpoint '
         + `${randomUUID()}. Continue from the attached native context.</summary>`;
       const parent = await request([{ role: 'user', content: lockedMarker }], 'parent-agent');
-      expect(parent).toContain('409 Conflict');
+      expect(parent).toContain('400 Bad Request');
       expect(parent).toContain('can only continue on a compatible OpenAI route');
 
       const child = await request([{ role: 'user', content: 'independent child' }], 'child-agent');

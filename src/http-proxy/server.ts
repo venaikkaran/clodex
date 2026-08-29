@@ -1675,7 +1675,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
       if (parsed
         && hasClodexNativeCompactionMarkerInAnthropicBody(parsed)
         && !markerCompatibleRoute) {
-        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           type: 'error',
           error: {
