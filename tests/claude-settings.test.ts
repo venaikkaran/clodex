@@ -3,6 +3,7 @@ import {
   applyClaudeCompactionModeEnv,
   buildClaudeModelPickerOptions,
   getClaudeSettingsPath,
+  readClaudeDefaultModel,
   readClaudeEffortLevel,
   syncClaudeModelPickerSettings,
 } from '../src/runtime/claude-settings.js';
@@ -46,6 +47,19 @@ describe('native Claude model picker settings', () => {
     expect(readClaudeEffortLevel(isolatedEnv(root))).toBe('high');
     writeFileSync(path, JSON.stringify({ effortLevel: 'turbo' }));
     expect(readClaudeEffortLevel(isolatedEnv(root))).toBeUndefined();
+  });
+
+  it('reads the startup model from the isolated Claude settings', () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-claude-settings-'));
+    const path = join(root, 'settings.json');
+    writeFileSync(path, JSON.stringify({ model: 'fable' }));
+    expect(readClaudeDefaultModel(isolatedEnv(root))).toBe('fable');
+    writeFileSync(path, JSON.stringify({ model: 'sol[1m]' }));
+    expect(readClaudeDefaultModel(isolatedEnv(root))).toBe('sol[1m]');
+    writeFileSync(path, JSON.stringify({ model: '  ' }));
+    expect(readClaudeDefaultModel(isolatedEnv(root))).toBeUndefined();
+    writeFileSync(path, JSON.stringify({ model: 42 }));
+    expect(() => readClaudeDefaultModel(isolatedEnv(root))).toThrow('must be a string');
   });
 
   it('lists every active alias, adds [1m] identities, and keeps unaliased routes', () => {

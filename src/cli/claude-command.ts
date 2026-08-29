@@ -18,6 +18,7 @@ import {
   type LoadedHttpProxyRoutes,
 } from '../http-proxy/index.js';
 import { httpProxyModelId } from '../http-proxy/routes.js';
+import { isNativeClaudeModelName } from '../models/aliases.js';
 import { ensureDaemonRunning } from '../daemon/index.js';
 import { daemonControlRequest } from '../daemon/control-client.js';
 import { computeWrapperEnv } from '../runtime/wrapper-env.js';
@@ -27,6 +28,7 @@ import { normalizeRouteLookupId, stripOneMContextSuffix } from '../models/contex
 import { resolveCompactionMode, type CompactionMode } from '../compaction-mode.js';
 import {
   applyClaudeCompactionModeEnv,
+  readClaudeDefaultModel,
   syncClaudeModelPickerSettings,
 } from '../runtime/claude-settings.js';
 import { syncClaudeNativeAgents } from '../runtime/claude-agents.js';
@@ -97,6 +99,8 @@ type DaemonLaunchCommandResolution =
       launchModel: string;
       routeId?: string;
       target?: ExplicitLaunchTarget;
+      usesClaudeDefault?: true;
+      preservesSessionModel?: true;
       loaded: LoadedHttpProxyRoutes;
     };
 
@@ -111,6 +115,28 @@ function requestedClaudeModel(args: string[]): string | undefined {
   return stripOneMContextSuffix(
     flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : (args[index + 1] ?? ''),
   ).trim() || undefined;
+}
+
+export function configuredModelIsUsable(model: string, loaded: LoadedHttpProxyRoutes): boolean {
+  const normalized = normalizeRouteLookupId(model).toLowerCase();
+  return isNativeClaudeModelName(model)
+    || ['default', 'best', 'opusplan'].includes(normalized)
+    || loaded.aliases.some(alias => normalizeRouteLookupId(alias.name).toLowerCase() === normalized)
+    || loaded.routes.some(route => normalizeRouteLookupId(route.aliasId).toLowerCase() === normalized);
+}
+
+export function claudeArgsRestoreSession(args: readonly string[]): boolean {
+  return args.some(arg => (
+    arg === '-c'
+    || arg === '--continue'
+    || arg === '-r'
+    || arg === '--resume'
+    || arg.startsWith('--resume=')
+    || arg === '--from-pr'
+    || arg.startsWith('--from-pr=')
+    || arg === '--teleport'
+    || arg.startsWith('--teleport=')
+  ));
 }
 
 function favoriteMatches(
@@ -191,8 +217,8 @@ async function loadDaemonLaunchResolution(
 ): Promise<DaemonLaunchCommandResolution> {
   const target = explicitLaunchTarget(parsed);
   if (target && 'error' in target) return target;
-  const requestedModel = requestedClaudeModel(claudeArgs);
-  if (target && requestedModel) {
+  const explicitClaudeModel = requestedClaudeModel(claudeArgs);
+  if (target && explicitClaudeModel) {
     return { error: 'Choose the boot model with either Clodex --provider/--model or Claude --model, not both.' };
   }
   let loaded: LoadedHttpProxyRoutes;
@@ -203,11 +229,37 @@ async function loadDaemonLaunchResolution(
       error: `Could not load the daemon model catalog: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
-  const resolution = resolveDaemonLaunchModel(loaded, target, requestedModel, loadPreferences());
+  if (!target && !explicitClaudeModel && claudeArgsRestoreSession(claudeArgs)) {
+    return { launchModel: 'restored session model', loaded, preservesSessionModel: true };
+  }
+  let configuredModel: string | undefined;
+  if (!target && !explicitClaudeModel) {
+    try {
+      const model = readClaudeDefaultModel(applyClodexClaudeConfigDir({ ...process.env }));
+      if (model && !configuredModelIsUsable(model, loaded)) {
+        return { error: `Configured Claude startup model is unavailable: ${model}` };
+      }
+      configuredModel = model;
+    } catch (error) {
+      return {
+        error: `Could not read the isolated Claude configuration: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+  const resolution = resolveDaemonLaunchModel(
+    loaded,
+    target,
+    explicitClaudeModel ?? configuredModel,
+    loadPreferences(),
+  );
   if ('error' in resolution) return target ? { ...resolution, target } : resolution;
   return target
     ? { ...resolution, target, loaded }
-    : { ...resolution, loaded };
+    : {
+        ...resolution,
+        loaded,
+        usesClaudeDefault: configuredModel ? true : undefined,
+      };
 }
 
 function printDaemonDryRun(
@@ -222,7 +274,11 @@ function printDaemonDryRun(
     console.log(`  ${pc.bold('Provider:')}     ${resolution.target.providerId}`);
     console.log(`  ${pc.bold('Model:')}        ${resolution.target.modelId}`);
   }
-  console.log(`  ${pc.bold('Claude model:')} ${resolution.launchModel}`);
+  console.log(
+    `  ${pc.bold('Claude model:')} ${resolution.preservesSessionModel
+      ? 'restored from the resumed session'
+      : resolution.launchModel}`,
+  );
   if (fast) console.log(`  ${pc.bold('Processing:')}   Fast requested (OpenAI OAuth routes only)`);
   console.log('');
   console.log(pc.dim('  (dry run complete — the daemon and Claude Code were NOT started)'));
@@ -297,7 +353,8 @@ async function runClaudeDaemonEndpointCommand(
   applyClaudeCompactionModeEnv(childEnv, resolution.loaded.routes, compactionMode);
   if (!agentStdout) {
     p.log.info(
-      `Using ${resolution.launchModel} through the shared Clodex daemon endpoint on port ${runtime.port}.`,
+      `Using ${resolution.preservesSessionModel ? 'the model saved in the resumed session' : resolution.launchModel} `
+      + `through the shared Clodex daemon endpoint on port ${runtime.port}.`,
     );
   }
   const debugLogPath = parsed.trace
@@ -319,7 +376,11 @@ async function runClaudeDaemonEndpointCommand(
   }
   const exitCode = await launchClaude(
     childEnv,
-    requestedClaudeModel(claudeArgs) ? undefined : resolution.launchModel,
+    requestedClaudeModel(claudeArgs)
+      || resolution.usesClaudeDefault
+      || resolution.preservesSessionModel
+      ? undefined
+      : resolution.launchModel,
     [...traceArgs, ...claudeArgs],
     claudePath,
   );

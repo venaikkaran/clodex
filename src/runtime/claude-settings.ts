@@ -155,6 +155,18 @@ export function readClaudeEffortLevel(
   return isString(effort) && isCanonicalEffortLevel(effort) ? effort : undefined;
 }
 
+/** Read Claude's configured startup model from the isolated Claudex home. */
+export function readClaudeDefaultModel(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const path = getClaudeSettingsPath(env);
+  if (!path) return undefined;
+  const model = readClaudeSettings(path)['model'];
+  if (model === undefined) return undefined;
+  if (!isString(model)) throw new TypeError('Claude setting "model" must be a string');
+  return model.trim() || undefined;
+}
+
 function existingFileMode(path: string): number {
   try {
     return statSync(path).mode & 0o777;

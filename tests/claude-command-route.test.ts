@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  claudeArgsRestoreSession,
+  configuredModelIsUsable,
   parseClaudeCodeVersion,
   resolveDaemonLaunchModel,
   supportsClaudexModelSwitchHook,
@@ -130,5 +132,21 @@ describe('daemon Claude launch resolution', () => {
       launchModel: sol.aliasId,
       routeId: sol.aliasId,
     });
+  });
+
+  it('accepts native and active configured models but rejects stale aliases', () => {
+    const catalog = loaded({
+      aliases: [{ name: 'sol', routeId: route('gpt-5.6-sol').aliasId, displayName: 'Sol' }],
+    });
+    expect(configuredModelIsUsable('fable', catalog)).toBe(true);
+    expect(configuredModelIsUsable('sol[1m]', catalog)).toBe(true);
+    expect(configuredModelIsUsable('removed-sol', catalog)).toBe(false);
+  });
+
+  it('lets Claude restore the saved model for resumed sessions', () => {
+    expect(claudeArgsRestoreSession(['-c'])).toBe(true);
+    expect(claudeArgsRestoreSession(['--resume', 'abc-123'])).toBe(true);
+    expect(claudeArgsRestoreSession(['--resume=abc-123'])).toBe(true);
+    expect(claudeArgsRestoreSession(['--print', 'hello'])).toBe(false);
   });
 });
