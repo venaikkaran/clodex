@@ -200,11 +200,11 @@ bun run scripts/probe-openai-compaction.ts
 ```
 
 Automated tests do not prove that a provider currently exposes the endpoint.
-Paid routing, switching, and one named child in each provider direction passed
-for this candidate. Parallel children, long silent Workflows, and paid
-context-filling compaction were not run. Run the guarded live probe only when
-current endpoint validation is worth that cost, and record the exact account,
-model, and direction tested.
+Paid routing, switching, one named child in each provider direction, and one
+parallel Fable/Sol child pair passed for this candidate. Long silent Workflows
+and paid context-filling compaction were not run. Run the guarded live probe
+only when current endpoint validation is worth that cost, and record the exact
+account, model, and direction tested.
 
 ## Protocol references
 

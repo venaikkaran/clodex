@@ -141,10 +141,12 @@ private Claude binary. Do not restart or modify the production daemon.
   OpenAI. Do not infer routing from model text alone.
 - G6. Open the candidate dashboard, inspect all five normal views, close it,
   and verify that the candidate daemon remains running.
-- G7. **[LIVE, PENDING]** From one Claude parent, start one tiny native Claude
+- G7. **[LIVE, PASSED 2026-08-28]** From one Claude parent, start one tiny native Claude
   child and one tiny `clodex-sol` child in parallel. Verify both exact short
   replies, both provider routes in sanitized logs, and both results returning to
-  the parent. This low-cost parallel check has not been run for this candidate.
+  the parent. The candidate returned `PARALLEL_FABLE_OK` and
+  `PARALLEL_SOL_OK`; sanitized logs recorded concurrent Anthropic and OpenAI
+  completions.
 - G8. Do not force a paid compaction by flooding the context window unless the
   user separately approves that cost. Automated tests provide the normal
   compaction release gate.
