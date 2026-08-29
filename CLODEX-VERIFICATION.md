@@ -93,6 +93,9 @@ requests and must never be added to the automated test suite.
   native OpenAI state isolated by session and child identity.
 - D10. Automatic thresholds stay below the provider context limit. The
   emergency `CLODEX_OPENAI_COMPACTION=0` switch disables native compaction.
+- D11. A verified native marker remains anchored when a restarted request has
+  a stronger exact history match. Only turns after the saved checkpoint are
+  sent, and the marker remains durable across later restarts.
 
 ## E. Daemon, dashboard, and Secondwind
 
@@ -147,12 +150,13 @@ private Claude binary. Do not restart or modify the production daemon.
   the parent. The candidate returned `PARALLEL_FABLE_OK` and
   `PARALLEL_SOL_OK`; sanitized logs recorded concurrent Anthropic and OpenAI
   completions.
-- G8. **[LIVE, FAILED 2026-08-28]** A low-cost manual `/compact` did not require
+- G8. **[LIVE, PASSED 2026-08-29]** Low-cost manual `/compact` tests avoided
   flooding the context window. Portable passed across provider switch, daemon
-  restart, and resume. Hybrid and OpenAI-locked both reached the ChatGPT OAuth
-  backend but `/responses/compact` returned HTTP 404, so no native checkpoint
-  was stored. This blocks release. Full-window automatic compaction remains an
-  automated test because forcing it live is unnecessarily expensive.
+  restart, and resume. Hybrid created a readable/native pair and resumed through
+  Fable and Sol. OpenAI-locked created a durable native checkpoint, resumed Sol
+  after a daemon restart, and blocked an incompatible Fable switch on its first
+  attempt. Full-window automatic compaction remains an automated test because
+  forcing it live is unnecessarily expensive.
 
 ## H. Cleanup and release
 

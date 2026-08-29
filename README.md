@@ -186,11 +186,10 @@ Clodex therefore offers three modes for each new launch:
 | `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
 | `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
-> **Release blocker (2026-08-28):** Portable mode passed a live `/compact`,
-> restart, and cross-provider resume. Hybrid and OpenAI-locked live `/compact`
-> requests reached the ChatGPT OAuth backend but its `/responses/compact` route
-> returned HTTP 404. Do not promote this branch until the OAuth transport is
-> aligned with current Codex remote compaction and both modes pass again.
+> **Live status (2026-08-29):** Portable, Hybrid, and OpenAI-locked manual
+> compaction passed in an isolated candidate. Hybrid resumed through Fable and
+> Sol. OpenAI-locked resumed from its native checkpoint after a daemon restart
+> and blocked an incompatible Claude switch on the first attempt.
 
 Choose a mode for one launch with:
 
@@ -217,8 +216,11 @@ The OpenAI account must match. Models may share opaque state only when OpenAI
 supplies the same compatibility hash. Without that hash, the model and resolved
 effort must also match exactly.
 
-Clodex first uses a cache-warm in-band `compaction_trigger`; when no matching
-live response head is available, it falls back to `POST /responses/compact`.
+Clodex uses the same remote-compaction v2 flow as Codex CLI: a warm response
+chain sends an in-band `compaction_trigger`, while a cold/manual request sends
+the full current context plus that trigger through the normal Responses
+transport. The public standalone compact endpoint remains an explicit test or
+custom-transport seam; ChatGPT OAuth does not depend on it.
 In hybrid mode, the automatic trigger stays below Claude Code's readable
 compaction point and never exceeds 80% of the model window. In OpenAI-locked
 mode, it uses the provider-safe 90% limit. Set `CLODEX_OPENAI_COMPACTION=0` as

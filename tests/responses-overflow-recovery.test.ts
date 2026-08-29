@@ -388,6 +388,36 @@ describe('Responses oversized-context recovery planner', () => {
     ]);
   });
 
+  it('counts retained user input when admitting a compacted replacement', async () => {
+    const retained = user('x'.repeat(2_000));
+    const session = new ResponsesOverflowRecoverySession({
+      requestUrl: 'https://example.test/responses',
+      headers: {},
+      payload: { model: 'gpt-5.6-sol', input: [] },
+      compactThreshold: 1_500,
+      contextWindow: 2_000,
+      compact: async () => ({
+        output: [{ type: 'compaction', encrypted_content: 'opaque' }],
+        retainedInput: [retained],
+        usage: { inputTokens: 800, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 10 },
+      }),
+    });
+
+    const result = await session.recover({
+      reason: 'response_context_rejection',
+      input: [user('y'.repeat(4_000)), assistant('second'), user('third')],
+      estimatedInputTokens: 1_200,
+      forceInitialCompaction: true,
+    });
+
+    expect(result.recovered).toBe(true);
+    expect(result.estimatedInputTokens).toBeGreaterThan(500);
+    expect(result.input).toEqual([
+      retained,
+      { type: 'compaction', encrypted_content: 'opaque' },
+    ]);
+  });
+
   it('enforces one compact-call cap and deadline across a recovery session', () => {
     let now = 1_000;
     const session = new ResponsesOverflowRecoverySession({

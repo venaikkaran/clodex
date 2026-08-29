@@ -378,6 +378,22 @@ function parseClaudeCompactionEnvelope(text: string): ClaudeCompactionEnvelope |
   return { summaryHash, trailingText: trailingText || undefined };
 }
 
+export function hasMatchingClaudeCompactionEnvelope(
+  payload: JsonObject,
+  expectedSummaryHash: string | undefined,
+): boolean {
+  if (!expectedSummaryHash || claudeCompactionEnvelopeOccurrenceCount(payload) !== 1) return false;
+  for (const item of inputArray(payload)) {
+    if (!isJsonObject(item) || item.role !== 'user' || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (!isJsonObject(part) || !isString(part.text)) continue;
+      const envelope = parseClaudeCompactionEnvelope(part.text);
+      if (envelope?.summaryHash === expectedSummaryHash) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Claude Code replaces its local transcript with a wrapped portable summary
  * after reactive compaction. Re-anchor that rewritten lineage to the opaque

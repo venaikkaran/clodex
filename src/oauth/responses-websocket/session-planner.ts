@@ -11,6 +11,7 @@ import {
   continuationMismatchSummary,
   conversationItemKind,
   historyContinuationMatch,
+  hasMatchingClaudeCompactionEnvelope,
   hasClodexNativeCompactionMarker,
   prepareConversationItems,
   type ContinuationMatch,
@@ -66,6 +67,7 @@ export interface ResponsesSessionHeadPlan {
   anchored: boolean;
   missedCompactionAnchor: boolean;
   nativeCompactionMarker: boolean;
+  matchedCompactionSummaryHash?: string;
 }
 
 export interface PlanResponsesSessionHeadOptions {
@@ -124,8 +126,9 @@ export function planResponsesSessionHead({
   const checkpointMatch = selectedCheckpoint ? checkpointCandidate?.match : undefined;
   const compactionEnvelopeCount = claudeCompactionEnvelopeOccurrenceCount(payload);
   const nativeCompactionMarker = hasClodexNativeCompactionMarker(payload);
-  const anchored = selectedMatch?.mode === 'claude_compaction_summary'
-    || checkpointMatch?.mode === 'claude_compaction_summary';
+  const matchedSource = selectedMatch ? selected : checkpointMatch ? selectedCheckpoint : undefined;
+  const matchedCompactionSummaryHash = matchedSource?.claudeCompactionSummaryHash;
+  const anchored = hasMatchingClaudeCompactionEnvelope(payload, matchedCompactionSummaryHash);
   const missedCompactionAnchor = compactionEnvelopeCount > 0
     && !anchored
     && (
@@ -153,6 +156,7 @@ export function planResponsesSessionHead({
     anchored,
     missedCompactionAnchor,
     nativeCompactionMarker,
+    matchedCompactionSummaryHash: anchored ? matchedCompactionSummaryHash : undefined,
   };
 }
 

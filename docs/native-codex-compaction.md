@@ -1,10 +1,9 @@
 # Native OpenAI/Codex compaction
 
-> **Current branch status (2026-08-28):** Native compaction is not release
-> ready. Live Hybrid and OpenAI-locked `/compact` requests reached the ChatGPT
-> OAuth backend, but the cold/manual `/responses/compact` fallback returned
-> HTTP 404. Portable compaction passed. The candidate must not be promoted until
-> the OAuth path matches current Codex behavior and the live tests pass.
+> **Current branch status (2026-08-29):** Portable, Hybrid, and OpenAI-locked
+> manual compaction passed in the isolated candidate. Hybrid resumed through
+> Fable and Sol. OpenAI-locked resumed from its native checkpoint after a daemon
+> restart and rejected an incompatible Claude switch on the first attempt.
 
 OpenAI native compaction is a Responses API feature. It is not a prompt that
 asks a model to summarize a chat.
@@ -15,8 +14,9 @@ and other Responses items. OpenAI returns a canonical output array containing
 opaque compaction state. Clodex keeps that opaque item unchanged, while also
 retaining recent user messages and any developer instruction chunks that it
 moved out of the size-limited top-level `instructions` field.
-The endpoint is stateless: the caller sends the full current context, and that
-input must still fit the model window. Clodex never prunes the returned array.
+A cold compaction request sends the full current context, which must still fit
+the model window. A warm response chain may instead send only an in-band
+trigger against its live response id. Clodex never edits the opaque item.
 
 The operation needs:
 
@@ -25,9 +25,12 @@ The operation needs:
 - a complete, dependency-safe input prefix; and
 - enough time and provider quota for the compaction request.
 
-Clodex first tries an in-band `compaction_trigger` on a matching live response
-head. This preserves the warm OpenAI cache. If there is no usable live head, it
-uses `POST /responses/compact`.
+Clodex mirrors Codex CLI's remote-compaction v2 flow. It first tries an in-band
+`compaction_trigger` on a matching live response head. This preserves the warm
+OpenAI cache. Without a usable live head, it opens a fresh normal Responses
+request containing the full input followed by `compaction_trigger`. The public
+standalone compact endpoint is retained only as an explicit test or custom
+transport seam; the ChatGPT OAuth path does not depend on it.
 
 ## Choose a mode
 
@@ -205,12 +208,13 @@ CLODEX_LIVE_COMPACTION_PROBE=1 \
 bun run scripts/probe-openai-compaction.ts
 ```
 
-Automated tests do not prove that a provider currently exposes the endpoint.
-Paid routing, switching, one named child in each provider direction, and one
-parallel Fable/Sol child pair passed for this candidate. Long silent Workflows
-and paid context-filling compaction were not run. Run the guarded live probe
-only when current endpoint validation is worth that cost, and record the exact
-account, model, and direction tested.
+Automated tests do not prove that a provider currently accepts the protocol.
+Paid routing, switching, one named child in each provider direction, one
+parallel Fable/Sol child pair, all three manual compaction modes, and restart
+resume passed for this candidate. Long silent Workflows and paid context-filling
+automatic compaction were not run. Run the guarded live probe only when current
+provider validation is worth that cost, and record the exact account, model,
+and direction tested.
 
 ## Protocol references
 

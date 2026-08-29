@@ -421,6 +421,7 @@ export function resetContextForRetry(ctx: RequestContext): void {
   ctx.emittedModelData = false;
   ctx.frameCount = 0;
   ctx.responseId = undefined;
+  ctx.terminalEvent = undefined;
   ctx.responseUsage = undefined;
   ctx.modelResponseUsage = undefined;
   ctx.outputByIndex.clear();
@@ -461,6 +462,7 @@ function handleSocketMessage(entry: ConnectionEntry, data: RawData): void {
   }
 
   const type = eventType(event);
+  if (TERMINAL_EVENT_TYPES.has(type ?? '') || type === 'error') ctx.terminalEvent = event;
   captureOutput(ctx, event);
   if (TERMINAL_EVENT_TYPES.has(type ?? '')) {
     ctx.modelResponseUsage = responseUsage(event);

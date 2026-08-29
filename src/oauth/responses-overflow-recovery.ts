@@ -144,6 +144,16 @@ export interface ResponsesOverflowRecoverySessionOptions {
   compactThreshold: number;
   contextWindow: number;
   fetch?: typeof fetch;
+  /** OAuth v2 compactor. Omit only for the standalone public API endpoint. */
+  compact?: (
+    payload: JsonObject,
+    timeoutMs: number,
+  ) => Promise<{
+    output: JsonValue[];
+    usage?: ResponsesCompactionUsage;
+    retainedInput?: JsonValue[];
+  }>;
+  compactionTransport?: string;
   signal?: AbortSignal;
   compactTimeoutMs?: number;
   maxCompactCalls?: number;
@@ -821,9 +831,10 @@ export class ResponsesOverflowRecoverySession {
       prefixFingerprint: candidate.prefixFingerprint, tailFingerprint: candidate.tailFingerprint,
       attemptCount: this.attemptedPrefixes.size, compactCallAttempt: claim.attempt, stage,
     });
+    const transport = this.options.compactionTransport ?? 'responses_compact_endpoint';
     this.emit({
       event: 'ws_compaction', outcome: 'started',
-      transport: 'responses_compact_endpoint', mode: 'overflow_recovery',
+      transport, mode: 'overflow_recovery',
       reason, source: candidate.source, stage,
       contextWindow: this.options.contextWindow,
       compactThreshold: this.options.compactThreshold,
@@ -834,28 +845,39 @@ export class ResponsesOverflowRecoverySession {
       compactCallAttempt: claim.attempt,
     });
     try {
-      const compacted = await compactResponsesWindow({
-        requestUrl: this.options.requestUrl,
-        headers: this.options.headers,
-        payload: { ...this.options.payload, input: candidate.prefix },
-        fetch: this.options.fetch,
-        signal: this.options.signal,
-        timeoutMs: claim.timeoutMs,
-      });
+      const compactPayload = { ...this.options.payload, input: candidate.prefix };
+      const compacted: {
+        output: JsonValue[];
+        usage?: ResponsesCompactionUsage;
+        retainedInput?: JsonValue[];
+      } = this.options.compact
+        ? await this.options.compact(compactPayload, claim.timeoutMs)
+        : await compactResponsesWindow({
+            requestUrl: this.options.requestUrl,
+            headers: this.options.headers,
+            payload: compactPayload,
+            fetch: this.options.fetch,
+            signal: this.options.signal,
+            timeoutMs: claim.timeoutMs,
+          });
       this.totalUsage = addUsage(this.totalUsage, compacted.usage);
       const retainedInputPrefix = this.options.retainedInputPrefix ?? [];
-      const compactedInput = withRehomedInstructionPrefix(compacted.output, retainedInputPrefix);
+      const providerOutput = compacted.output;
+      const compactedInput = withRehomedInstructionPrefix([
+        ...(compacted.retainedInput ?? []),
+        ...providerOutput,
+      ], retainedInputPrefix);
       const input = [
         ...compactedInput,
         ...candidate.tail,
       ];
       const estimatedCompactedTokens = compacted.usage?.outputTokens === undefined
         ? approximateResponsesItemsTokens(compactedInput)
-        : compacted.usage.outputTokens + (
-          compactedInput === compacted.output
-            ? 0
-            : approximateResponsesItemsTokens(retainedInputPrefix)
-        );
+        : compacted.usage.outputTokens + Math.max(
+            0,
+            approximateResponsesItemsTokens(compactedInput)
+              - approximateResponsesItemsTokens(providerOutput),
+          );
       const estimatedInputTokens = candidate.estimatedTailTokens
         + estimatedCompactedTokens;
       this.emit({
@@ -870,7 +892,7 @@ export class ResponsesOverflowRecoverySession {
       });
       this.emit({
         event: 'ws_compaction', outcome: 'completed',
-        transport: 'responses_compact_endpoint', mode: 'overflow_recovery',
+        transport, mode: 'overflow_recovery',
         reason, source: candidate.source, stage,
         durationMs: Math.max(0, this.now() - startedAt),
         prefixItems: candidate.prefix.length,
@@ -905,7 +927,7 @@ export class ResponsesOverflowRecoverySession {
       });
       this.emit({
         event: 'ws_compaction', outcome: 'failed',
-        transport: 'responses_compact_endpoint', mode: 'overflow_recovery',
+        transport, mode: 'overflow_recovery',
         reason, source: candidate.source, stage,
         durationMs: Math.max(0, this.now() - startedAt),
         compactCallAttempt: claim.attempt,

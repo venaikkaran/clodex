@@ -37,7 +37,7 @@ export interface ResponsesWebSocketFetchOptions {
   compactThreshold?: number;
   /** Hard model context window. Known-oversized requests are never dispatched. */
   contextWindow?: number;
-  /** Test seam for the unary compact request. */
+  /** Test seam for the standalone public-API compact request. OAuth v2 leaves this unset. */
   compactFetch?: typeof fetch;
   /** Test seam; production uses Bun's native WebSocket client. */
   webSocketConstructor?: WebSocketConstructor;
@@ -140,6 +140,8 @@ export interface RequestContext {
   closed: boolean;
   frameCount: number;
   responseId?: string;
+  /** Final provider event; hidden compaction must accept only response.completed. */
+  terminalEvent?: JsonValue;
   responseUsage?: ResponseUsage;
   /** Usage from the visible model response only; drives the next context threshold. */
   modelResponseUsage?: ResponseUsage;

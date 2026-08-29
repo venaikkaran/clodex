@@ -1690,39 +1690,16 @@ beforeEach(() => {
       role: 'user',
       content: [{ type: 'input_text', text: 'Create Claude Code\'s readable summary.' }],
     };
-    const compactFetch = vi.fn(async (_request: string | URL | Request, init?: RequestInit) => {
-      const compactPayload = JSON.parse(String(init?.body));
-      expect(compactPayload.instructions).toBe(REHOMED_INSTRUCTIONS_BOOTSTRAP);
-      expect(compactPayload.instructions.length)
-        .toBeLessThanOrEqual(RESPONSES_INSTRUCTIONS_MAX_CHARACTERS);
-      // SAFETY: The request helper creates JSON object input items and input_text parts.
-      const chunks = (compactPayload.input as JsonObject[])
-        .filter(item => item.role === 'developer')
-        .map(item => (item.content as JsonObject[])[0]!.text as string);
-      expect(chunks.join('')).toBe(oversizedInstructions);
-      expect(compactPayload.input).toContainEqual(firstUser);
-      expect(compactPayload.input).not.toContainEqual(compactInstruction);
-      return new Response(JSON.stringify({
-        output: [firstUser, { type: 'compaction', encrypted_content: 'oversized-instruction-state' }],
-        usage: { input_tokens: 300_000, output_tokens: 800 },
-      }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
     const options = {
       accountId: 'acct-oversized-instructions-compact',
       compactThreshold: 265_000,
       contextWindow: 1_000_000,
       checkpointStoreDir,
       compactionMode: 'openai-locked',
-      // SAFETY: The test fixture defines the asserted runtime shape.
-      // SAFETY: The test fixture implements the fetch response used by compaction.
-      compactFetch: compactFetch as typeof fetch,
     } as const;
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, options);
 
-    const response = await withResponsesWebSocketDiagnosticContext(
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
       { estimatedInputTokens: 344_000, claudeCompactionRequest: true, forceCompaction: true },
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
@@ -1733,13 +1710,36 @@ beforeEach(() => {
         )),
       }),
     );
-    const body = await readAll(response);
-    expect(compactFetch).toHaveBeenCalledOnce();
-    expect(fakeSockets).toHaveLength(0);
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+    const compactSocket = lastSocket();
+    compactSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const compactPayload = JSON.parse(compactSocket.send.mock.calls[0]![0] as string);
+    expect(compactPayload.previous_response_id).toBeUndefined();
+    expect(compactPayload.instructions).toBe(REHOMED_INSTRUCTIONS_BOOTSTRAP);
+    expect(compactPayload.instructions.length)
+      .toBeLessThanOrEqual(RESPONSES_INSTRUCTIONS_MAX_CHARACTERS);
+    // SAFETY: The request helper creates JSON object input items and input_text parts.
+    const chunks = (compactPayload.input as JsonObject[])
+      .filter(item => item.role === 'developer')
+      .map(item => (item.content as JsonObject[])[0]!.text as string);
+    expect(chunks.join('')).toBe(oversizedInstructions);
+    expect(compactPayload.input).toContainEqual(firstUser);
+    expect(compactPayload.input).not.toContainEqual(compactInstruction);
+    expect(compactPayload.input.at(-1)).toEqual({ type: 'compaction_trigger' });
+    emitCompactionResponse(
+      compactSocket,
+      'resp_oversized_instruction_compaction',
+      'oversized-instruction-state',
+      { input_tokens: 300_000, output_tokens: 800 },
+    );
+    const body = await readAll(await responsePromise);
+    expect(fakeSockets).toHaveLength(1);
     expect(body).toContain('Context compacted natively by OpenAI');
     const [checkpointName] = readdirSync(checkpointStoreDir);
     const checkpointPath = join(checkpointStoreDir, checkpointName!);
     const checkpoint = JSON.parse(readFileSync(checkpointPath, 'utf8'));
+    expect(checkpoint.lastInputTokens).toBeGreaterThan(800);
     // SAFETY: The checkpoint fixture stores object input items with input_text content.
     const retainedChunks = (checkpoint.compactedInput as JsonObject[])
       .filter(item => item.role === 'developer')
@@ -1788,6 +1788,306 @@ beforeEach(() => {
     expect(resumedChunks.join('')).toBe(oversizedInstructions);
     emitTextResponse(resumedSocket, 'resp_after_oversized_restart', 'continued');
     await readAll(resumed);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it.each(['response.failed', 'response.incomplete'] as const)(
+    'does not save fresh compaction output when the provider ends with %s',
+    async terminalType => {
+      const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-failed-fresh-compact-'));
+      const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+        accountId: `acct-failed-fresh-${terminalType}`,
+        compactThreshold: 100,
+        contextWindow: 1_000,
+        checkpointStoreDir,
+        compactionMode: 'openai-locked',
+      });
+      const responsePromise = withResponsesWebSocketDiagnosticContext(
+        { estimatedInputTokens: 200, claudeCompactionRequest: true, forceCompaction: true },
+        () => wsFetch('https://example.test/responses', {
+          method: 'POST', headers: {},
+          body: JSON.stringify(sessionPayload([
+            { role: 'user', content: [{ type: 'input_text', text: 'remember this' }] },
+            { role: 'user', content: [{ type: 'input_text', text: 'compact now' }] },
+          ])),
+        }),
+      );
+      await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+      const socket = lastSocket();
+      socket.emit('open');
+      socket.emit('message', Buffer.from(JSON.stringify({
+        type: 'response.created', response: { id: `resp_${terminalType}` },
+      })));
+      socket.emit('message', Buffer.from(JSON.stringify({
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { type: 'compaction', encrypted_content: 'must-not-be-saved' },
+      })));
+      socket.emit('message', Buffer.from(JSON.stringify({
+        type: terminalType,
+        response: {
+          id: `resp_${terminalType}`,
+          status: terminalType === 'response.failed' ? 'failed' : 'incomplete',
+          ...(terminalType === 'response.failed'
+            ? { error: { type: 'server_error', code: 'internal_server_error' } }
+            : { incomplete_details: { reason: 'max_output_tokens' } }),
+        },
+      })));
+
+      expect((await responsePromise).status).toBe(502);
+      expect(readdirSync(checkpointStoreDir)).toEqual([]);
+      rmSync(checkpointStoreDir, { recursive: true, force: true });
+    },
+  );
+
+  it.each([
+    {
+      label: 'missing encrypted content',
+      output: [{ type: 'compaction' }],
+    },
+    {
+      label: 'an extra output item',
+      output: [
+        { type: 'compaction', encrypted_content: 'must-not-be-saved' },
+        { type: 'message', role: 'assistant', content: [] },
+      ],
+    },
+  ])('rejects fresh compaction output with $label', async ({ output }) => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-invalid-fresh-compact-'));
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: `acct-invalid-fresh-${output.length}`,
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      checkpointStoreDir,
+      compactionMode: 'openai-locked',
+    });
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
+      { estimatedInputTokens: 200, claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          { role: 'user', content: [{ type: 'input_text', text: 'remember this' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact now' }] },
+        ])),
+      }),
+    );
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+    const socket = lastSocket();
+    socket.emit('open');
+    socket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.created', response: { id: `resp_invalid_${output.length}` },
+    })));
+    for (const [index, item] of output.entries()) {
+      socket.emit('message', Buffer.from(JSON.stringify({
+        type: 'response.output_item.done', output_index: index, item,
+      })));
+    }
+    socket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.completed', response: { id: `resp_invalid_${output.length}` },
+    })));
+
+    const response = await responsePromise;
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: { message: expect.stringContaining('invalid opaque state') },
+    });
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('classifies a fresh compaction timeout as a gateway timeout', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-fresh-trigger-timeout-'));
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-fresh-trigger-timeout',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      checkpointStoreDir,
+      compactTimeoutMs: 5,
+      compactionMode: 'openai-locked',
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const response = await withResponsesWebSocketDiagnosticContext(
+      { estimatedInputTokens: 200, claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          { role: 'user', content: [{ type: 'input_text', text: 'remember this' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact now' }] },
+        ])),
+      }),
+    );
+
+    expect(response.status).toBe(504);
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'fallback',
+      transport: 'fresh_response_compaction_trigger',
+      failureClass: 'timeout_or_transport',
+    }));
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('classifies an exhausted fresh compaction socket as a gateway timeout', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-fresh-trigger-socket-'));
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-fresh-trigger-socket',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      checkpointStoreDir,
+      compactionMode: 'openai-locked',
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
+      { estimatedInputTokens: 200, claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          { role: 'user', content: [{ type: 'input_text', text: 'remember this' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact after a socket failure' }] },
+        ])),
+      }),
+    );
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+    lastSocket().emit('error', Object.assign(new Error('private first failure'), {
+      code: 'ECONNRESET',
+    }));
+    const replacement = lastSocket();
+    replacement.emit('close', 1006, Buffer.from('private second failure'));
+
+    expect((await responsePromise).status).toBe(504);
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'fallback',
+      transport: 'fresh_response_compaction_trigger',
+      failureClass: 'timeout_or_transport',
+    }));
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('routes a fresh trigger context rejection into dependency-safe recovery', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-fresh-context-recovery-'));
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-fresh-context-recovery',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      checkpointStoreDir,
+      compactionMode: 'openai-locked',
+    });
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
+      { claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          firstUser,
+          { type: 'function_call', call_id: 'call_recovery', name: 'Bash', arguments: '{}' },
+          { type: 'function_call_output', call_id: 'call_recovery', output: 'done' },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact now' }] },
+        ])),
+      }),
+    );
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+    const fullSocket = lastSocket();
+    fullSocket.emit('open');
+    fullSocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.failed',
+      response: {
+        id: 'resp_fresh_context_rejected',
+        status: 'failed',
+        error: {
+          type: 'invalid_request_error',
+          code: 'context_length_exceeded',
+          message: 'maximum context length exceeded',
+        },
+      },
+    })));
+
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(2));
+    const recoverySocket = lastSocket();
+    recoverySocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const recoveryPayload = JSON.parse(recoverySocket.send.mock.calls[0]![0] as string);
+    expect(recoveryPayload.input).toEqual([firstUser, { type: 'compaction_trigger' }]);
+    recoverySocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.failed',
+      response: {
+        id: 'resp_fresh_recovery_failed',
+        status: 'failed',
+        error: { type: 'server_error', code: 'internal_server_error' },
+      },
+    })));
+
+    expect((await responsePromise).status).toBe(502);
+    expect(readdirSync(checkpointStoreDir)).toEqual([]);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('stores the full rebased estimate after forced overflow compaction', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-overflow-lock-'));
+    const root = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'x'.repeat(350_000) }],
+    };
+    const compactInstruction = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Compact this thread.' }],
+    };
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-overflow-lock',
+      compactThreshold: 120_000,
+      contextWindow: 128_000,
+      checkpointStoreDir,
+      compactionMode: 'openai-locked',
+    });
+    const first = await withResponsesWebSocketDiagnosticContext(
+      { estimatedInputTokens: 80_000 },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([root])),
+      }),
+    );
+    const original = lastSocket();
+    original.emit('open');
+    emitToolCallResponse(original, 'resp_overflow_lock_base', 'call_lock', {
+      input_tokens: 90_000,
+      output_tokens: 5,
+    });
+    await readAll(first);
+    const echoedCall = {
+      type: 'function_call', call_id: 'call_lock', name: 'Bash', arguments: '{"command":"pwd"}',
+    };
+    const toolOutput = {
+      type: 'function_call_output', call_id: 'call_lock', output: 'o'.repeat(200_000),
+    };
+    const responsePromise = withResponsesWebSocketDiagnosticContext(
+      { estimatedInputTokens: 140_000, claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          root,
+          echoedCall,
+          toolOutput,
+          compactInstruction,
+        ])),
+      }),
+    );
+
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(2));
+    const socket = lastSocket();
+    socket.emit('open');
+    emitCompactionResponse(socket, 'resp_overflow_lock', 'overflow-lock-state', {
+      input_tokens: 90_000,
+      output_tokens: 10,
+    });
+    expect(await readAll(await responsePromise)).toContain('Context compacted natively by OpenAI');
+
+    const checkpoint = JSON.parse(readFileSync(
+      join(checkpointStoreDir, readdirSync(checkpointStoreDir)[0]!),
+      'utf8',
+    ));
+    expect(checkpoint.lastInputTokens).toBeGreaterThan(10);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
@@ -2001,18 +2301,12 @@ beforeEach(() => {
 
   it('stages hidden Hybrid native work without publishing an orphan checkpoint', async () => {
     const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-staged-'));
-    const compactFetch = vi.fn(async () => new Response(JSON.stringify({
-      output: [{ type: 'compaction', encrypted_content: 'staged-native-state' }],
-      usage: { input_tokens: 100, output_tokens: 10 },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }));
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
       accountId: 'acct-hybrid-staged',
       checkpointStoreDir,
       compactionMode: 'hybrid',
       compactThreshold: 100,
       contextWindow: 1_000,
-      // SAFETY: The test fixture implements the fetch response used by compaction.
-      compactFetch: compactFetch as typeof fetch,
     });
     const captured: HydratedCompactionCheckpoint[] = [];
     const compactInstruction = {
@@ -2037,13 +2331,25 @@ beforeEach(() => {
       }),
     );
 
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(1));
+    const compactSocket = lastSocket();
+    compactSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const compactRequest = JSON.parse(compactSocket.send.mock.calls[0]![0] as string);
+    expect(compactRequest.previous_response_id).toBeUndefined();
+    expect(compactRequest.input.at(-1)).toEqual({ type: 'compaction_trigger' });
+    expect(compactRequest.input).not.toContainEqual(compactInstruction);
+    emitCompactionResponse(compactSocket, 'resp_hybrid_staged', 'staged-native-state', {
+      input_tokens: 100,
+      output_tokens: 10,
+    });
     expect(await readAll(await responsePromise)).toContain('Context compacted natively by OpenAI');
 
     expect(captured).toHaveLength(1);
     expect(JSON.stringify(captured[0]!.compactedInput)).toContain('staged-native-state');
     expect(JSON.stringify(captured[0]!.compactedInput)).not.toContain('Create a readable summary');
     expect(captured[0]!.expectedAssistantHashes).toEqual([]);
-    expect(fakeSockets).toHaveLength(0);
+    expect(fakeSockets).toHaveLength(1);
     expect(readdirSync(checkpointStoreDir)).toEqual([]);
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
@@ -2597,7 +2903,7 @@ beforeEach(() => {
       headers: {},
       body: JSON.stringify(sessionPayload([duplicatedUser])),
     });
-    expect(duplicated.status).toBe(409);
+    expect(duplicated.status).toBe(400);
     expect(await duplicated.json()).toMatchObject({
       error: { code: 'native_compaction_checkpoint_unavailable' },
     });
@@ -2661,6 +2967,90 @@ beforeEach(() => {
       output_tokens: 10,
     });
     await readAll(durableResume);
+
+    const lockedFile = () => join(
+      checkpointStoreDir,
+      readdirSync(checkpointStoreDir).find(name => name.startsWith('v4-l-'))!,
+    );
+    // SAFETY: The production checkpoint writer created this validated v4 file.
+    const storedCheckpoint = () => JSON.parse(readFileSync(lockedFile(), 'utf8')) as {
+      compactedInput: JsonValue[];
+      claudeCompactionSummaryHash: string;
+    };
+    const savedHash = storedCheckpoint().claudeCompactionSummaryHash;
+    const exactNextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Continue after a process restart.' }],
+    };
+    const exactResumeHistory = [
+      rewrittenUser,
+      storedCheckpoint().compactedInput.at(-1)!,
+      exactNextUser,
+    ];
+
+    resetResponsesWebSocketConnectionsForTests();
+    fakeSockets.length = 0;
+    const exactResumeFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      ...options,
+      compactThreshold: 1_500,
+      contextWindow: 2_500,
+    });
+    const exactResume = await exactResumeFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload(exactResumeHistory)),
+    });
+    const exactSocket = lastSocket();
+    exactSocket.emit('open');
+    // A verified marker may accompany a stronger exact match. Keep the exact
+    // delta so already-checkpointed turns are not replayed.
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const exactSent = JSON.parse(exactSocket.send.mock.calls[0]![0] as string);
+    expect(exactSent.input).toEqual([...storedCheckpoint().compactedInput, exactNextUser]);
+    expect(diagnostics.at(-1)).toMatchObject({
+      event: 'ws_head_decision',
+      decision: 'compaction_checkpoint',
+      continuationMatchMode: 'exact',
+    });
+    emitTextResponse(exactSocket, 'resp_exact_restart', 'Exact restart worked.', {
+      input_tokens: 1_250,
+      output_tokens: 10,
+    });
+    await readAll(exactResume);
+    expect(storedCheckpoint().claudeCompactionSummaryHash).toBe(savedHash);
+
+    const secondNextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Continue after another restart.' }],
+    };
+    const secondExactHistory = [
+      ...exactResumeHistory,
+      storedCheckpoint().compactedInput.at(-1)!,
+      secondNextUser,
+    ];
+    resetResponsesWebSocketConnectionsForTests();
+    fakeSockets.length = 0;
+    const secondExactFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      ...options,
+      compactThreshold: 1_500,
+      contextWindow: 2_500,
+    });
+    const secondExactResume = await secondExactFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload(secondExactHistory)),
+    });
+    const secondExactSocket = lastSocket();
+    secondExactSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const secondExactSent = JSON.parse(secondExactSocket.send.mock.calls[0]![0] as string);
+    expect(secondExactSent.input).toEqual([...storedCheckpoint().compactedInput, secondNextUser]);
+    emitTextResponse(secondExactSocket, 'resp_second_exact_restart', 'Still exact.', {
+      input_tokens: 1_300,
+      output_tokens: 10,
+    });
+    await readAll(secondExactResume);
+    expect(storedCheckpoint().claudeCompactionSummaryHash).toBe(savedHash);
 
     resetResponsesWebSocketConnectionsForTests();
     fakeSockets.length = 0;
@@ -3176,7 +3566,7 @@ beforeEach(() => {
       body: JSON.stringify(sessionPayload([rewrittenUser])),
     });
 
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({
       error: { code: 'native_compaction_checkpoint_unavailable' },
     });
@@ -3661,6 +4051,125 @@ beforeEach(() => {
       skipReason: 'endpoint_not_found_cached',
       statusCode: 404,
     }));
+  });
+
+  it('rejects invalid warm compaction state before falling back', async () => {
+    const canonical = [{ type: 'compaction', encrypted_content: 'valid-fallback-state' }];
+    const compactFetch = vi.fn(async () => new Response(JSON.stringify({ output: canonical }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-invalid-warm-trigger',
+      compactThreshold: 100,
+      // SAFETY: The test fixture defines the asserted runtime shape.
+      compactFetch: compactFetch as typeof fetch,
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const first = await wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([firstUser])),
+    });
+    const originalSocket = lastSocket();
+    originalSocket.emit('open');
+    emitTextResponse(originalSocket, 'resp_invalid_warm_base', 'answer', {
+      input_tokens: 150,
+      output_tokens: 10,
+    });
+    await readAll(first);
+
+    const nextUser = { role: 'user', content: [{ type: 'input_text', text: 'next' }] };
+    const secondPromise = wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {},
+      body: JSON.stringify(sessionPayload([
+        firstUser,
+        { role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+        nextUser,
+      ])),
+    });
+    await waitForCondition(() => expect(originalSocket.send).toHaveBeenCalledTimes(2));
+    originalSocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.created', response: { id: 'resp_invalid_warm_trigger' },
+    })));
+    originalSocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { type: 'compaction' },
+    })));
+    originalSocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.completed', response: { id: 'resp_invalid_warm_trigger' },
+    })));
+
+    const second = await secondPromise;
+    expect(compactFetch).toHaveBeenCalledOnce();
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'fallback',
+      transport: 'previous_response_compaction_trigger',
+      failureClass: 'invalid_response',
+    }));
+    const replacement = lastSocket();
+    replacement.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    expect(JSON.parse(replacement.send.mock.calls[0]![0] as string).input).toEqual(canonical);
+    emitTextResponse(replacement, 'resp_invalid_warm_recovered', 'done');
+    await readAll(second);
+  });
+
+  it('does not retry warm compaction after a plan limit', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-warm-plan-limit-'));
+    const compactFetch = vi.fn();
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-warm-plan-limit',
+      compactThreshold: 100,
+      checkpointStoreDir,
+      // SAFETY: The test asserts that this fallback is never called.
+      compactFetch: compactFetch as typeof fetch,
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const first = await wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([firstUser])),
+    });
+    const originalSocket = lastSocket();
+    originalSocket.emit('open');
+    emitTextResponse(originalSocket, 'resp_plan_limit_base', 'answer', {
+      input_tokens: 150, output_tokens: 10,
+    });
+    await readAll(first);
+
+    const secondPromise = withResponsesWebSocketDiagnosticContext(
+      { claudeCompactionRequest: true, forceCompaction: true },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST', headers: {},
+        body: JSON.stringify(sessionPayload([
+          firstUser,
+          { role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] },
+          { role: 'user', content: [{ type: 'input_text', text: 'compact now' }] },
+        ])),
+      }),
+    );
+    await waitForCondition(() => expect(originalSocket.send).toHaveBeenCalledTimes(2));
+    originalSocket.emit('message', Buffer.from(JSON.stringify({
+      type: 'response.failed',
+      response: {
+        id: 'resp_plan_limited', status: 'failed',
+        error: { type: 'usage_limit_reached', message: 'private provider prose' },
+      },
+    })));
+
+    expect((await secondPromise).status).toBe(429);
+    expect(compactFetch).not.toHaveBeenCalled();
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'failed',
+      transport: 'previous_response_compaction_trigger',
+      failureClass: 'rate_limit_or_capacity',
+      statusCode: 429,
+    }));
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
   it('times out an in-band trigger before the downstream watchdog and falls back', async () => {
@@ -7005,27 +7514,10 @@ beforeEach(() => {
   it('rebases a known-oversized tool turn without dispatching the full history', async () => {
     const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
     const canonical = [{ type: 'compaction', encrypted_content: 'overflow-prefix' }];
-    const compactFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body));
-      expect(body.input).toEqual(root);
-      return new Response(JSON.stringify({
-        output: canonical,
-        usage: {
-          input_tokens: 90,
-          input_tokens_details: { cached_tokens: 80, cache_write_tokens: 2 },
-          output_tokens: 10,
-        },
-      }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    });
     const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
       accountId: 'acct-overflow',
-      compactThreshold: 115_200,
+      compactThreshold: 120_000,
       contextWindow: 128_000,
-      // SAFETY: The test fixture defines the asserted runtime shape.
-      compactFetch: compactFetch as typeof fetch,
       onDiagnostic: event => diagnostics.push(event),
     });
     const root = [{
@@ -7059,7 +7551,7 @@ beforeEach(() => {
       call_id: 'call_build',
       output: 'x'.repeat(200_000),
     };
-    const second = await withResponsesWebSocketDiagnosticContext(
+    const secondPromise = withResponsesWebSocketDiagnosticContext(
       { estimatedInputTokens: 140_713, claudeAgentId: 'workflow-overflow-a' },
       () => wsFetch('https://example.test/responses', {
         method: 'POST',
@@ -7071,15 +7563,27 @@ beforeEach(() => {
       }),
     );
 
-    expect(compactFetch).toHaveBeenCalledOnce();
+    await waitForCondition(() => expect(fakeSockets).toHaveLength(2));
+    const compactSocket = lastSocket();
+    compactSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    const compactRequest = JSON.parse(compactSocket.send.mock.calls[0]![0] as string);
+    expect(compactRequest.previous_response_id).toBeUndefined();
+    expect(compactRequest.input).toEqual([...root, { type: 'compaction_trigger' }]);
+    emitCompactionResponse(compactSocket, 'resp_overflow_compaction', 'overflow-prefix', {
+      input_tokens: 90,
+      input_tokens_details: { cached_tokens: 80, cache_write_tokens: 2 },
+      output_tokens: 10,
+    });
+    const second = await secondPromise;
     expect(original.send).toHaveBeenCalledTimes(1);
     const replacement = lastSocket();
-    expect(replacement).not.toBe(original);
+    expect(replacement).not.toBe(compactSocket);
     replacement.emit('open');
     // SAFETY: The test fixture defines the asserted runtime shape.
     const sent = JSON.parse(replacement.send.mock.calls[0]![0] as string);
     expect(sent.previous_response_id).toBeUndefined();
-    expect(sent.input[0]).toEqual(canonical[0]);
+    expect(sent.input).toContainEqual(canonical[0]);
     expect(sent.input.at(-1)).toEqual(toolOutput);
     expect(sent.input).not.toEqual([...root, echoedCall, toolOutput]);
     emitTextResponse(replacement, 'resp_overflow_recovered', 'done', {
@@ -7122,7 +7626,6 @@ beforeEach(() => {
         )),
       }),
     );
-    expect(compactFetch).toHaveBeenCalledOnce();
     expect(replacement.send).toHaveBeenCalledTimes(2);
     // SAFETY: The test fixture defines the asserted runtime shape.
     const continued = JSON.parse(replacement.send.mock.calls[1]![0] as string);
@@ -7133,7 +7636,6 @@ beforeEach(() => {
       output_tokens: 5,
     });
     await readAll(third);
-    expect(compactFetch).toHaveBeenCalledOnce();
   });
 
   it('does not mutate transport state or dispatch when every compacted candidate exceeds the hard window', async () => {

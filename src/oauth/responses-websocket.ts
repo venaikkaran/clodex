@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FetchFunction } from '@ai-sdk/provider-utils';
 import { outboundProxyUrlForTarget } from '../transport/outbound-proxy.js';
 import { loadBunNativeWebSocket } from '../transport/bun-websocket.js';
-import { isBigInt, isBoolean, isFunction, isNumber, isObject, isString, isSymbol, isUndefined } from '../runtime/type-guards.js';
+import { isBigInt, isBoolean, isFunction, isNumber, isString, isSymbol, isUndefined } from '../runtime/type-guards.js';
 import {
   compactResponsesWindow,
   resolveOpenAiCompactionRearmThreshold,
@@ -99,6 +99,16 @@ function runtimeTypeName<Value>(value: Value): string {
   return 'object';
 }
 
+function compactionErrorDiagnostic(error: ResponsesCompactionError | undefined): JsonObject {
+  return {
+    statusCode: error?.statusCode,
+    failureClass: error?.failureClass,
+    errorCode: boundedDiagnosticIdentifier(error?.errorCode),
+    providerErrorType: boundedDiagnosticIdentifier(error?.errorType),
+    errorFingerprint: error?.errorFingerprint,
+  };
+}
+
 interface NativeCompactionInputPlan {
   claudeCompactionRequest: boolean;
   forceCompaction: boolean;
@@ -128,6 +138,31 @@ function hybridCoordinatorError(
     'Main-thread Hybrid compaction must be coordinated by the Clodex Anthropic endpoint',
     503,
   );
+}
+
+function compactedInputTokenEstimate(
+  input: JsonValue[],
+  providerOutput: JsonValue[],
+  usage?: ResponsesCompactionUsage,
+): number {
+  return usage?.outputTokens === undefined
+    ? approximateResponsesItemsTokens(input)
+    : usage.outputTokens + Math.max(
+        0,
+        approximateResponsesItemsTokens(input) - approximateResponsesItemsTokens(providerOutput),
+      );
+}
+
+async function compactWithRetainedUserInput(
+  compact: (payload: JsonObject, timeoutMs: number) => Promise<{
+    output: JsonValue[];
+    usage?: ResponsesCompactionUsage;
+  }>,
+  payload: JsonObject,
+  timeoutMs: number,
+) {
+  const result = await compact(payload, timeoutMs);
+  return { ...result, retainedInput: retainedUserMessages(inputArray(payload)) };
 }
 
 function nativeCompactionInputPlan(
@@ -339,7 +374,9 @@ export function createResponsesWebSocketFetch(
             message: 'The native compaction checkpoint is unavailable; start a new session from a portable handoff',
           },
         }), {
-          status: 409,
+          // Claude retries 409 responses, but this local safety failure cannot
+          // recover without a new portable session.
+          status: 400,
           headers: { 'content-type': 'application/json' },
         });
       }
@@ -409,10 +446,12 @@ export function createResponsesWebSocketFetch(
           : undefined;
     let compacted = false;
     let compactionUsage: ResponsesCompactionUsage | undefined;
+    let compactedInputTokens: number | undefined;
     let failedTriggerCompactedInput: JsonValue[] | undefined;
     let terminalOverflowReason: string | undefined;
     let terminalRecoveryFailure: ResponsesCompactionError | undefined;
     let lastNativeCompactionError: ResponsesCompactionError | undefined;
+    let suppressStandaloneCompaction = false;
     let overflowRebasedEstimate: number | undefined;
     const overflowSources = (): OverflowRecoverySource[] => {
       const sources: OverflowRecoverySource[] = [];
@@ -524,6 +563,25 @@ export function createResponsesWebSocketFetch(
       && matchedCanonicalEstimatedTokens !== undefined
       && matchedCanonicalEstimatedTokens >= contextWindow
     );
+    const createLocalConnection = (persistConnection: boolean): ConnectionEntry => createConnection(
+      WebSocket, wsUrl, headers, persistConnection && Boolean(partitionKey), partitionKey,
+      cacheAffinityKey, checkpointKey, checkpointStoreDir, resolvedOptions, debug, proxyUrl,
+    );
+    const compactWithFreshTrigger = (compactPayload: JsonObject, timeoutMs: number) =>
+      runCompactionTrigger({
+        compactTimeoutMs: timeoutMs,
+        payload: compactPayload,
+        promptFieldHashes,
+        instructionsSnapshot,
+        partitionKey,
+        diagnostic: options.onDiagnostic
+          ? event => emitDiagnostic(options, event, diagnosticCorrelation)
+          : undefined,
+        createReplacement: () => createLocalConnection(false),
+        signal: init?.signal,
+      });
+    const compactPrefixWithFreshTrigger = (compactPayload: JsonObject, timeoutMs: number) =>
+      compactWithRetainedUserInput(compactWithFreshTrigger, compactPayload, timeoutMs);
     const overflowRecovery = compactThreshold !== undefined
       ? new ResponsesOverflowRecoverySession({
         requestUrl,
@@ -533,6 +591,10 @@ export function createResponsesWebSocketFetch(
         compactThreshold,
         contextWindow: contextWindow ?? Number.MAX_SAFE_INTEGER,
         fetch: options.compactFetch,
+        compact: options.compactFetch ? undefined : compactPrefixWithFreshTrigger,
+        compactionTransport: options.compactFetch
+          ? 'responses_compact_endpoint'
+          : 'fresh_response_compaction_trigger',
         signal: init?.signal ?? undefined,
         compactTimeoutMs: options.compactTimeoutMs,
         maxCompactCalls: options.overflowRecoveryMaxCompactCalls,
@@ -552,6 +614,7 @@ export function createResponsesWebSocketFetch(
       retryPayload = sendPayload;
       compactedInputBase = rebasedInput;
       overflowRebasedEstimate = rebasedEstimate;
+      compactedInputTokens = rebasedEstimate;
       supersededEntry ??= overflowSourceEntry;
       selected = undefined;
       continued = false;
@@ -758,19 +821,7 @@ export function createResponsesWebSocketFetch(
             diagnostic: options.onDiagnostic
               ? event => emitDiagnostic(options, event, diagnosticCorrelation)
               : undefined,
-            createReplacement: () => createConnection(
-              WebSocket,
-              wsUrl,
-              headers,
-              Boolean(partitionKey),
-              partitionKey,
-              cacheAffinityKey,
-              checkpointKey,
-              checkpointStoreDir,
-              resolvedOptions,
-              debug,
-              proxyUrl,
-            ),
+            createReplacement: () => createLocalConnection(true),
             signal: init?.signal,
           });
           overflowRecovery!.recordExternalCompaction(undefined, result.usage);
@@ -778,6 +829,9 @@ export function createResponsesWebSocketFetch(
             ...retainedUserMessages(inputArray(nativeCompactionPayload)),
             ...result.output,
           ], retainedInstructionItems);
+          compactedInputTokens = compactedInputTokenEstimate(
+            compactedInput, result.output, result.usage,
+          );
           sendPayload = { ...payload, input: compactedInput };
           delete sendPayload.previous_response_id;
           retryPayload = sendPayload;
@@ -815,15 +869,17 @@ export function createResponsesWebSocketFetch(
           const triggerError = error instanceof ResponsesCompactionError ? error : undefined;
           lastNativeCompactionError = triggerError
             ?? new ResponsesCompactionError('Native compaction trigger failed');
-          // A rejected in-band trigger is a response-create rejection, not a
-          // standalone compact-endpoint rejection. It consumes the global call
-          // budget but must not prevent the dependency-safe fallback itself.
+          suppressStandaloneCompaction = triggerError?.failureClass === 'auth'
+            || triggerError?.failureClass === 'rate_limit_or_capacity';
+          if (forceCompaction && suppressStandaloneCompaction) terminalRecoveryFailure = lastNativeCompactionError;
           overflowRecovery?.recordExternalCompaction(error, triggerError?.usage, false);
           compactionUsage = overflowRecovery?.usage ?? triggerError?.usage;
-          debug('native compaction trigger unavailable; trying standalone compact endpoint');
+          debug(suppressStandaloneCompaction
+            ? 'native compaction trigger rejected by account policy; not retrying'
+            : 'native compaction trigger unavailable; trying a fresh compaction head');
           emitDiagnostic(options, {
             event: 'ws_compaction',
-            outcome: 'fallback',
+            outcome: suppressStandaloneCompaction ? 'failed' : 'fallback',
             transport: 'previous_response_compaction_trigger',
             reason: compactionReason,
             durationMs: triggerStartedAt === undefined
@@ -835,16 +891,13 @@ export function createResponsesWebSocketFetch(
             measuredInputTokens,
             estimatedInputTokens,
             errorType: boundedDiagnosticIdentifier(runtimeTypeName(error)),
-            statusCode: isObject(error) && 'statusCode' in error
-              && isNumber(error.statusCode)
-              ? error.statusCode
-              : undefined,
+            ...compactionErrorDiagnostic(triggerError),
           }, diagnosticCorrelation);
           if (!connectionEntries(partitionKey).includes(triggerEntry)) selected = undefined;
         }
       }
 
-      if (!compacted && standaloneCompactionNotFound) {
+      if (!compacted && !suppressStandaloneCompaction && standaloneCompactionNotFound) {
         debug('standalone compaction skipped after an earlier HTTP 404 on this transport');
         emitDiagnostic(options, {
           event: 'ws_compaction',
@@ -865,8 +918,11 @@ export function createResponsesWebSocketFetch(
           terminalRecoveryFailure = lastNativeCompactionError
             ?? new ResponsesCompactionError('OpenAI native compaction endpoint is unavailable', 404);
         }
-      } else if (!compacted) {
+      } else if (!compacted && !suppressStandaloneCompaction) {
         let standaloneStartedAt: number | undefined;
+        const standaloneTransport = options.compactFetch
+          ? 'responses_compact_endpoint'
+          : 'fresh_response_compaction_trigger';
         try {
           const checkpointInput = selectedCheckpoint && checkpointMatch
             ? [
@@ -896,7 +952,7 @@ export function createResponsesWebSocketFetch(
           emitDiagnostic(options, {
             event: 'ws_compaction',
             outcome: 'started',
-            transport: 'responses_compact_endpoint',
+            transport: standaloneTransport,
             mode: 'routine',
             reason: compactionReason,
             threshold: effectiveCompactThreshold,
@@ -911,18 +967,28 @@ export function createResponsesWebSocketFetch(
             source: canonicalInput ? 'canonical' : 'raw',
             compactCallAttempt: compactClaim.attempt,
           }, diagnosticCorrelation);
-          const result = await compactResponsesWindow({
-            requestUrl,
-            headers,
-            payload: compactPayload,
-            fetch: options.compactFetch,
-            signal: init?.signal ?? undefined,
-            timeoutMs: compactClaim.timeoutMs,
-          });
+          const result = options.compactFetch
+            ? await compactResponsesWindow({
+                requestUrl,
+                headers,
+                payload: compactPayload,
+                fetch: options.compactFetch,
+                signal: init?.signal ?? undefined,
+                timeoutMs: compactClaim.timeoutMs,
+              })
+            : await compactWithFreshTrigger(compactPayload, compactClaim.timeoutMs);
           overflowRecovery!.recordExternalCompaction(undefined, result.usage);
           const compactedOutput = withRehomedInstructionPrefix(
-            result.output,
+            options.compactFetch
+              ? result.output
+              : [
+                  ...retainedUserMessages(inputArray(compactPayload)),
+                  ...result.output,
+                ],
             retainedInstructionItems,
+          );
+          compactedInputTokens = compactedInputTokenEstimate(
+            compactedOutput, result.output, result.usage,
           );
           sendPayload = { ...payload, input: compactedOutput };
           delete sendPayload.previous_response_id;
@@ -937,14 +1003,14 @@ export function createResponsesWebSocketFetch(
           compactionUsage = overflowRecovery!.usage;
           decision = 'compaction_new_head';
           debug(
-            `standalone compact reduced ${inputArray(compactPayload).length} input item(s) `
+            `fresh compaction reduced ${inputArray(compactPayload).length} input item(s) `
             + `to ${result.output.length} item(s) reason=${compactionReason}`,
           );
           const usage: ResponsesCompactionUsage | undefined = result.usage;
           emitDiagnostic(options, {
             event: 'ws_compaction',
             outcome: 'completed',
-            transport: 'responses_compact_endpoint',
+            transport: standaloneTransport,
             reason: compactionReason,
             durationMs: Math.max(0, resolvedOptions.now() - standaloneStartedAt),
             threshold: effectiveCompactThreshold,
@@ -960,7 +1026,9 @@ export function createResponsesWebSocketFetch(
           const compactError = error instanceof ResponsesCompactionError ? error : undefined;
           lastNativeCompactionError = compactError
             ?? new ResponsesCompactionError('OpenAI native compaction failed');
-          if (compactError?.statusCode === 404) standaloneCompactionNotFound = true;
+          if (options.compactFetch && compactError?.statusCode === 404) {
+            standaloneCompactionNotFound = true;
+          }
           overflowRecovery?.recordExternalCompaction(error, compactError?.usage);
           compactionUsage = overflowRecovery?.usage ?? compactionUsage;
           const contextRejected = compactError?.failureClass === 'context_length';
@@ -970,7 +1038,7 @@ export function createResponsesWebSocketFetch(
           emitDiagnostic(options, {
             event: 'ws_compaction',
             outcome: contextRejected ? 'overflow_recovery' : 'fallback',
-            transport: 'responses_compact_endpoint',
+            transport: standaloneTransport,
             reason: compactionReason,
             durationMs: standaloneStartedAt === undefined
               ? undefined
@@ -982,11 +1050,7 @@ export function createResponsesWebSocketFetch(
             measuredInputTokens,
             estimatedInputTokens,
             errorType: boundedDiagnosticIdentifier(runtimeTypeName(error)),
-            statusCode: compactError?.statusCode,
-            failureClass: compactError?.failureClass,
-            errorCode: boundedDiagnosticIdentifier(compactError?.errorCode),
-            providerErrorType: boundedDiagnosticIdentifier(compactError?.errorType),
-            errorFingerprint: compactError?.errorFingerprint,
+            ...compactionErrorDiagnostic(compactError),
           }, diagnosticCorrelation);
           if (contextRejected) await recoverRejectedCompaction();
           else if (forceCompaction) terminalRecoveryFailure = lastNativeCompactionError;
@@ -1183,7 +1247,7 @@ export function createResponsesWebSocketFetch(
         checkpointId, checkpointKey, requestInput, assistantItem, summaryHash,
         nativeRequestInput: inputArray(nativeCompactionPayload),
         compactedInputBase,
-        compactionOutputTokens: compactionUsage?.outputTokens,
+        compactionOutputTokens: compactedInputTokens ?? compactionUsage?.outputTokens,
         promptFieldHashes, instructionsSnapshot, now, checkpointStoreDir,
       });
       if (stageCompactionCheckpoint) {
@@ -1264,11 +1328,7 @@ export function createResponsesWebSocketFetch(
             : persistedNextCompactionInputTokens,
           supersededEntry,
           claudeCompactionRequest,
-          claudeCompactionSummaryHash: selectedMatch?.mode === 'claude_compaction_summary'
-            ? selected?.claudeCompactionSummaryHash
-            : checkpointMatch?.mode === 'claude_compaction_summary'
-              ? selectedCheckpoint?.claudeCompactionSummaryHash
-              : undefined,
+          claudeCompactionSummaryHash: headPlan.matchedCompactionSummaryHash,
           onCompactionCheckpoint: diagnosticCorrelation?.onCompactionCheckpoint,
           stageCompactionCheckpoint,
           requireDurableCompactionCheckpoint: forceCompaction
@@ -1296,35 +1356,11 @@ export function createResponsesWebSocketFetch(
           emitDiagnostic: options.onDiagnostic
             ? event => emitDiagnostic(options, event, diagnosticCorrelation)
             : undefined,
-          createReplacement: () => createConnection(
-            WebSocket,
-            wsUrl,
-            headers,
-            persistent,
-            partitionKey,
-            cacheAffinityKey,
-            checkpointKey,
-            checkpointStoreDir,
-            resolvedOptions,
-            debug,
-            proxyUrl,
-          ),
+          createReplacement: () => createLocalConnection(persistent),
         };
         activeContext = ctx;
 
-        const entry = selected ?? createConnection(
-          WebSocket,
-          wsUrl,
-          headers,
-          persistent,
-          partitionKey,
-          cacheAffinityKey,
-          checkpointKey,
-          checkpointStoreDir,
-          resolvedOptions,
-          debug,
-          proxyUrl,
-        );
+        const entry = selected ?? createLocalConnection(persistent);
         if (decision === 'history_mismatch_reused_head') {
           beginRecycledLineage(entry);
           repartitionEntry(entry, partitionKey, checkpointKey, checkpointStoreDir);
