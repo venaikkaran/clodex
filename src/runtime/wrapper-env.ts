@@ -10,6 +10,7 @@ import {
   applyBuiltinModelOverridesWithProvenance,
   clearInheritedBuiltinOverrides,
 } from '../models/builtin-alias-env.js';
+import { claudeCodeClientModelId } from '../models/context-model-id.js';
 import {
   networkEnvBaseline,
   PROXY_ENV_VARS,
@@ -206,7 +207,10 @@ export function computeWrapperEnv(
     delete env[LAUNCH_TICKET_ENV];
     setAnthropicCustomHeader(env, LAUNCH_TICKET_HEADER, undefined);
   }
-  applyBuiltinModelOverridesWithProvenance(env, state.builtinModelOverrides, baseEnv);
+  applyBuiltinModelOverridesWithProvenance(env, {
+    fable: claudeCodeClientModelId('claude-fable-5'),
+    ...state.builtinModelOverrides,
+  }, baseEnv);
   applyClaudeProxyReliabilityEnv(env);
   applyClodexClaudeFastModeEnv(env);
   recordNetworkEnvMutation(baseline, env);

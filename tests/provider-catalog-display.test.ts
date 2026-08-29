@@ -137,10 +137,16 @@ describe('provider-catalog-display', () => {
         brand: 'GPT',
         modelFormat: 'openai',
         upstreamModelId: 'gpt-oauth-route',
+        rawContextWindow: 272_000,
+        contextWindow: 258_400,
       }],
     }]);
 
-    expect(models[0]?.authRef).toBe(TEST_HELPER_REF);
+    expect(models[0]).toMatchObject({
+      authRef: TEST_HELPER_REF,
+      rawContextWindow: 272_000,
+      contextWindow: 258_400,
+    });
   });
 
   describe('formatRegistryAuthLabel', () => {

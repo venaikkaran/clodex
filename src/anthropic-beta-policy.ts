@@ -199,7 +199,7 @@ function extractConfiguredBetaTokens(
 // route/request predicate, and tests for the positive and every negative.
 
 /** Long-context capability beta; canonical fixed spelling, matched exactly. */
-const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
+export const CONTEXT_1M_BETA = 'context-1m-2025-08-07';
 
 /**
  * The two tool-search capability betas, canonical fixed spellings.

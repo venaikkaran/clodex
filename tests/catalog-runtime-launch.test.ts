@@ -49,7 +49,8 @@ const nativeRoute: ProxyRoute = {
   upstreamUrl: '',
   apiKey: 'oauth-token',
   modelFormat: 'openai',
-  contextWindow: 272_000,
+  contextWindow: 258_400,
+  rawContextWindow: 272_000,
   npm: '@ai-sdk/openai',
   providerId: 'openai-oauth',
   authType: 'oauth',
@@ -100,7 +101,9 @@ describe('catalog launch native compaction ownership', () => {
 
     expect(state.routes.map(route => route.nativeCompaction)).toEqual([true, true]);
     expect(state.launchEnv?.CLODEX_NATIVE_CONTEXT_OWNER).toBeUndefined();
-    expect(state.launchEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('244800');
+    expect(state.launchEnv?.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('258400');
+    expect(state.launchEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
+    expect(state.launchEnv?.DISABLE_AUTO_COMPACT).toBeUndefined();
   });
 
   it('keeps native compaction available when the catalog also has an unrelated route', async () => {
@@ -141,7 +144,7 @@ describe('catalog launch native compaction ownership', () => {
     const settings = JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8'));
     expect(settings.modelPicker).toEqual({
       options: [{
-        model: 'claude-gpt-5-6-sol[1m]',
+        model: 'claude-gpt-5-6-sol',
         label: 'GPT-5.6 Sol',
         description: 'Clodex: claude-gpt-5-6-sol',
       }],

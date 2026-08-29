@@ -87,7 +87,7 @@ describe('native Claude agents', () => {
         { name: 'luna', unavailableReason: 'missing credentials' },
       ], { CLAUDE_CONFIG_DIR: root });
 
-      expect(readFileSync(join(agents, 'clodex-sol.md'), 'utf8')).toContain('model: sol[1m]');
+      expect(readFileSync(join(agents, 'clodex-sol.md'), 'utf8')).toContain('model: sol\n');
       expect(readFileSync(userTerra, 'utf8')).toBe('user-owned terra agent\n');
       expect(() => readFileSync(join(agents, 'clodex-luna.md'), 'utf8')).toThrow();
 

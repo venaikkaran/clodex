@@ -57,7 +57,7 @@ describe('Claude PreModelSwitch hook', () => {
           fromModel: 'fable',
           toModel: 'sol',
         },
-        timeoutMs: 2_000,
+        timeoutMs: 10_000,
       },
     });
     expect(output).toBe('');

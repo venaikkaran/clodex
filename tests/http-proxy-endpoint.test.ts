@@ -56,8 +56,15 @@ const COMPACT_INSTRUCTION = [
 
 async function hybridFailure(
   anthropicResponse: string,
-  compactForHybrid: () => Promise<DualCompactionNativeHalf>,
-): Promise<{ status: number; body: string; pairFiles: string[]; journalFiles: string[] }> {
+  compactForHybrid?: () => Promise<DualCompactionNativeHalf>,
+  claudeSessionId: string | null = '11111111-1111-4111-8111-111111111111',
+): Promise<{
+  status: number;
+  body: string;
+  nativeStatus: string | null;
+  pairFiles: string[];
+  journalFiles: string[];
+}> {
   const previousHome = process.env['CLODEX_HOME'];
   const home = mkdtempSync(join(tmpdir(), 'clodex-dual-endpoint-failure-'));
   process.env['CLODEX_HOME'] = home;
@@ -67,7 +74,10 @@ async function hybridFailure(
     cert: certificates.serverCert,
   }, async (request, response) => {
     await requestBody(request);
-    response.writeHead(200, { 'content-type': 'application/json' });
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      'x-clodex-hybrid-native-status': 'paired',
+    });
     response.end(anthropicResponse);
   });
   const originPort = await listen(origin);
@@ -103,7 +113,7 @@ async function hybridFailure(
       headers: {
         'content-type': 'application/json',
         'x-clodex-launch-ticket': 'signed-ticket',
-        'x-claude-code-session-id': '11111111-1111-4111-8111-111111111111',
+        ...(claudeSessionId && { 'x-claude-code-session-id': claudeSessionId }),
       },
       body: JSON.stringify({
         model: 'claude-fable-5',
@@ -121,6 +131,7 @@ async function hybridFailure(
     return {
       status: response.status,
       body,
+      nativeStatus: response.headers.get('x-clodex-hybrid-native-status'),
       pairFiles: checkpointFiles.filter(name => name.startsWith('v5-p-')),
       journalFiles: checkpointFiles.filter(name => name.startsWith('v5-j-')),
     };
@@ -131,6 +142,71 @@ async function hybridFailure(
     if (previousHome === undefined) delete process.env['CLODEX_HOME'];
     else process.env['CLODEX_HOME'] = previousHome;
     rmSync(home, { recursive: true, force: true });
+  }
+}
+
+async function preservesOneMillionModelIdentity(): Promise<void> {
+  const certificates = ensureHttpProxyCertificates();
+  const upstreamModels: string[] = [];
+  const origin = https.createServer({
+    key: certificates.serverKey,
+    cert: certificates.serverCert,
+  }, async (request, response) => {
+    // SAFETY: this fixture sends only the Anthropic request shape below.
+    const body = JSON.parse(await requestBody(request)) as AnthropicRequest;
+    upstreamModels.push(body.model);
+    if (body.stream) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end([
+        'event: message_start',
+        `data: ${JSON.stringify({
+          type: 'message_start',
+          message: { type: 'message', model: body.model, content: [] },
+        })}`,
+        '',
+        '',
+      ].join('\n'));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ type: 'message', model: body.model, content: [] }));
+  });
+  const originPort = await listen(origin);
+  const endpoint = await startHttpProxy({
+    routes: [],
+    endpointMode: true,
+    compactionModeForLaunchTicket: ticket => ticket === 'signed-ticket' ? 'hybrid' : undefined,
+    anthropicOrigin: `https://127.0.0.1:${originPort}`,
+    anthropicRejectUnauthorized: false,
+  });
+  const send = (model: string, stream: boolean) => fetch(
+    `http://127.0.0.1:${endpoint.port}/v1/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-clodex-launch-ticket': 'signed-ticket',
+      },
+      body: JSON.stringify({
+        model,
+        stream,
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    },
+  );
+  try {
+    const json = await send('claude-fable-5[1M]', false);
+    expect(json.status).toBe(200);
+    expect(await json.json()).toMatchObject({ model: 'claude-fable-5[1M]' });
+
+    const sse = await send('claude-fable-5[1m]', true);
+    expect(sse.status).toBe(200);
+    expect(await sse.text()).toContain('"model":"claude-fable-5[1m]"');
+    expect(upstreamModels).toEqual(['claude-fable-5', 'claude-fable-5']);
+  } finally {
+    await endpoint.close();
+    origin.closeAllConnections();
+    origin.close();
   }
 }
 
@@ -276,6 +352,9 @@ describe('zero-patch Anthropic endpoint', () => {
       origin.close();
     }
   });
+
+  it('strips the client-only 1M suffix upstream and preserves the response model id',
+    preservesOneMillionModelIdentity);
 
   it('does not pass Anthropic credentials into translated routes', async () => {
     const observed: http.IncomingHttpHeaders[] = [];
@@ -504,13 +583,14 @@ describe('zero-patch Anthropic endpoint', () => {
     }
   });
 
-  it('uses Claude for a Sol Hybrid summary and withholds it until native state commits', async () => {
+  it('uses the readable Claude summary as canonical and pairs compatible native state', async () => {
     const previousHome = process.env['CLODEX_HOME'];
     const home = mkdtempSync(join(tmpdir(), 'clodex-dual-endpoint-'));
     process.env['CLODEX_HOME'] = home;
     const certificates = ensureHttpProxyCertificates();
     const summary = `<summary>${'portable Fable context '.repeat(12)}</summary>`;
     let readableRequestBody = '';
+    let readableBeta: string | undefined;
     let readableArrived!: () => void;
     const readableReady = new Promise<void>(resolve => { readableArrived = resolve; });
     const origin = https.createServer({
@@ -518,11 +598,20 @@ describe('zero-patch Anthropic endpoint', () => {
       cert: certificates.serverCert,
     }, async (request, response) => {
       readableRequestBody = await requestBody(request);
+      readableBeta = Array.isArray(request.headers['anthropic-beta'])
+        ? request.headers['anthropic-beta'].join(',')
+        : request.headers['anthropic-beta'];
       response.writeHead(200, {
         'content-type': 'text/event-stream',
         'x-readable-checkpoint': 'held',
       });
       response.end([
+        'event: message_start',
+        `data: ${JSON.stringify({
+          type: 'message_start',
+          message: { type: 'message', model: 'claude-fable-5', content: [] },
+        })}`,
+        '',
         'event: content_block_delta',
         `data: ${JSON.stringify({
           type: 'content_block_delta',
@@ -609,20 +698,32 @@ describe('zero-patch Anthropic endpoint', () => {
 
     try {
       await readableReady;
-      await Bun.sleep(10);
-      expect(downstreamSettled).toBe(false);
-      expect(readdirSync(join(home, 'responses-checkpoints'))
-        .filter(name => name.startsWith('v5-j-'))).toHaveLength(1);
-      releaseNative(nativeHalf());
       const response = await downstream;
+      expect(downstreamSettled).toBe(true);
       expect(response.status).toBe(200);
+      expect(response.headers.get('x-clodex-hybrid-native-status')).toBe('pending');
       expect(response.headers.get('x-readable-checkpoint')).toBe('held');
       const responseBody = await response.text();
       expect(responseBody).toContain(summary);
+      expect(responseBody).toContain('"model":"sol"');
+      expect(responseBody).not.toContain('"model":"claude-fable-5"');
       expect(responseBody).not.toContain('Context compacted natively by OpenAI');
+      expect(readdirSync(join(home, 'responses-checkpoints'))
+        .filter(name => name.startsWith('v5-j-'))).toHaveLength(1);
+      expect(readdirSync(join(home, 'responses-checkpoints'))
+        .filter(name => name.startsWith('v5-p-'))).toHaveLength(0);
+
+      releaseNative(nativeHalf());
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const files = readdirSync(join(home, 'responses-checkpoints'));
+        if (files.some(name => name.startsWith('v5-p-'))
+          && !files.some(name => name.startsWith('v5-j-'))) break;
+        await Bun.sleep(10);
+      }
       // SAFETY: The fixture records the JSON body accepted by the Anthropic endpoint.
       const readableRequest = JSON.parse(readableRequestBody) as AnthropicRequest;
       expect(readableRequest.model).toBe('claude-fable-5');
+      expect(readableBeta).toBe('context-1m-2025-08-07');
       expect(readableRequest.messages.at(-1)?.content).toBe(COMPACT_INSTRUCTION);
       expect(nativeRequestBody?.messages).toEqual(readableRequest.messages);
       expect(readdirSync(join(home, 'responses-checkpoints'))
@@ -639,15 +740,41 @@ describe('zero-patch Anthropic endpoint', () => {
     }
   });
 
-  it('does not release a readable compact response when native compaction fails', async () => {
+  it('commits the readable summary when OpenAI rejects the larger Fable prefix', async () => {
     const summary = `<summary>${'private readable context '.repeat(12)}</summary>`;
     const result = await hybridFailure(
       JSON.stringify({ type: 'message', content: [{ type: 'text', text: summary }] }),
-      () => Promise.reject(new Error('native compactor unavailable')),
+      () => Promise.reject(new Error('input exceeds the OpenAI context window')),
     );
-    expect(result.status).toBe(503);
-    expect(result.body).toContain('OpenAI native compaction failed');
-    expect(result.body).not.toContain(summary);
+    expect(result.status).toBe(200);
+    expect(result.body).toContain(summary);
+    expect(result.nativeStatus).toBe('compaction-failed');
+    expect(result.pairFiles).toEqual([]);
+    expect(result.journalFiles).toEqual([]);
+  });
+
+  it('commits the readable summary when no optional OpenAI compactor is available', async () => {
+    const summary = `<summary>${'canonical readable context '.repeat(12)}</summary>`;
+    const result = await hybridFailure(
+      JSON.stringify({ type: 'message', content: [{ type: 'text', text: summary }] }),
+    );
+    expect(result.status).toBe(200);
+    expect(result.body).toContain(summary);
+    expect(result.nativeStatus).toBe('unavailable');
+    expect(result.pairFiles).toEqual([]);
+    expect(result.journalFiles).toEqual([]);
+  });
+
+  it('commits the readable summary without a session id needed only by native state', async () => {
+    const summary = `<summary>${'session-independent readable context '.repeat(12)}</summary>`;
+    const result = await hybridFailure(
+      JSON.stringify({ type: 'message', content: [{ type: 'text', text: summary }] }),
+      () => Promise.reject(new Error('must not run')),
+      null,
+    );
+    expect(result.status).toBe(200);
+    expect(result.body).toContain(summary);
+    expect(result.nativeStatus).toBe('session-unavailable');
     expect(result.pairFiles).toEqual([]);
     expect(result.journalFiles).toEqual([]);
   });

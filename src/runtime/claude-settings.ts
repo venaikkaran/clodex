@@ -15,8 +15,9 @@ import {
 } from './claude-isolation.js';
 import { PRE_MODEL_SWITCH_HOOK_COMMAND } from './model-switch-hook.js';
 import {
+  claudeCodeClientModelId,
   normalizeRouteLookupId,
-  stripOneMContextSuffix,
+  ONE_M_CONTEXT_WINDOW,
 } from '../models/context-model-id.js';
 import { DEFAULT_CONTEXT_WINDOW } from '../models/context-window.js';
 import {
@@ -61,15 +62,10 @@ interface SyncClaudeSettingsOptions {
   modelSwitchHook?: ClaudeHookCommand;
 }
 
-const AUTO_COMPACT_CONTEXT_RATIO = 0.9;
-const CLAUDE_ONE_M_CONTEXT_WINDOW = 1_000_000;
 const CLODEX_PICKER_DESCRIPTION_PREFIX = 'Clodex: ';
 
 function pickerModelId(modelId: string, contextWindow: number | undefined): string {
-  const bare = stripOneMContextSuffix(modelId);
-  return contextWindow !== undefined && contextWindow > DEFAULT_CONTEXT_WINDOW
-    ? `${bare}[1m]`
-    : bare;
+  return claudeCodeClientModelId(modelId, contextWindow);
 }
 
 export function buildClaudeModelPickerOptions(
@@ -183,6 +179,15 @@ function validContextWindows(routes: readonly ModelPickerRoute[]): number[] {
     ));
 }
 
+function claudeFallbackContextWindow(
+  routes: readonly ModelPickerRoute[],
+): number | undefined {
+  const windows = validContextWindows(routes);
+  if (windows.length === 0) return undefined;
+  const globalWindows = windows.filter(window => window < ONE_M_CONTEXT_WINDOW);
+  return globalWindows.length > 0 ? Math.min(...globalWindows) : DEFAULT_CONTEXT_WINDOW;
+}
+
 function catalogClaudeEnv(
   current: ClaudeSettingValue | undefined,
   routes: readonly ModelPickerRoute[],
@@ -193,14 +198,9 @@ function catalogClaudeEnv(
   // These are per-session values. Remove values written by older Clodex builds.
   delete next['DISABLE_AUTO_COMPACT'];
   delete next['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
-  const contextWindows = validContextWindows(routes);
-  if (contextWindows.length === 0) return next;
-
-  next['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] = String(
-    contextWindows.some(window => window > DEFAULT_CONTEXT_WINDOW)
-      ? CLAUDE_ONE_M_CONTEXT_WINDOW
-      : DEFAULT_CONTEXT_WINDOW,
-  );
+  const contextWindow = claudeFallbackContextWindow(routes);
+  if (contextWindow === undefined) return next;
+  next['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] = String(contextWindow);
   return next;
 }
 
@@ -210,13 +210,9 @@ export function applyClaudeCompactionModeEnv(
   routes: readonly ModelPickerRoute[],
   compactionMode: CompactionMode,
 ): void {
-  const contextWindows = validContextWindows(routes);
-  if (contextWindows.length > 0) {
-    env['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] = String(
-      contextWindows.some(window => window > DEFAULT_CONTEXT_WINDOW)
-        ? CLAUDE_ONE_M_CONTEXT_WINDOW
-        : DEFAULT_CONTEXT_WINDOW,
-    );
+  const contextWindow = claudeFallbackContextWindow(routes);
+  if (contextWindow !== undefined) {
+    env['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] = String(contextWindow);
   }
   delete env['CLODEX_NATIVE_CONTEXT_OWNER'];
   if (compactionMode === 'openai-locked') {
@@ -226,13 +222,7 @@ export function applyClaudeCompactionModeEnv(
     return;
   }
   delete env['DISABLE_AUTO_COMPACT'];
-  if (contextWindows.length > 0) {
-    env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] = String(
-      Math.floor(Math.min(...contextWindows) * AUTO_COMPACT_CONTEXT_RATIO),
-    );
-  } else {
-    delete env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
-  }
+  delete env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'];
 }
 
 function pickerOptionModel(value: ClaudeSettingValue): string | undefined {
@@ -282,7 +272,7 @@ function modelSwitchHooks(
         type: 'command',
         command: command.command,
         args: command.args,
-        timeout: 5,
+        timeout: 15,
       }],
     },
   ];

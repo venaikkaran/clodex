@@ -63,6 +63,7 @@ import {
   upstreamHttpStatus,
 } from '../transport/upstream-error.js';
 import { resolveContextWindow } from '../models/context-window.js';
+import { stripOneMContextSuffix } from '../models/context-model-id.js';
 import { reportPricingBoundaryCrossing } from '../models/pricing-boundary.js';
 import {
   translateRequest as sdkTranslateRequest,
@@ -736,7 +737,7 @@ function lookupModel(res: HttpResponseWriter, catalog: ModelCatalog, modelId: Js
     return null;
   }
 
-  const model = catalog.get(modelId);
+  const model = catalog.get(modelId) ?? catalog.get(stripOneMContextSuffix(modelId));
   if (!model) {
     sendJson(res, 400, { error: { message: `Unknown model: ${modelId}` } });
     return null;
@@ -782,7 +783,7 @@ async function getOrInitLanguageModel(
           modelFormat: model.modelFormat,
           npm,
         })
-        ? resolveOpenAiCompactionThreshold(model.contextWindow)
+        ? resolveOpenAiCompactionThreshold(model.rawContextWindow ?? model.contextWindow)
         : undefined,
       openAiContextWindow: model.authType === 'oauth'
         ? resolveContextWindow(upstreamModelId(model), model.contextWindow)

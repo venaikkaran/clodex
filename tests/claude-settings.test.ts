@@ -26,7 +26,7 @@ const routes = [
   {
     aliasId: 'clodex:openai-oauth:gpt-5.6-sol',
     displayName: 'GPT-5.6 Sol (OpenAI)',
-    contextWindow: 272_000,
+    contextWindow: 258_400,
   },
   {
     aliasId: 'clodex:test:small',
@@ -62,20 +62,32 @@ describe('native Claude model picker settings', () => {
     expect(() => readClaudeDefaultModel(isolatedEnv(root))).toThrow('must be a string');
   });
 
-  it('lists every active alias, adds [1m] identities, and keeps unaliased routes', () => {
+  it('lists every active alias without mislabeling intermediate context windows', () => {
     expect(buildClaudeModelPickerOptions(routes, [
       { name: 'sol', routeId: routes[0]!.aliasId },
       { name: 'work-sol', routeId: `${routes[0]!.aliasId}[1m]` },
       { name: 'missing', unavailableReason: 'target unavailable' },
     ])).toEqual([
-      { model: 'sol[1m]', label: 'sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
-      { model: 'work-sol[1m]', label: 'work-sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
+      { model: 'sol', label: 'sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
+      { model: 'work-sol', label: 'work-sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
       {
         model: 'clodex:test:small',
         label: 'Small (Test)',
         description: 'Clodex: clodex:test:small',
       },
     ]);
+  });
+
+  it('adds [1m] only for a real 1M route', () => {
+    expect(buildClaudeModelPickerOptions([{
+      aliasId: 'claude-fable-5',
+      displayName: 'Claude Fable 5',
+      contextWindow: 1_000_000,
+    }], [])).toEqual([{
+      model: 'claude-fable-5[1m]',
+      label: 'Claude Fable 5',
+      description: 'Clodex: claude-fable-5',
+    }]);
   });
 
   it('does nothing without the isolated CLAUDE_CONFIG_DIR', () => {
@@ -139,18 +151,18 @@ describe('native Claude model picker settings', () => {
     ], { env: isolatedEnv(root) })).toBe(true);
 
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
-      model: 'sol[1m]',
+      model: 'sol',
       effortLevel: 'high',
       env: {
         KEEP_ME: 'yes',
-        CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: '200000',
       },
       modelPicker: {
         replaceBuiltInOptions: false,
         futureField: 'kept',
         options: [
           { model: 'my-local-model', label: 'Mine', description: 'User row' },
-          { model: 'sol[1m]', label: 'sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
+          { model: 'sol', label: 'sol', description: 'Clodex: GPT-5.6 Sol (OpenAI)' },
           {
             model: 'clodex:test:small',
             label: 'Small (Test)',
@@ -178,7 +190,7 @@ describe('native Claude model picker settings', () => {
       env: isolatedEnv(root),
     });
     expect(JSON.parse(readFileSync(path, 'utf8')).env).toEqual({
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '258400',
     });
 
     const portable: NodeJS.ProcessEnv = {};
@@ -187,17 +199,48 @@ describe('native Claude model picker settings', () => {
     applyClaudeCompactionModeEnv(portable, routes, 'portable');
     applyClaudeCompactionModeEnv(hybrid, routes, 'hybrid');
     applyClaudeCompactionModeEnv(locked, routes, 'openai-locked');
-    expect(portable).toMatchObject({
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '180000',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
+    expect(portable).toEqual({
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '200000',
     });
     expect(hybrid).toEqual(portable);
+    expect(portable.DISABLE_AUTO_COMPACT).toBeUndefined();
+    expect(portable.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
     expect(locked).toMatchObject({
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '200000',
       CLODEX_NATIVE_CONTEXT_OWNER: '1',
       DISABLE_AUTO_COMPACT: '1',
     });
     expect(locked.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
+  });
+
+  it('keeps true 1M identities out of the global fallback window', () => {
+    const root = mkdtempSync(join(tmpdir(), 'clodex-claude-settings-'));
+    const mixed: NodeJS.ProcessEnv = {};
+    const fableOnly: NodeJS.ProcessEnv = {};
+    const fable = {
+      aliasId: 'claude-fable-5',
+      displayName: 'Claude Fable 5',
+      contextWindow: 1_000_000,
+    };
+
+    applyClaudeCompactionModeEnv(mixed, [...routes, fable], 'portable');
+    applyClaudeCompactionModeEnv(fableOnly, [fable], 'portable');
+    syncClaudeModelPickerSettings([fable], [], { env: isolatedEnv(root) });
+
+    expect(mixed.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('200000');
+    expect(fableOnly.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('200000');
+    expect(JSON.parse(readFileSync(join(root, 'settings.json'), 'utf8')).env)
+      .toEqual({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: '200000' });
+  });
+
+  it('uses the smallest mixed non-1M window rather than overstating Sol', () => {
+    const env: NodeJS.ProcessEnv = {};
+    applyClaudeCompactionModeEnv(env, [
+      routes[0]!,
+      { aliasId: 'clodex:test:max', displayName: 'Max', contextWindow: 828_400 },
+    ], 'hybrid');
+
+    expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('258400');
   });
 
   it('adds one generated switch guard and preserves user hooks', () => {
@@ -213,7 +256,7 @@ describe('native Claude model picker settings', () => {
               type: 'command',
               command: '/old/bun',
               args: ['/old/clodex.js', '__pre-model-switch'],
-              timeout: 5,
+              timeout: 15,
             }],
           },
         ],
@@ -241,7 +284,7 @@ describe('native Claude model picker settings', () => {
             type: 'command',
             command: '/new/bun',
             args: ['/new/clodex.js', '__pre-model-switch'],
-            timeout: 5,
+            timeout: 15,
           }],
         },
       ],

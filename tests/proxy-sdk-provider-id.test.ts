@@ -120,7 +120,8 @@ describe('SDK proxy provider identity', () => {
       providerId: 'openai-oauth',
       authType: 'oauth',
       oauthAccountId: 'acct-proxy-compaction',
-      contextWindow: 272_000,
+      rawContextWindow: 272_000,
+      contextWindow: 258_400,
     };
 
     const handle = await startProxyCatalog([route], route.aliasId, false);
@@ -135,7 +136,7 @@ describe('SDK proxy provider identity', () => {
     expect(res.status, res.body).toBe(200);
     expect(createLanguageModel).toHaveBeenCalledWith(expect.objectContaining({
       compactionMode: 'hybrid',
-      openAiCompactThreshold: 217_600,
+      openAiCompactThreshold: 244_800,
     }));
     const responseOptions = asMocked(generateAnthropicResponse).mock.calls.at(-1)?.[3];
     expect(responseOptions?.openAiPrivateStateTarget).toMatchObject({

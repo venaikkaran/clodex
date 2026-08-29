@@ -1,12 +1,10 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { CompactionMode } from '../compaction-mode.js';
 import { getResponsesCheckpointsPath } from '../config/paths.js';
-import {
-  dualCompactionStateForSession,
-  type DualCompactionSessionState,
-} from '../oauth/dual-compaction.js';
 import {
   loadStoredResponsesCheckpoints,
   type StoredResponsesCheckpoint,
@@ -23,9 +21,11 @@ import type {
   ModelSwitchCheckRequest,
 } from '../runtime/model-switch-hook.js';
 import { isObject, isString } from '../runtime/type-guards.js';
-import { claudeSessionPromptCacheKey } from '../sdk-adapter.js';
+import { estimateAnthropicInputTokens } from '../providers/anthropic-endpoints.js';
+import { claudeSessionPromptCacheKey, isAnthropicRequest } from '../sdk-adapter.js';
 
-const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES = 512 * 1024 * 1024;
+const MODEL_SWITCH_HOST_RESERVE = 32_000;
 const CLAUDE_TRANSCRIPT_COMPACTION_PREFIX =
   'This session is being continued from a previous conversation.\n\n';
 const CLAUDE_LOCAL_COMMAND_CAVEAT =
@@ -52,6 +52,11 @@ interface TranscriptNativeCheckpoint {
   checkpoint?: DurableNativeCheckpoint;
 }
 
+interface TranscriptModelSwitchState {
+  native?: TranscriptNativeCheckpoint;
+  readableInputTokens: number;
+}
+
 interface TranscriptCheckpointRequest {
   sessionId: string;
   agentId?: string;
@@ -65,6 +70,29 @@ interface TranscriptNode {
   index: number;
 }
 
+function transcriptToolIds(
+  message: JsonObject | undefined,
+  type: 'tool_use' | 'tool_result',
+): string[] {
+  if (!Array.isArray(message?.content)) return [];
+  const key = type === 'tool_use' ? 'id' : 'tool_use_id';
+  return message.content.flatMap(block => (
+    isJsonObject(block) && block.type === type && isJsonString(block[key])
+      ? [block[key]]
+      : []
+  ));
+}
+
+function compactCommandContent(message: JsonObject | undefined): string | undefined {
+  const content = message?.content;
+  if (!isJsonString(content)) return undefined;
+  return /^\/compact(?: [\s\S]*)?$/.test(content)
+    || content === CLAUDE_LOCAL_COMMAND_CAVEAT
+    || content.startsWith(CLAUDE_COMPACT_COMMAND_PREFIX)
+    ? content
+    : undefined;
+}
+
 interface ModelSwitchGuardOptions {
   compactionModeForTicket: (ticket: string) => CompactionMode | undefined;
   resolveNativeCompactionIdentity: (
@@ -73,11 +101,6 @@ interface ModelSwitchGuardOptions {
   ) => Promise<OpenAiCompactionIdentity | undefined>;
   checkpointsDirectory?: string;
   claudeConfigDirectory?: string;
-  dualStateForSession?: (
-    directory: string,
-    sessionId: string,
-    agentId?: string,
-  ) => DualCompactionSessionState;
   nativeCheckpointForTranscript?: (
     request: TranscriptCheckpointRequest,
   ) => Promise<TranscriptNativeCheckpoint | undefined>;
@@ -146,6 +169,29 @@ function recordMatchesSession(
 ): boolean {
   return record.sessionId === sessionId
     && (agentId ? record.agentId === agentId : record.agentId === undefined);
+}
+
+function hasCompleteToolDependencies(messages: JsonObject[]): boolean {
+  const pending = new Set<string>();
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const value of message.content) {
+      if (!isJsonObject(value)) return false;
+      if (value.type === 'tool_use') {
+        if (message.role !== 'assistant'
+          || !isJsonString(value.id)
+          || seen.has(value.id)) return false;
+        seen.add(value.id);
+        pending.add(value.id);
+      } else if (value.type === 'tool_result') {
+        if (message.role !== 'user'
+          || !isJsonString(value.tool_use_id)
+          || !pending.delete(value.tool_use_id)) return false;
+      }
+    }
+  }
+  return pending.size === 0;
 }
 
 function isVerifiedRawCompactArtifact(
@@ -222,21 +268,36 @@ function uniqueDescendantLeaf(
   return leaves[0]!;
 }
 
-/** Read only Claude's real transcript path and bind a native marker to its durable checkpoint. */
-export async function transcriptNativeCompactionCheckpoint(
+async function transcriptModelSwitchState(
   request: TranscriptCheckpointRequest,
   options: {
     claudeConfigDirectory?: string;
     checkpointsDirectory?: string;
   } = {},
-): Promise<TranscriptNativeCheckpoint | undefined> {
+): Promise<TranscriptModelSwitchState> {
   const configuredDirectory = options.claudeConfigDirectory
     ?? process.env['CLAUDE_CONFIG_DIR']?.trim();
   if (!configuredDirectory || !isAbsolute(request.transcriptPath)) {
     throw new Error('Claudex transcript root is unavailable');
   }
   const projectsRoot = await realpath(resolve(configuredDirectory, 'projects'));
-  const sourceStat = await lstat(request.transcriptPath);
+  let sourceStat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    sourceStat = await lstat(request.transcriptPath);
+  } catch (error) {
+    if (!isObject(error) || !('code' in error) || error.code !== 'ENOENT') throw error;
+    const parent = await realpath(dirname(request.transcriptPath));
+    const absentPath = resolve(parent, basename(request.transcriptPath));
+    if (!transcriptPathMatchesRequest(
+      absentPath,
+      projectsRoot,
+      request.sessionId,
+      request.agentId,
+    )) {
+      throw new Error('Claude transcript path does not match this session', { cause: error });
+    }
+    return { readableInputTokens: 0 };
+  }
   if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) {
     throw new Error('Claude transcript must be a regular non-symlink file');
   }
@@ -250,67 +311,115 @@ export async function transcriptNativeCompactionCheckpoint(
     throw new Error('Claude transcript path does not match this session');
   }
 
-  const handle = await open(transcriptPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let serialized: string;
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) {
-      throw new Error('Claude transcript is not a bounded regular file');
-    }
-    serialized = await handle.readFile({ encoding: 'utf8' });
-  } finally {
-    await handle.close();
-  }
-
   const nodes = new Map<string, TranscriptNode>();
   const orderedNodes: TranscriptNode[] = [];
   let lastPrompt: { leafUuid: string; index: number } | undefined;
   let latestCompactBoundary: { uuid: string; index: number } | undefined;
   let recordIndex = 0;
-  for (const line of serialized.split('\n')) {
-    if (!line.trim()) continue;
-    let parsed: JsonValue;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      throw new Error('Claude transcript contains malformed JSONL');
-    }
-    if (!isJsonObject(parsed)) throw new Error('Claude transcript contains an invalid record');
-    const index = recordIndex++;
-    if (parsed.type === 'last-prompt') {
-      if (parsed.sessionId !== request.sessionId
-        || !isJsonString(parsed.leafUuid)
-        || !SESSION_ID_PATTERN.test(parsed.leafUuid)) {
-        throw new Error('Claude transcript has an invalid active leaf');
-      }
-      lastPrompt = { leafUuid: parsed.leafUuid, index };
-    }
-    if (parsed.uuid === undefined) continue;
-    if (!isJsonString(parsed.uuid)
-      || !SESSION_ID_PATTERN.test(parsed.uuid)
-      || (parsed.parentUuid !== null && (
-        !isJsonString(parsed.parentUuid) || !SESSION_ID_PATTERN.test(parsed.parentUuid)
-      ))
-      || nodes.has(parsed.uuid)) {
-      throw new Error('Claude transcript contains an invalid conversation tree');
-    }
-    const node = {
-      uuid: parsed.uuid,
-      record: parsed,
-      parentUuid: parsed.parentUuid,
-      index,
-    };
-    nodes.set(parsed.uuid, node);
-    orderedNodes.push(node);
-    if (parsed.type === 'system' && parsed.subtype === 'compact_boundary') {
-      if (parsed.parentUuid !== null
-        || !recordMatchesSession(parsed, request.sessionId, request.agentId)
-        || parsed.isSidechain !== Boolean(request.agentId)) {
-        throw new Error('Claude transcript has an invalid compact boundary');
-      }
-      latestCompactBoundary = { uuid: parsed.uuid, index };
-    }
+  const snapshotHandle = await open(transcriptPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const snapshotStat = await snapshotHandle.stat();
+  await snapshotHandle.close();
+  if (!snapshotStat.isFile()
+    || snapshotStat.size === 0
+    || snapshotStat.size > MAX_TRANSCRIPT_BYTES) {
+    throw new Error('Claude transcript is not a bounded regular file');
   }
+  const snapshotPass = async () => {
+    const passHandle = await open(transcriptPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const passStat = await passHandle.stat();
+    if (!passStat.isFile()
+      || passStat.dev !== snapshotStat.dev
+      || passStat.ino !== snapshotStat.ino
+      || passStat.size < snapshotStat.size) {
+      await passHandle.close();
+      throw new Error('Claude transcript changed while it was being checked');
+    }
+    return { passHandle, lines: createInterface({
+      input: passHandle.createReadStream({
+        encoding: 'utf8',
+        start: 0,
+        end: snapshotStat.size - 1,
+      }),
+      crlfDelay: Infinity,
+    }) };
+  };
+  let lines: ReturnType<typeof createInterface> | undefined;
+  let passHandle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    ({ passHandle, lines } = await snapshotPass());
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let parsed: JsonValue;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error('Claude transcript contains malformed JSONL');
+      }
+      if (!isJsonObject(parsed)) throw new Error('Claude transcript contains an invalid record');
+      const index = recordIndex++;
+      if (parsed.type === 'last-prompt') {
+        if (parsed.sessionId !== request.sessionId
+          || !isJsonString(parsed.leafUuid)
+          || !SESSION_ID_PATTERN.test(parsed.leafUuid)) {
+          throw new Error('Claude transcript has an invalid active leaf');
+        }
+        lastPrompt = { leafUuid: parsed.leafUuid, index };
+      }
+      if (parsed.uuid === undefined) continue;
+      if (!isJsonString(parsed.uuid)
+        || !SESSION_ID_PATTERN.test(parsed.uuid)
+        || (parsed.parentUuid !== null && (
+          !isJsonString(parsed.parentUuid) || !SESSION_ID_PATTERN.test(parsed.parentUuid)
+        ))
+        || nodes.has(parsed.uuid)) {
+        throw new Error('Claude transcript contains an invalid conversation tree');
+      }
+      const parsedMessage = isJsonObject(parsed.message) ? parsed.message : undefined;
+      const commandContent = compactCommandContent(parsedMessage);
+      // The first pass keeps graph metadata only. Full model-visible messages
+      // are loaded for the active branch in the second pass.
+      const record = {
+        type: parsed.type,
+        subtype: parsed.subtype,
+        uuid: parsed.uuid,
+        parentUuid: parsed.parentUuid,
+        sessionId: parsed.sessionId,
+        session_id: parsed.session_id,
+        agentId: parsed.agentId,
+        isSidechain: parsed.isSidechain,
+        isMeta: parsed.isMeta,
+        isCompactSummary: parsed.isCompactSummary,
+        message: parsedMessage
+          ? { role: parsedMessage.role, ...(commandContent && { content: commandContent }) }
+          : undefined,
+        toolUseIds: transcriptToolIds(parsedMessage, 'tool_use'),
+        toolResultIds: transcriptToolIds(parsedMessage, 'tool_result'),
+        requestId: parsed.requestId,
+        promptId: parsed.promptId,
+        entrypoint: parsed.entrypoint,
+      };
+      const node = {
+        uuid: parsed.uuid,
+        record,
+        parentUuid: parsed.parentUuid,
+        index,
+      };
+      nodes.set(parsed.uuid, node);
+      orderedNodes.push(node);
+      if (parsed.type === 'system' && parsed.subtype === 'compact_boundary') {
+        if (parsed.parentUuid !== null
+          || !recordMatchesSession(parsed, request.sessionId, request.agentId)
+          || parsed.isSidechain !== Boolean(request.agentId)) {
+          throw new Error('Claude transcript has an invalid compact boundary');
+        }
+        latestCompactBoundary = { uuid: parsed.uuid, index };
+      }
+    }
+  } finally {
+    lines?.close();
+    await passHandle?.close();
+  }
+  if (nodes.size === 0) return { readableInputTokens: 0 };
 
   const children = new Map<string, string[]>();
   for (const node of nodes.values()) {
@@ -355,18 +464,136 @@ export async function transcriptNativeCompactionCheckpoint(
     throw new Error('Claude transcript compact boundary is incomplete');
   }
 
-  let markerId: string | undefined;
+  const activeBranch: TranscriptNode[] = [];
   const visited = new Set<string>();
   for (let uuid: string | null = activeLeafUuid; uuid !== null;) {
     if (visited.has(uuid)) throw new Error('Claude transcript conversation tree contains a cycle');
     visited.add(uuid);
     const node = nodes.get(uuid);
     if (!node) throw new Error('Claude transcript active branch is incomplete');
-    markerId = compactionMarkerId(node.record, request.sessionId, request.agentId);
-    if (markerId) break;
+    activeBranch.push(node);
     uuid = node.parentUuid;
   }
-  if (!markerId) return undefined;
+
+  activeBranch.reverse();
+  const latestSummary = activeBranch.findLastIndex(node => (
+    node.record.type === 'user'
+    && node.record.isCompactSummary === true
+    && node.record.isMeta !== true
+    && recordMatchesSession(node.record, request.sessionId, request.agentId)
+    && (node.record.isSidechain === undefined
+      || node.record.isSidechain === Boolean(request.agentId))
+    && isJsonObject(node.record.message)
+    && node.record.message.role === 'user'
+  ));
+  const readableStart = Math.max(0, latestSummary);
+  const readableNodes = new Map(
+    activeBranch.slice(readableStart).map(node => [node.uuid, node]),
+  );
+  // Claude stores parallel tool blocks as sibling nodes; keep each active response whole.
+  const activeRequestIds = new Set(
+    [...readableNodes.values()].flatMap(node => (
+      node.record.type === 'assistant' && isJsonString(node.record.requestId)
+        ? [node.record.requestId]
+        : []
+    )),
+  );
+  for (const node of orderedNodes) {
+    if (node.index >= activeBranch[readableStart]!.index
+      && node.record.type === 'assistant'
+      && isJsonString(node.record.requestId)
+      && activeRequestIds.has(node.record.requestId)) {
+      readableNodes.set(node.uuid, node);
+    }
+  }
+  const readableToolUses = new Set<string>();
+  for (const node of readableNodes.values()) {
+    if (node.record.type !== 'assistant'
+      || node.record.isMeta === true
+      || !Array.isArray(node.record.toolUseIds)) continue;
+    for (const id of node.record.toolUseIds) {
+      if (isJsonString(id)) readableToolUses.add(id);
+    }
+  }
+  for (const node of orderedNodes) {
+    if (node.index < activeBranch[readableStart]!.index
+      || node.record.type !== 'user'
+      || !Array.isArray(node.record.toolResultIds)) continue;
+    if (node.record.toolResultIds.some(id => isJsonString(id) && readableToolUses.has(id))) {
+      readableNodes.set(node.uuid, node);
+    }
+  }
+
+  const fullMessageNodeIds = new Set([
+    ...readableNodes.keys(),
+    ...activeBranch
+      .filter(node => node.record.isCompactSummary === true)
+      .map(node => node.uuid),
+  ]);
+  let secondIndex = 0;
+  lines = undefined;
+  passHandle = undefined;
+  try {
+    ({ passHandle, lines } = await snapshotPass());
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let parsed: JsonValue;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error('Claude transcript changed while it was being checked');
+      }
+      if (!isJsonObject(parsed)) throw new Error('Claude transcript changed while it was being checked');
+      const index = secondIndex++;
+      if (!isJsonString(parsed.uuid) || !fullMessageNodeIds.has(parsed.uuid)) continue;
+      const node = nodes.get(parsed.uuid);
+      if (!node || node.index !== index) {
+        throw new Error('Claude transcript changed while it was being checked');
+      }
+      node.record.message = parsed.message;
+    }
+  } finally {
+    lines?.close();
+    await passHandle?.close();
+  }
+  if (secondIndex !== recordIndex) {
+    throw new Error('Claude transcript changed while it was being checked');
+  }
+
+  let markerId: string | undefined;
+  for (const node of activeBranch) {
+    markerId = compactionMarkerId(
+      node.record,
+      request.sessionId,
+      request.agentId,
+    ) ?? markerId;
+  }
+
+  const messages: JsonObject[] = [];
+  for (const node of [...readableNodes.values()].toSorted((left, right) => left.index - right.index)) {
+    if ((node.record.type !== 'user' && node.record.type !== 'assistant')
+      || node.record.isMeta === true) continue;
+    if (!recordMatchesSession(node.record, request.sessionId, request.agentId)
+      || node.record.isSidechain !== undefined
+        && node.record.isSidechain !== Boolean(request.agentId)
+      || !isJsonObject(node.record.message)
+      || node.record.message.role !== node.record.type) {
+      throw new Error('Claude transcript contains invalid readable history');
+    }
+    messages.push({
+      role: node.record.message.role,
+      content: node.record.message.content,
+    });
+  }
+  const readableRequest = { model: 'model-switch-capacity-check', messages };
+  if (messages.length > 0
+    && (!isAnthropicRequest(readableRequest) || !hasCompleteToolDependencies(messages))) {
+    throw new Error('Claude transcript contains incomplete readable history');
+  }
+  const readableInputTokens = messages.length > 0
+    ? estimateAnthropicInputTokens(readableRequest)
+    : 0;
+  if (!markerId) return { readableInputTokens };
 
   const checkpointsDirectory = options.checkpointsDirectory ?? getResponsesCheckpointsPath();
   const checkpoint = loadStoredResponsesCheckpoints(
@@ -374,9 +601,23 @@ export async function transcriptNativeCompactionCheckpoint(
     Date.now(),
     Number.POSITIVE_INFINITY,
   ).find(candidate => candidate.retention === 'locked' && candidate.markerId === markerId);
-  return checkpoint
-    ? { markerId, checkpoint: { checkpointKey: checkpoint.checkpointKey, markerId } }
-    : { markerId };
+  return {
+    readableInputTokens,
+    native: checkpoint
+      ? { markerId, checkpoint: { checkpointKey: checkpoint.checkpointKey, markerId } }
+      : { markerId },
+  };
+}
+
+/** Read only Claude's real transcript path and bind a native marker to its durable checkpoint. */
+export async function transcriptNativeCompactionCheckpoint(
+  request: TranscriptCheckpointRequest,
+  options: {
+    claudeConfigDirectory?: string;
+    checkpointsDirectory?: string;
+  } = {},
+): Promise<TranscriptNativeCheckpoint | undefined> {
+  return (await transcriptModelSwitchState(request, options)).native;
 }
 
 function checkpointMatchesTarget(
@@ -410,12 +651,6 @@ export function createModelSwitchGuard(
   options: ModelSwitchGuardOptions,
 ): (request: GuardRequest) => Promise<ModelSwitchCheckDecision> {
   const checkpointsDirectory = options.checkpointsDirectory ?? getResponsesCheckpointsPath();
-  const dualStateForSession = options.dualStateForSession ?? dualCompactionStateForSession;
-  const checkpointForTranscript = options.nativeCheckpointForTranscript
-    ?? (request => transcriptNativeCompactionCheckpoint(request, {
-      claudeConfigDirectory: options.claudeConfigDirectory,
-      checkpointsDirectory,
-    }));
 
   return async request => {
     const mode = options.compactionModeForTicket(request.launchTicket);
@@ -426,22 +661,55 @@ export function createModelSwitchGuard(
       };
     }
 
-    if (mode === 'hybrid') {
-      try {
-        if (dualStateForSession(
-          checkpointsDirectory,
-          request.sessionId,
-          request.agentId,
-        ).pending) {
-          return {
-            decision: 'deny',
-            reason: 'Compaction is still finishing. Retry the model switch in a moment.',
-          };
+    let target: OpenAiCompactionIdentity | undefined;
+    try {
+      target = await options.resolveNativeCompactionIdentity(
+        request.toModel,
+        request.launchTicket,
+      );
+    } catch {
+      return {
+        decision: 'deny',
+        reason: 'Claudex could not verify the target model capacity. The model was not changed.',
+      };
+    }
+
+    let transcriptState: Promise<TranscriptModelSwitchState> | undefined;
+    const readTranscriptState = (): Promise<TranscriptModelSwitchState> => {
+      transcriptState ??= (async () => {
+        try {
+          return await transcriptModelSwitchState(request, {
+            claudeConfigDirectory: options.claudeConfigDirectory,
+            checkpointsDirectory,
+          });
+        } catch {
+          // Claude appends session-start and local-command records while hooks run.
+          await delay(50);
+          return transcriptModelSwitchState(request, {
+            claudeConfigDirectory: options.claudeConfigDirectory,
+            checkpointsDirectory,
+          });
         }
-      } catch {
+      })();
+      return transcriptState;
+    };
+    if (target?.contextWindow !== undefined) {
+      let readableInputTokens: number;
+      try {
+        readableInputTokens = (await readTranscriptState()).readableInputTokens;
+      } catch (error) {
+        console.error(`[clodex] model-switch history check failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`);
         return {
           decision: 'deny',
-          reason: 'Claudex could not verify the Hybrid checkpoint. The model was not changed.',
+          reason: 'Claudex could not verify the readable conversation history. The model was not changed.',
+        };
+      }
+      if (readableInputTokens + MODEL_SWITCH_HOST_RESERVE >= target.contextWindow) {
+        return {
+          decision: 'deny',
+          reason: `This conversation's readable history is too large for ${request.toModel}'s ${target.contextWindow}-token context window. Run /compact with the current model before switching.`,
         };
       }
     }
@@ -449,7 +717,9 @@ export function createModelSwitchGuard(
     if (mode === 'openai-locked') {
       let native: TranscriptNativeCheckpoint | undefined;
       try {
-        native = await checkpointForTranscript(request);
+        native = options.nativeCheckpointForTranscript
+          ? await options.nativeCheckpointForTranscript(request)
+          : (await readTranscriptState()).native;
       } catch {
         return {
           decision: 'deny',
@@ -464,10 +734,6 @@ export function createModelSwitchGuard(
           };
         }
         try {
-          const target = await options.resolveNativeCompactionIdentity(
-            request.toModel,
-            request.launchTicket,
-          );
           if (!target || !checkpointMatchesTarget(
             native.checkpoint,
             target,

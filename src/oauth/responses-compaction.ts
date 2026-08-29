@@ -26,10 +26,6 @@ const COMPACT_BODY_FIELDS = [
 
 export const OPENAI_COMPACTION_DEFAULT_THRESHOLD = 350_000;
 export const OPENAI_COMPACTION_MAX_CONTEXT_RATIO = 0.9;
-export const OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO = 0.8;
-const CLAUDE_DEFAULT_OUTPUT_RESERVE = 20_000;
-const CLAUDE_AUTOCOMPACT_BUFFER = 13_000;
-const HYBRID_ESTIMATOR_MARGIN = 8_000;
 const OPENAI_COMPACTION_REARM_CONTEXT_RATIO = 0.05;
 const OPENAI_COMPACTION_REARM_MIN_TOKENS = 16_000;
 // Native compaction on a large context can legitimately take several minutes.
@@ -163,28 +159,12 @@ export function resolveOpenAiCompactionThreshold(
     : Math.min(OPENAI_COMPACTION_DEFAULT_THRESHOLD, modelSafeThreshold);
 }
 
-/** Keep Hybrid native compaction ahead of Claude Code's readable compaction. */
+/** Hybrid uses the same provider-safe threshold as OpenAI-locked sessions. */
 export function resolveHybridOpenAiCompactionThreshold(
   contextWindow: number | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): number | undefined {
-  const threshold = resolveOpenAiCompactionThreshold(contextWindow, env);
-  if (threshold === undefined || !isNumber(contextWindow) || contextWindow <= 0) return threshold;
-  const usable = Math.max(1, contextWindow - CLAUDE_DEFAULT_OUTPUT_RESERVE);
-  const configuredPercent = Number(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE?.trim());
-  const hostThreshold = Number.isFinite(configuredPercent)
-    && configuredPercent > 0
-    && configuredPercent <= 100
-    ? Math.min(
-        Math.floor(usable * configuredPercent / 100),
-        usable - CLAUDE_AUTOCOMPACT_BUFFER,
-      )
-    : usable - CLAUDE_AUTOCOMPACT_BUFFER;
-  return Math.max(1, Math.min(
-    threshold,
-    Math.floor(contextWindow * OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO),
-    hostThreshold - HYBRID_ESTIMATOR_MARGIN,
-  ));
+  return resolveOpenAiCompactionThreshold(contextWindow, env);
 }
 
 /**

@@ -116,6 +116,7 @@ export function localProvidersToServerModels(localProviders: LocalProvider[]): S
       authRef: provider.authRef,
       authType: provider.authType,
       oauthAccountId: provider.oauthAccountId,
+      rawContextWindow: model.rawContextWindow,
       contextWindow: model.contextWindow,
       pricingBoundary: model.pricingBoundary,
       supportedParameters: model.supportedParameters,

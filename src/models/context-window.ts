@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { OPENCODE_CACHE_PATH } from '../constants.js';
 
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
+const FABLE_CONTEXT_WINDOW = 1_000_000;
 
 /** OpenCode cache file provider keys (metadata enrichment only, not clodex registry ids). */
 const CACHE_PROVIDER_PRIORITY = new Set(['opencode', 'opencode-go']);
@@ -32,6 +33,7 @@ const HEURISTIC_RULES: Array<[RegExp, number]> = [
   [/gemini-2\.5-pro|gemini-1\.5-pro|gemini-3-pro/i, 2_000_000],
   [/gemini/i, 1_000_000],
   [/claude-opus-4-[678]|claude-sonnet-4-[678]/i, 1_000_000],
+  [/claude-fable-5/i, FABLE_CONTEXT_WINDOW],
   [/claude-haiku-4-[567]/i, 200_000],
   [/claude.*\[1m\]/i, 1_000_000],
   [/claude-opus-4-[56]|claude-sonnet-4-[45]|claude-3/i, 200_000],
@@ -131,6 +133,8 @@ function lookupContextWindow(modelId: string): number {
 
 /** Prefer an explicit limit.context (or pre-resolved value), else resolve from cache/heuristics. */
 export function resolveContextWindow(modelId: string, explicit?: number): number {
+  // Fable 5's published window is authoritative; optional caches can be stale.
+  if (/claude-fable-5/i.test(modelId)) return FABLE_CONTEXT_WINDOW;
   if (isNumber(explicit) && explicit > 0) return explicit;
   return lookupContextWindow(modelId);
 }

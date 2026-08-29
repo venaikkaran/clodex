@@ -2,6 +2,7 @@ export interface OpenAiCompactionIdentity {
   accountId: string;
   endpoint: string;
   modelId: string;
+  contextWindow?: number;
   resolvedEffort?: string;
   compHash?: string;
 }

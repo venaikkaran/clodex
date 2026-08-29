@@ -57,8 +57,8 @@ requests and must never be added to the automated test suite.
   remaps without replacing provider credentials or session state. Context and
   effort settings remain independent.
 - C5. The `PreModelSwitch` hook permits a switch only after the current turn
-  and tools complete. It denies a switch while Hybrid publication is pending
-  or when an OpenAI-locked branch targets an incompatible route.
+  and tools complete. It denies an oversized switch that needs readable
+  compaction, or an OpenAI-locked branch targeting an incompatible route.
 - C6. Without an explicit built-in remap, native Claude selectors stay on
   Anthropic. A configured remap uses its exact Clodex route, while fully
   qualified `claude-*` model ids remain native.
@@ -72,10 +72,11 @@ requests and must never be added to the automated test suite.
 
 - D1. Hybrid is the default. Portable and OpenAI-locked can be selected per
   launch or as the saved default.
-- D2. A main-thread Hybrid boundary creates a readable Claude summary and an
-  opaque OpenAI checkpoint for the same completed transcript prefix.
-- D3. A Hybrid pair is published only after both halves succeed and are stored
-  durably. A failed half leaves the prior readable context usable.
+- D2. A main-thread Hybrid boundary returns a readable Claude summary as the
+  canonical cross-provider checkpoint. Optional OpenAI pairing continues in
+  the background.
+- D3. A Hybrid opaque half is published only after both halves succeed and are
+  stored durably. Native failure leaves the new readable summary usable.
 - D4. Portable mode uses readable Claude context only and never sends a native
   OpenAI compaction request.
 - D5. OpenAI-locked mode locks one agent branch only after a native checkpoint
@@ -92,7 +93,9 @@ requests and must never be added to the automated test suite.
 - D9. Claude children use readable Claude context. Compatible GPT children use
   native OpenAI state isolated by session and child identity.
 - D10. Automatic thresholds stay below the provider context limit. The
-  emergency `CLODEX_OPENAI_COMPACTION=0` switch disables native compaction.
+  standard OpenAI policy is 272,000 raw, 244,800 compact, and 258,400 usable.
+  Fable 5 remains a 1,000,000-token Claude route. The emergency
+  `CLODEX_OPENAI_COMPACTION=0` switch disables native compaction.
 - D11. A verified native marker remains anchored when a restarted request has
   a stronger exact history match. Only turns after the saved checkpoint are
   sent, and the marker remains durable across later restarts.

@@ -609,6 +609,7 @@ describe('catalog model aliases', () => {
       npm: '@ai-sdk/openai',
       providerId: 'openai-oauth',
       authType: 'oauth',
+      contextWindow: 258_400,
       compHash: 'family-56',
     };
     const resolveRoute = vi.fn(async (configured: ProxyRoute, context: {
@@ -635,6 +636,7 @@ describe('catalog model aliases', () => {
           accountId: 'account-one',
           endpoint: 'wss://chatgpt.com/backend-api/codex/responses',
           modelId: 'gpt-5.6-sol',
+          contextWindow: 258_400,
           resolvedEffort: 'high',
           compHash: 'family-56',
         });

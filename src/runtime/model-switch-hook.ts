@@ -158,7 +158,7 @@ export async function runPreModelSwitchHook(
         fromModel: input.from_model,
         toModel: input.to_model,
       } satisfies ModelSwitchCheckRequest,
-      timeoutMs: 2_000,
+      timeoutMs: 10_000,
     });
   } catch {
     return deny('Claudex could not verify saved context because its daemon is unavailable. The model was not changed.');

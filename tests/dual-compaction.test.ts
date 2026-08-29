@@ -171,7 +171,7 @@ describe('dual compaction store', () => {
     }
   });
 
-  it('keeps the previous pair when either new half fails', async () => {
+  it('keeps previous compatible pairs for rewind when a new pair fails', async () => {
     const store = temporaryDirectory();
     const checkpointKey = 'b'.repeat(64);
     const cursor = [{ role: 'user', content: [{ type: 'input_text', text: 'first' }] }];
@@ -206,6 +206,29 @@ describe('dual compaction store', () => {
 
     expect(loadStoredDualCompactionPairs(store, checkpointKey, 301).map(pair => pair.sequence))
       .toEqual([1]);
+    expect(readdirSync(store).every(name => !name.startsWith('v5-j-'))).toBe(true);
+  });
+
+  it('rejects a mismatched native tail instead of silently truncating it', async () => {
+    const store = temporaryDirectory();
+    const checkpointKey = '9'.repeat(64);
+    const native = nativeHalf(checkpointKey, 'opaque-mismatch');
+    native.checkpoint.compactedInput[native.checkpoint.compactedInput.length - 1] = {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: 'different native tail' }],
+    };
+
+    await expect(runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-mismatched-tail',
+      cursorInput: [{ role: 'user', content: [{ type: 'input_text', text: 'first' }] }],
+      createReadable: async () => ({ summary: summaryOne, value: undefined }),
+      createNative: async () => native,
+      now: () => 100,
+    })).rejects.toThrow('Native compaction assistant tail does not match its checkpoint');
+    expect(loadStoredDualCompactionPairs(store, checkpointKey, 101)).toEqual([]);
     expect(readdirSync(store).every(name => !name.startsWith('v5-j-'))).toBe(true);
   });
 

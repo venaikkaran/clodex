@@ -696,6 +696,36 @@ it('logs inference routing metadata without request content', async () => {
     });
   });
 
+  it('resolves a suffixed 1M client id without sending the suffix upstream', async () => {
+    const upstream = await startUpstream({
+      id: 'msg-fable',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-fable-5',
+      content: [],
+    });
+    handles.push(upstream);
+    const server = await startTestServer({
+      catalog: createGatewayModelCatalog([{
+        ...model('claude-fable-5', 'anthropic', 'anthropic', { baseUrl: upstream.baseUrl }),
+        contextWindow: 1_000_000,
+      }]),
+    });
+
+    const response = await fetch(`${server.url}/anthropic/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-fable-5[1m]',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(upstream.requests[0]?.body.model).toBe('claude-fable-5');
+    expect(await response.json()).toMatchObject({ model: 'claude-fable-5[1m]' });
+  });
+
   it('resolves the current stored token before Anthropic passthrough dispatch', async () => {
     const upstream = await startUpstream({
       id: 'msg-oauth',
@@ -854,7 +884,8 @@ it('logs inference routing metadata without request content', async () => {
       authType: 'oauth',
       authRef: TEST_HELPER_REF,
       apiKey: 'launch-token',
-      contextWindow: 272_000,
+      rawContextWindow: 272_000,
+      contextWindow: 258_400,
     }]);
     const server = await startTestServer({
       host: '0.0.0.0',

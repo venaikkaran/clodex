@@ -52,6 +52,7 @@ describe('computeWrapperEnv', () => {
     expect(env['CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS']).toBeUndefined();
     expect(env['CLODEX_CLAUDE_FAST_MODE']).toBe('1');
     expect(env['CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK']).toBe('1');
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBeUndefined();
   });
 
   it('proxy-mode server removes Anthropic bypasses while preserving unrelated hosts', () => {
@@ -109,6 +110,7 @@ describe('computeWrapperEnv', () => {
     expect(env['https_proxy']).toBe('http://corp-proxy:8080');
     expect(env['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining(['localhost', '127.0.0.1', '::1']));
     expect(env['no_proxy']).toBe(env['NO_PROXY']);
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('claude-fable-5[1m]');
   });
 
   it('applies the server remap snapshot while an explicit native Claude target wins', () => {
@@ -127,6 +129,21 @@ describe('computeWrapperEnv', () => {
     expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('claude-sonnet-4-6');
     expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('saved-large');
     expect(env['CLODEX_INJECTED_BUILTINS']).toBe('fable=saved-large');
+  });
+
+  it('keeps an explicit endpoint Fable target authoritative', () => {
+    const env = computeWrapperEnv({
+      ...baseEnv,
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5',
+    }, {
+      mode: 'endpoint',
+      port: 4242,
+      pid: process.pid,
+      startedAt: '2026-07-20T00:00:00.000Z',
+    });
+
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('claude-fable-5');
+    expect(env['CLODEX_INJECTED_BUILTINS']).toBeUndefined();
   });
 
   it('clears its stale inherited remaps when no server is live', () => {

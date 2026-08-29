@@ -12,6 +12,7 @@ describe('contextWindowFromHeuristics', () => {
     ['gemini-2.5-pro', 2_000_000],
     ['claude-sonnet-4-6', 1_000_000],
     ['claude-opus-4-6', 1_000_000],
+    ['claude-fable-5', 1_000_000],
     ['claude-haiku-4-5', 200_000],
     ['claude-3-5-sonnet', 200_000],
     ['deepseek-v4-flash', 1_000_000],
@@ -57,6 +58,10 @@ describe('buildContextWindowIndex', () => {
 });
 
 describe('resolveContextWindow', () => {
+  it('keeps Fable 5 at 1M even when optional metadata is stale', () => {
+    expect(resolveContextWindow('claude-fable-5', 200_000)).toBe(1_000_000);
+  });
+
   it('falls back to heuristics for unknown models not in cache', () => {
     expect(resolveContextWindow('zzzz-nonexistent-model-id-99999')).toBe(DEFAULT_CONTEXT_WINDOW);
   });

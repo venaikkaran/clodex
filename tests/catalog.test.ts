@@ -218,6 +218,8 @@ describe('localModelToRoute', () => {
         modelFormat: 'openai',
         upstreamModelId: 'gpt-5.6-sol',
         npm: '@ai-sdk/openai',
+        rawContextWindow: 272_000,
+        contextWindow: 258_400,
       }],
     };
     const route = localModelToRoute(provider, provider.models[0]!);
@@ -225,6 +227,8 @@ describe('localModelToRoute', () => {
       modelFormat: 'openai',
       authType: 'oauth',
       providerData: { plan: 'pro' },
+      rawContextWindow: 272_000,
+      contextWindow: 258_400,
     });
     await expect(route?.refreshToken?.()).resolves.toBe('refreshed-token');
     expect(resolveSpy).toHaveBeenNthCalledWith(

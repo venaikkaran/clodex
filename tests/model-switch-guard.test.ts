@@ -433,7 +433,7 @@ describe('daemon model-switch transcript parser', () => {
     const commandId = randomUUID();
     const promptId = randomUUID();
     writeFileSync(transcriptPath, [
-      transcriptNode(rootId, null),
+      transcriptNode(rootId, null, { agentId }),
       compactCliNode(rawCompactId, rootId, promptId, '/compact', false, {}, agentId),
       compactCliNode(caveatId, rootId, promptId, LOCAL_COMMAND_CAVEAT, false, {
         isMeta: true,
@@ -449,7 +449,7 @@ describe('daemon model-switch transcript parser', () => {
         {},
         agentId,
       ),
-      transcriptNode(randomUUID(), commandId),
+      transcriptNode(randomUUID(), commandId, { agentId }),
     ].join('\n'));
 
     expect(await transcriptNativeCompactionCheckpoint({
@@ -686,7 +686,7 @@ describe('daemon model-switch transcript parser', () => {
       transcriptPath: directoryPath,
     }, { claudeConfigDirectory: config, checkpointsDirectory: checkpoints })).rejects.toThrow();
 
-    truncateSync(transcriptPath, 64 * 1024 * 1024 + 1);
+    truncateSync(transcriptPath, 512 * 1024 * 1024 + 1);
     await expect(transcriptNativeCompactionCheckpoint({
       sessionId: SESSION_ID,
       transcriptPath,
@@ -744,6 +744,22 @@ describe('daemon model-switch transcript parser', () => {
     }, { claudeConfigDirectory: config, checkpointsDirectory: checkpoints })).rejects.toThrow();
   });
 
+  it('rejects readable history with an orphaned tool result', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'missing-tool', content: 'result' }],
+      },
+    }));
+
+    await expect(transcriptNativeCompactionCheckpoint({
+      sessionId: SESSION_ID,
+      transcriptPath,
+    }, { claudeConfigDirectory: config, checkpointsDirectory: checkpoints }))
+      .rejects.toThrow('incomplete readable history');
+  });
+
 });
 
 describe('daemon model-switch guard', () => {
@@ -752,22 +768,65 @@ describe('daemon model-switch guard', () => {
       const guard = createModelSwitchGuard({
         compactionModeForTicket: () => mode,
         resolveNativeCompactionIdentity: resolveIdentity,
-        dualStateForSession: () => ({ pending: false }),
       });
       expect(await guard(request)).toEqual({ decision: 'allow' });
     }
   });
 
-  it('blocks a Hybrid switch only while its dual checkpoint is pending', async () => {
+  it('allows a model switch before the first chat message', async () => {
+    const { config, transcriptPath } = fixture();
     const guard = createModelSwitchGuard({
       compactionModeForTicket: () => 'hybrid',
-      resolveNativeCompactionIdentity: resolveIdentity,
-      dualStateForSession: () => ({ pending: true }),
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 258_400,
+      }),
+      claudeConfigDirectory: config,
     });
-    expect(await guard(request)).toMatchObject({
-      decision: 'deny',
-      reason: expect.stringContaining('still finishing'),
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+
+  it('allows a metadata-only transcript before the first chat message', async () => {
+    const { config, transcriptPath } = fixture();
+    writeFileSync(transcriptPath, [
+      JSON.stringify({ type: 'mode', mode: 'normal', sessionId: SESSION_ID }),
+      JSON.stringify({
+        type: 'permission-mode',
+        permissionMode: 'auto',
+        sessionId: SESSION_ID,
+      }),
+    ].join('\n'));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 258_400,
+      }),
+      claudeConfigDirectory: config,
     });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+
+  it('retries once while Claude finishes appending the transcript', async () => {
+    const { config, transcriptPath } = fixture();
+    writeFileSync(transcriptPath, '{"type":"mode"');
+    setTimeout(() => writeFileSync(transcriptPath, JSON.stringify({
+      type: 'mode',
+      mode: 'normal',
+      sessionId: SESSION_ID,
+    })), 10);
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 258_400,
+      }),
+      claudeConfigDirectory: config,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
   });
 
   it('uses the durable checkpoint identity, not the current source route', async () => {
@@ -844,22 +903,25 @@ describe('daemon model-switch guard', () => {
     );
     let effort = 'high';
     const noHash = { ...sourceIdentity, compHash: undefined };
+    const { config, transcriptPath } = fixture();
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null));
     const guard = createModelSwitchGuard({
       compactionModeForTicket: () => 'openai-locked',
       resolveNativeCompactionIdentity: (modelId, launchTicket) => (
         handle.resolveNativeCompactionIdentity!(modelId, launchTicket, effort)
       ),
       nativeCheckpointForTranscript: injectedCheckpoint(checkpointKey(noHash)),
+      claudeConfigDirectory: config,
     });
 
     try {
-      expect(await guard({ ...request, fromModel: 'sol', toModel: 'work-sol' }))
+      expect(await guard({ ...request, transcriptPath, fromModel: 'sol', toModel: 'work-sol' }))
         .toEqual({ decision: 'allow' });
       effort = 'low';
-      expect(await guard({ ...request, fromModel: 'sol', toModel: 'work-sol' }))
+      expect(await guard({ ...request, transcriptPath, fromModel: 'sol', toModel: 'work-sol' }))
         .toMatchObject({ decision: 'deny' });
       effort = 'high';
-      expect(await guard({ ...request, fromModel: 'sol', toModel: 'sol' }))
+      expect(await guard({ ...request, transcriptPath, fromModel: 'sol', toModel: 'sol' }))
         .toMatchObject({ decision: 'deny' });
     } finally {
       await handle.close();
@@ -878,6 +940,103 @@ describe('daemon model-switch guard', () => {
       )),
     });
     expect(await guard(request)).toEqual({ decision: 'allow' });
+  });
+
+  it('requires compaction before visible active history can switch to a smaller OpenAI route', async () => {
+    const { config, transcriptPath } = fixture();
+    const userId = randomUUID();
+    const firstToolId = randomUUID();
+    const secondToolId = randomUUID();
+    const firstResultId = randomUUID();
+    const secondResultId = randomUUID();
+    const leafId = randomUUID();
+    const requestId = 'req_parallel_tools';
+    writeFileSync(transcriptPath, [
+      transcriptNode(userId, null, {
+        message: { role: 'user', content: 'start' },
+      }),
+      transcriptNode(firstToolId, userId, {
+        type: 'assistant',
+        requestId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }],
+        },
+      }),
+      transcriptNode(secondToolId, firstToolId, {
+        type: 'assistant',
+        requestId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tool-2', name: 'Read', input: {} }],
+        },
+      }),
+      transcriptNode(secondResultId, secondToolId, {
+        message: {
+          role: 'user',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'tool-2',
+            content: 'visible result '.repeat(3_000),
+          }],
+        },
+      }),
+      transcriptNode(firstResultId, firstToolId, {
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'small result' }],
+        },
+      }),
+      lastPrompt(firstResultId),
+      transcriptNode(leafId, firstResultId, {
+        type: 'assistant',
+        requestId: 'req_followup',
+        message: { role: 'assistant', content: 'done' },
+      }),
+    ].join('\n'));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'portable',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({
+      decision: 'deny',
+      reason: expect.stringContaining('Run /compact with the current model before switching'),
+    });
+  });
+
+  it('counts only readable history at and after the latest active compact summary', async () => {
+    const { config, transcriptPath } = fixture();
+    const oldId = randomUUID();
+    const summaryId = randomUUID();
+    const leafId = randomUUID();
+    writeFileSync(transcriptPath, [
+      transcriptNode(oldId, null, {
+        message: { role: 'user', content: 'compacted history '.repeat(100) },
+      }),
+      transcriptNode(summaryId, oldId, {
+        isCompactSummary: true,
+        message: { role: 'user', content: 'short readable summary' },
+      }),
+      transcriptNode(leafId, summaryId, {
+        type: 'assistant',
+        message: { role: 'assistant', content: 'short reply' },
+      }),
+    ].join('\n'));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'portable',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
   });
 
   it('fails closed when the ticket, transcript, checkpoint, or target cannot be verified', async () => {

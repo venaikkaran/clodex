@@ -359,7 +359,7 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     );
 
     try {
-      const longHistory = { role: 'user', content: 'x'.repeat(730_000) };
+      const longHistory = { role: 'user', content: 'x'.repeat(3_700_000) };
       const guarded = await request([longHistory]);
       expect(guarded).toContain('400 Bad Request');
       expect(guarded).toContain('Run /compact with this Claude model');

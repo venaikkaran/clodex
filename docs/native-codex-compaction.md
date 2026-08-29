@@ -50,19 +50,20 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
 - Every manual or automatic main-thread Claude compact boundary covers one
   completed conversation prefix.
-- Claude creates a readable summary while OpenAI compacts that exact prefix
-  into opaque native state.
-- Clodex publishes the pair only after both halves are valid and durable.
+- Claude's readable summary is the canonical cross-provider checkpoint and is
+  returned immediately.
+- OpenAI may compact that exact prefix in the background. Clodex publishes the
+  opaque half only after both halves are valid and durable.
 - You may switch between Claude and GPT after a response and its tool work have
-  finished.
+  finished. Background pairing does not block the readable handoff.
 - Hybrid checkpoints do not lock the branch.
 - The hidden native half uses the first compatible enabled OpenAI OAuth favorite
   in saved favorite order. It does not require a favorite or alias named `sol`.
 
-This is the normal daily-use mode. Claude continues from the readable half plus
-new turns. A compatible GPT route continues from the opaque half plus those
-same turns. If either half fails, Clodex keeps the previous valid state and
-returns a clear compaction error instead of publishing a half-pair.
+This is the normal daily-use mode. Claude continues from the readable summary
+plus new turns. A compatible GPT route uses a matching opaque checkpoint when
+one exists; otherwise it starts cleanly from the readable summary. Optional
+OpenAI or checkpoint failure never makes a valid readable compact fail.
 
 ### Portable
 
@@ -99,6 +100,10 @@ same model and resolved effort.
 Switch only at a completed turn boundary. Do not change models while a response
 or its tool calls are still running.
 
+Before switching to a smaller OpenAI window, Clodex checks the active readable
+branch and reserves space for Claude's host instructions and tools. If it will
+not fit, the switch is blocked with a request to run `/compact` first.
+
 For example, one thread can use Fable for one turn, Sol for the next, then
 Fable again. After a hybrid compact, Fable receives the readable half and Sol
 receives the matching opaque half. Both receive the same newer turns after the
@@ -131,15 +136,14 @@ A locked GPT parent does not lock a native Claude child. The child remains
 portable because it is a separate branch. Claude Code's own limits on child
 depth and concurrency still apply.
 
-## Automatic trigger and overflow recovery
+## Context windows, automatic trigger, and overflow recovery
 
-Hybrid mode can prepare native state before Claude Code reaches its readable
-compaction point. It uses the lowest of the configured threshold, 80 percent
-of the model window, and 8,000 tokens before Claude's compaction point. The
-manual or automatic Claude compact that follows publishes the synchronized
-readable/native pair. For example, a 258,400-token standard window prepares at
-206,720 tokens. OpenAI-locked mode uses the provider-safe 90 percent limit, or
-232,560 tokens for that window. A positive integer can lower either trigger:
+Fable 5 uses a 1,000,000-token Claude window and Claude's readable compaction.
+Standard Sol, Terra, and Luna use the same limits as Codex CLI: a 272,000-token
+working window, native compaction at 244,800 tokens (90 percent), and a
+258,400-token hard usable stop (95 percent). The trigger uses the raw working
+window; request admission uses the hard usable stop. A positive integer can
+lower the native trigger:
 
 ```bash
 CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex daemon install
@@ -158,8 +162,8 @@ the untouched tail, and verifies the rebuilt request fits. It never truncates a
 Responses item, drops a tool result, or borrows state from another agent.
 
 If no dependency-safe recovery exists, Clodex returns a context error. In
-hybrid mode, failure of an optional early native checkpoint does not replace a
-valid normal request. Failure to create or store a required pair is explicit.
+hybrid mode, failure of optional native state does not replace or reject a
+valid readable summary. A compatible GPT route can restart from that summary.
 In OpenAI-locked mode, failure of manual native `/compact` is also explicit
 because a readable fallback would violate the selected policy.
 

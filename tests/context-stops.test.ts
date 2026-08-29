@@ -50,20 +50,22 @@ describe('GPT-5.6 context stops', () => {
     expect(parseContextStop('500k')).toBe(500_000);
   });
 
-  it('feeds the selected effective window into native compaction', () => {
+  it('keeps native compaction on the raw window below the hard usable limit', () => {
     const seed = buildOpenAiOAuthModels().find(model => model.id === 'gpt-5.6-sol')!;
     primeSavedContextStops(undefined);
     const standard = cachedModelToLocal(seed, provider)!;
     expect(standard.contextWindow).toBe(258_400);
-    expect(resolveOpenAiCompactionThreshold(standard.contextWindow, {
+    expect(standard.rawContextWindow).toBe(272_000);
+    expect(resolveOpenAiCompactionThreshold(standard.rawContextWindow, {
       CLODEX_OPENAI_COMPACTION: '1',
-    })).toBe(232_560);
+    })).toBe(244_800);
 
     primeSavedContextStops({ 'openai-oauth:gpt-5.6-sol': 'max' });
     const max = cachedModelToLocal(seed, provider)!;
     expect(max.contextWindow).toBe(828_400);
+    expect(max.rawContextWindow).toBe(872_000);
     expect(max.contextStop).toBe('max');
-    expect(resolveOpenAiCompactionThreshold(max.contextWindow, {
+    expect(resolveOpenAiCompactionThreshold(max.rawContextWindow, {
       CLODEX_OPENAI_COMPACTION: '1',
     })).toBe(350_000);
   });

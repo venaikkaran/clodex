@@ -244,9 +244,10 @@ function routeNativeCompactionThreshold(
 ): number | undefined {
   if (mode === 'portable'
     || !supportsOpenAiNativeCompactionRoute(route)) return undefined;
+  const workingWindow = route.rawContextWindow ?? route.contextWindow;
   return mode === 'hybrid'
-    ? resolveHybridOpenAiCompactionThreshold(route.contextWindow, process.env)
-    : resolveOpenAiCompactionThreshold(route.contextWindow, process.env);
+    ? resolveHybridOpenAiCompactionThreshold(workingWindow, process.env)
+    : resolveOpenAiCompactionThreshold(workingWindow, process.env);
 }
 
 // Claude Code aborts after several minutes without an SSE byte. Native
@@ -515,6 +516,8 @@ export interface ProxyRoute {
   upstreamUrl: string;
   apiKey: string;
   modelFormat: 'anthropic' | 'openai';
+  /** Raw provider working window used for native compaction threshold math. */
+  rawContextWindow?: number;
   contextWindow?: number;
   pricingBoundary?: number;
   npm?: string;      // OpenCode api.npm — when SDK-migrated, routes via the adapter
@@ -915,6 +918,7 @@ function nativeCompactionIdentity(
     accountId,
     endpoint: CODEX_RESPONSES_LITE_WS_URL,
     modelId: route.realModelId,
+    contextWindow: resolveContextWindow(route.realModelId, route.contextWindow),
     ...(resolvedEffort && { resolvedEffort }),
     compHash: route.compHash,
   };

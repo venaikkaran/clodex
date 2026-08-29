@@ -203,6 +203,23 @@ function readableAssistantMessage(itemId: string, text: string): JsonObject {
   };
 }
 
+function nativeCompactedPrefix(checkpoint: HydratedCompactionCheckpoint): JsonValue[] {
+  const assistantCount = checkpoint.expectedAssistantHashes.length;
+  if (assistantCount !== checkpoint.expectedAssistantKinds.length
+    || assistantCount > checkpoint.compactedInput.length) {
+    throw new Error('Native compaction assistant tail is inconsistent');
+  }
+  const prefixLength = checkpoint.compactedInput.length - assistantCount;
+  for (let index = 0; index < assistantCount; index += 1) {
+    const item = checkpoint.compactedInput[prefixLength + index]!;
+    if (conversationItemHash(item) !== checkpoint.expectedAssistantHashes[index]
+      || conversationItemKind(item) !== checkpoint.expectedAssistantKinds[index]) {
+      throw new Error('Native compaction assistant tail does not match its checkpoint');
+    }
+  }
+  return checkpoint.compactedInput.slice(0, prefixLength);
+}
+
 function ensureDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
@@ -527,11 +544,7 @@ export async function runDualCompaction<TReadable>(
         throw new Error('Native checkpoint belongs to a different session partition');
       }
       const assistant = readableAssistantMessage(`msg_${pairId}`, readable.summary);
-      const assistantCount = native.checkpoint.expectedAssistantHashes.length;
-      const nativePrefix = native.checkpoint.compactedInput.slice(
-        0,
-        Math.max(0, native.checkpoint.compactedInput.length - assistantCount),
-      );
+      const nativePrefix = nativeCompactedPrefix(native.checkpoint);
       const compactedInput = [...nativePrefix, assistant];
       if (!hasOpaqueState(compactedInput)) throw new Error('Native compaction returned no opaque state');
       const pair: StoredDualCompactionPair = {

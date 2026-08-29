@@ -31,6 +31,7 @@ export function localModelToRoute(lp: LocalProvider, model: LocalProviderModel):
     upstreamUrl: upstreamUrl ?? '',
     apiKey: lp.apiKey,
     modelFormat: model.modelFormat,
+    rawContextWindow: model.rawContextWindow,
     contextWindow: model.contextWindow,
     pricingBoundary: model.pricingBoundary,
     npm: model.npm,

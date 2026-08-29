@@ -51,6 +51,8 @@ export interface ServerModelInfo {
   anthropicAuthMode?: AnthropicAuthMode;
   /** Fallback reasoning effort when the client omits output_config.effort. */
   defaultEffort?: string;
+  /** Raw provider working window used for native compaction threshold math. */
+  rawContextWindow?: number;
   contextWindow?: number;
   pricingBoundary?: number;
   /** Picker label for gateway aliases, e.g. "OpenCode Go" or local provider name. */

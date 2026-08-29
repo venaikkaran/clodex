@@ -4,7 +4,6 @@ import {
   compactResponsesWindow,
   OPENAI_COMPACTION_DEFAULT_THRESHOLD,
   OPENAI_COMPACTION_MAX_CONTEXT_RATIO,
-  OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO,
   RESPONSES_COMPACT_TIMEOUT_MS,
   resolveOpenAiCompactionRearmThreshold,
   resolveOpenAiCompactionThreshold,
@@ -83,14 +82,12 @@ describe('Responses standalone compaction', () => {
       .toBe(999_999);
   });
 
-  it('starts Hybrid native compaction before Claude readable compaction', () => {
-    expect(resolveHybridOpenAiCompactionThreshold(258_400, {}))
-      .toBe(Math.floor(258_400 * OPENAI_HYBRID_COMPACTION_MAX_CONTEXT_RATIO));
-    expect(resolveHybridOpenAiCompactionThreshold(272_000, {})).toBe(217_600);
+  it('uses the Codex native threshold in Hybrid mode', () => {
+    expect(resolveHybridOpenAiCompactionThreshold(272_000, {})).toBe(244_800);
     expect(resolveHybridOpenAiCompactionThreshold(828_400, {})).toBe(350_000);
     expect(resolveHybridOpenAiCompactionThreshold(272_000, {
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50',
-    })).toBe(118_000);
+    })).toBe(244_800);
   });
 
   it('targets /responses/compact for both canonical and provider-prefixed URLs', () => {

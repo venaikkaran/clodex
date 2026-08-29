@@ -9,6 +9,7 @@ import {
 describe('claudeCodeClientModelId', () => {
   it('appends [1m] for a genuine 1M context', () => {
     expect(claudeCodeClientModelId('gemini-3.5-flash', 1_000_000)).toBe('gemini-3.5-flash[1m]');
+    expect(claudeCodeClientModelId('claude-fable-5')).toBe('claude-fable-5[1m]');
   });
 
   it('does not mislabel intermediate context sizes as 1M', () => {

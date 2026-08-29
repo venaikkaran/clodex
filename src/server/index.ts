@@ -513,7 +513,7 @@ export async function runServerCommand(options: ServerCommandOptions = {}): Prom
     npm: model.npm,
     realModelId: upstreamModelId(model),
     useResponsesLite: model.useResponsesLite,
-    contextWindow: model.contextWindow,
+    contextWindow: model.rawContextWindow ?? model.contextWindow,
   })));
   const nativeContextToken = nativeContextOwner ? randomUUID() : undefined;
   const server = await startServer({
