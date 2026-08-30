@@ -19,6 +19,7 @@ import {
   compactionSummaryHash,
   conversationItemHash,
   conversationItemKind,
+  hasMatchingClaudeCompactionEnvelope,
 } from './responses-websocket/continuation.js';
 import type {
   HydratedCompactionCheckpoint,
@@ -45,6 +46,7 @@ const reservations = new Map<string, DualCompactionReservationState>();
 export interface DualCompactionNativeHalf {
   checkpoint: HydratedCompactionCheckpoint;
   accountId: string;
+  endpoint?: string;
   modelId: string;
   effort?: string;
   compHash?: string;
@@ -69,6 +71,7 @@ export interface StoredDualCompactionPair extends JsonObject {
   expectedAssistantHashes: string[];
   expectedAssistantKinds: string[];
   nativeAccountHash: string;
+  nativeEndpointHash?: string;
   nativeModelId: string;
   nativeEffort?: string;
   nativeCompHash?: string;
@@ -150,36 +153,110 @@ function anthropicResponseText(value: JsonValue): string {
   )).join('');
 }
 
-function anthropicSseLineText(line: string): string {
-  if (!line.startsWith('data:')) return '';
-  const data = line.slice(5).trim();
-  if (!data || data === '[DONE]') return '';
+export class AnthropicTerminalResponseError extends Error {
+  readonly errorCode?: string;
+  readonly errorType?: string;
+
+  constructor(message: string, errorCode?: string, errorType?: string) {
+    super(message);
+    this.name = 'AnthropicTerminalResponseError';
+    this.errorCode = errorCode;
+    this.errorType = errorType;
+  }
+}
+
+export interface AnthropicTerminalResponse {
+  text: string;
+}
+
+function parseAnthropicJsonResponse(body: string): AnthropicTerminalResponse {
+  let value: JsonValue;
   try {
-    const event: JsonValue = JSON.parse(data);
-    if (!isJsonObject(event)) return '';
+    value = JSON.parse(body);
+  } catch {
+    throw new AnthropicTerminalResponseError('Anthropic response was not complete JSON');
+  }
+  if (!isJsonObject(value) || value.type !== 'message' || !Array.isArray(value.content)) {
+    throw new AnthropicTerminalResponseError('Anthropic response was not a completed message');
+  }
+  return { text: anthropicResponseText(value) };
+}
+
+function parseAnthropicSseResponse(body: string): AnthropicTerminalResponse {
+  let text = '';
+  let started = false;
+  let stopped = false;
+  let terminalError: AnthropicTerminalResponseError | undefined;
+  const blocks = body.replace(/\r\n/g, '\n').split('\n\n');
+  for (const block of blocks) {
+    const data = block.split('\n')
+      .filter(line => line.startsWith('data:'))
+      .map(line => line.slice(5).trimStart())
+      .join('\n');
+    if (!data || data === '[DONE]') continue;
+    let event: JsonValue;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      terminalError ??= new AnthropicTerminalResponseError(
+        'Anthropic SSE response contained invalid event data',
+      );
+      continue;
+    }
+    if (!isJsonObject(event)) continue;
+    if (event.type === 'error') {
+      const nested = isJsonObject(event.error) ? event.error : event;
+      terminalError ??= new AnthropicTerminalResponseError(
+        isString(nested.message) ? nested.message : 'Anthropic SSE response failed',
+        isString(nested.code) ? nested.code : undefined,
+        isString(nested.type) ? nested.type : undefined,
+      );
+      continue;
+    }
+    if (event.type === 'message_start') started = true;
+    if (event.type === 'message_stop') stopped = true;
     const delta = isJsonObject(event.delta) ? event.delta : undefined;
     if (event.type === 'content_block_delta'
       && delta?.type === 'text_delta'
       && isString(delta.text)) {
-      return delta.text;
+      text += delta.text;
     }
     if (event.type === 'content_block_start' && isJsonObject(event.content_block)
       && event.content_block.type === 'text' && isString(event.content_block.text)) {
-      return event.content_block.text;
+      text += event.content_block.text;
     }
-  } catch { /* ignore non-JSON SSE fields */ }
-  return '';
+  }
+  if (terminalError) throw terminalError;
+  if (!started || !stopped) {
+    throw new AnthropicTerminalResponseError(
+      'Anthropic SSE response ended before message_stop',
+    );
+  }
+  return { text };
 }
 
-/** Extract the real compact summary from a buffered Anthropic JSON or SSE response. */
-export function readableSummaryFromAnthropicResponse(body: string): string {
-  let text = '';
-  try {
-    const response: JsonValue = JSON.parse(body);
-    text = anthropicResponseText(response);
-  } catch {
-    text = body.split(/\r?\n/).map(anthropicSseLineText).join('');
+/** Validate a complete Anthropic response before it can advance durable state. */
+export function parseAnthropicTerminalResponse(
+  body: string,
+  contentType?: string,
+): AnthropicTerminalResponse {
+  if (contentType?.toLowerCase().includes('text/event-stream')) {
+    return parseAnthropicSseResponse(body);
   }
+  if (contentType?.toLowerCase().includes('application/json')) {
+    return parseAnthropicJsonResponse(body);
+  }
+  return body.trimStart().startsWith('{')
+    ? parseAnthropicJsonResponse(body)
+    : parseAnthropicSseResponse(body);
+}
+
+/** Extract the real compact summary from a completed Anthropic JSON or SSE response. */
+export function readableSummaryFromAnthropicResponse(
+  body: string,
+  contentType?: string,
+): string {
+  const { text } = parseAnthropicTerminalResponse(body, contentType);
   if (!compactionSummaryHash(text)) {
     throw new Error('Anthropic compact response did not contain a usable readable summary');
   }
@@ -191,6 +268,29 @@ function hasOpaqueState(input: JsonValue[]): boolean {
     && (value.type === 'compaction' || value.type === 'compaction_summary')
     && isString(value.encrypted_content)
     && value.encrypted_content.length > 0);
+}
+
+function cursorContainsReadableSummary(
+  value: JsonValue,
+  expectedSummaryHash: string,
+): boolean {
+  if (isString(value)) return compactionSummaryHash(value) === expectedSummaryHash;
+  if (Array.isArray(value)) {
+    return value.some(candidate => cursorContainsReadableSummary(candidate, expectedSummaryHash));
+  }
+  if (!isJsonObject(value)) return false;
+  if (hasMatchingClaudeCompactionEnvelope({ input: [value] }, expectedSummaryHash)) return true;
+  return Object.values(value).some(candidate => (
+    cursorContainsReadableSummary(candidate, expectedSummaryHash)
+  ));
+}
+
+function sameConversation(
+  pair: StoredDualCompactionPair,
+  sessionHash: string,
+  agentHash: string | undefined,
+): boolean {
+  return pair.sessionHash === sessionHash && pair.agentHash === agentHash;
 }
 
 function readableAssistantMessage(itemId: string, text: string): JsonObject {
@@ -353,6 +453,8 @@ function isStoredPair(value: JsonValue, now: number): value is StoredDualCompact
     || !hasOpaqueState(record.compactedInput)
     || !isString(record.nativeAccountHash)
     || !HASH_PATTERN.test(record.nativeAccountHash)
+    || (record.nativeEndpointHash !== undefined
+      && (!isString(record.nativeEndpointHash) || !HASH_PATTERN.test(record.nativeEndpointHash)))
     || !isString(record.nativeModelId)
     || record.nativeModelId.length < 1
     || record.nativeModelId.length > 128
@@ -522,13 +624,23 @@ export async function runDualCompaction<TReadable>(
     }
     return await withPairLock(options.checkpointKey, async () => {
       const now = options.now?.() ?? reserved.createdAt;
-      const previous = loadStoredDualCompactionPairs(
+      const storedPairs = loadStoredDualCompactionPairs(
         options.directory,
         options.checkpointKey,
         now,
-      )[0];
+      );
+      const conversationPairs = storedPairs.filter(pair => sameConversation(
+        pair,
+        reserved.sessionHash,
+        reserved.agentHash,
+      ));
+      const previous = conversationPairs.find(pair => options.cursorInput.some(value => (
+        cursorContainsReadableSummary(value, pair.readableSummaryHash)
+      )));
       const pairId = reserved.pairId;
-      const sequence = (previous?.sequence ?? 0) + 1;
+      // Sequence numbers stay unique within the checkpoint partition. Parentage
+      // is separate: it follows the readable summary actually present in this branch.
+      const sequence = (storedPairs[0]?.sequence ?? 0) + 1;
       writePrivateAtomic(reserved.journalPath, `${JSON.stringify(reservationRecord(reserved, {
         checkpointKey: options.checkpointKey,
         sequence,
@@ -566,6 +678,7 @@ export async function runDualCompaction<TReadable>(
         expectedAssistantHashes: [conversationItemHash(assistant)],
         expectedAssistantKinds: [conversationItemKind(assistant)],
         nativeAccountHash: hash(native.accountId),
+        nativeEndpointHash: native.endpoint ? hash(native.endpoint) : undefined,
         nativeModelId: native.modelId,
         nativeEffort: native.effort,
         nativeCompHash: native.compHash,
@@ -585,7 +698,11 @@ export async function runDualCompaction<TReadable>(
         options.directory,
         options.checkpointKey,
         now,
-      ).slice(MAX_PAIRS_PER_PARTITION);
+      ).filter(candidate => sameConversation(
+        candidate,
+        reserved.sessionHash,
+        reserved.agentHash,
+      )).slice(MAX_PAIRS_PER_PARTITION);
       for (const candidate of obsolete) rmSync(pairPath(options.directory, candidate), { force: true });
       return { readable: readable.value, pair };
     });

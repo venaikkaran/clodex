@@ -169,6 +169,7 @@ export interface FinalizeResponsesSessionOptions {
   hasIdleNursery: boolean;
   forceCompaction: boolean;
   compacted: boolean;
+  checkpointOnly: boolean;
   sendPayload: JsonObject;
   compactedInputBase?: JsonValue[];
   retryPayload?: JsonObject;
@@ -208,6 +209,7 @@ export function finalizeResponsesSession({
   hasIdleNursery,
   forceCompaction,
   compacted,
+  checkpointOnly,
   sendPayload: initialSendPayload,
   compactedInputBase: initialCompactedInputBase,
   retryPayload: initialRetryPayload,
@@ -229,7 +231,9 @@ export function finalizeResponsesSession({
   let debugMessage: string | undefined;
 
   if (compacted) {
-    if (forceCompaction && compactedInputBase) decision = 'claude_compaction_checkpoint';
+    if ((forceCompaction || checkpointOnly) && compactedInputBase) {
+      decision = 'claude_compaction_checkpoint';
+    }
   } else if (selected && selectedDelta) {
     sendPayload = { ...payload, input: selectedDelta, previous_response_id: selected.responseId };
     continued = true;

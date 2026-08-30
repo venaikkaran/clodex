@@ -40,6 +40,13 @@ interface SessionStatus {
   failedRequests: number;
 }
 
+export interface HybridRollingCheckpointStatus {
+  sessionHash: string;
+  agentHash?: string;
+  ownerModel: 'sol' | 'terra' | 'luna';
+  state: 'healthy' | 'rolling' | 'stale' | 'missing';
+}
+
 export interface DaemonStatus {
   running: boolean;
   ready: boolean;
@@ -50,6 +57,13 @@ export interface DaemonStatus {
   websocket: WebSocketStatus;
   activeSessions: number;
   sessions: SessionStatus[];
+  hybridRollingCheckpoints?: HybridRollingCheckpointStatus[];
+}
+
+export function rollingCheckpointLine(checkpoint: HybridRollingCheckpointStatus): string {
+  return `session ${checkpoint.sessionHash}`
+    + (checkpoint.agentHash ? ` · agent ${checkpoint.agentHash}` : '')
+    + ` · owner ${checkpoint.ownerModel} · ${checkpoint.state}`;
 }
 
 export interface MetricBucket {

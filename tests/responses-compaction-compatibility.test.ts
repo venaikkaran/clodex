@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { isOpenAiCompactionCompatible } from '../src/oauth/responses-compaction-compatibility.js';
+import {
+  isOpenAiCompactionCompatible,
+  openAiCompactionCheckpointKeys,
+} from '../src/oauth/responses-compaction-compatibility.js';
 
 describe('isOpenAiCompactionCompatible', () => {
   const source = {
@@ -45,5 +48,21 @@ describe('isOpenAiCompactionCompatible', () => {
       { ...source, compHash: 'family-56' },
       { ...source },
     )).toBe(false);
+  });
+
+  it('builds every durable partition from the resolved route and Claude branch', () => {
+    const keys = openAiCompactionCheckpointKeys(
+      { ...source, compHash: 'family-56' },
+      '11111111-1111-4111-8111-111111111111',
+      'worker-1',
+    );
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys.every(key => /^[a-f0-9]{64}$/.test(key))).toBe(true);
+    expect(openAiCompactionCheckpointKeys(
+      { ...source, accountId: 'account-b', compHash: 'family-56' },
+      '11111111-1111-4111-8111-111111111111',
+      'worker-1',
+    )).not.toEqual(keys);
   });
 });

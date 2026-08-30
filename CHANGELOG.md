@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.4.0 (2026-08-30)
+
+- Give Fable, Opus, Sonnet, Sol, Terra, Luna, and Haiku explicit readable and
+  native compaction policies. Never use Haiku as a compactor, and fall back
+  only for typed unavailable, unsupported, overload, or capacity failures.
+- Keep Claude's full readable context while maintaining branch-specific OpenAI
+  rolling checkpoints at Codex's smaller working limit. Rolling requests never
+  run a normal GPT answer and reuse the prior opaque checkpoint plus new tail.
+- Make visible Hybrid compaction create its readable summary before the native
+  checkpoint and publish both only against the same frozen session and agent
+  prefix. Preserve readable success when optional native work fails.
+- Allow oversized Claude-to-GPT switches only when a compatible rolling
+  checkpoint covers the exact active branch. Coalesce concurrent rolls, wait
+  briefly for in-flight work, and preserve checkpoints across daemon restarts.
+- Arm rolling checkpoints early enough for the model-switch reserve, validate
+  completed Anthropic responses before publishing or rolling, and deny paid
+  fallback on authentication, rate-limit, context, timeout, or conflicting
+  error signals.
+- Persist model, account, endpoint, effort, compatibility hash, session, agent,
+  and branch identity with private rolling state. Keep independent bounded
+  retention for cache, rolling, and locked checkpoints.
+- Show privacy-safe rolling ownership and health through the existing daemon
+  status and dashboard overview.
+
 ## 3.3.0 (2026-08-28)
 
 - Run a pristine private Claude Code 2.1.251 or newer client. The user's normal

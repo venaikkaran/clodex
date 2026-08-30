@@ -7,8 +7,10 @@ import {
   hasClodexNativeCompactionMarkerInAnthropicBody,
   historyContinuationMatch,
   prepareConversationItems,
+  readableConversationHashes,
   type ContinuationSource,
 } from '../src/oauth/responses-websocket/continuation.js';
+import { encodeToolUseId, wrapOpenAiPrivateState } from '../src/proxy/shared.js';
 
 function cachedSource(requestInput: unknown[], expectedAssistant: unknown[]): ContinuationSource {
   return {
@@ -24,6 +26,56 @@ function nativeMarkerPayload(text: string) {
 }
 
 describe('prepared conversation continuation matching', () => {
+  it('fingerprints only provider-neutral visible history', () => {
+    const signature = wrapOpenAiPrivateState('opaque-reasoning', {
+      accountId: 'account-one',
+      modelId: 'gpt-5.6-sol',
+      effort: 'high',
+    });
+    const encodedToolId = encodeToolUseId('call-1', signature);
+    const raw = [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'private reasoning', signature },
+          { type: 'redacted_thinking', data: 'private redaction' },
+          { type: 'text', text: 'visible answer' },
+          { type: 'tool_use', id: encodedToolId, name: 'Read', input: { path: 'README.md' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: encodedToolId, content: 'visible result' }],
+      },
+      { role: 'assistant', content: [] },
+    ];
+    const visible = [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'visible answer' },
+          { type: 'tool_use', id: 'call-1', name: 'Read', input: { path: 'README.md' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'visible result' }],
+      },
+    ];
+
+    expect(readableConversationHashes(raw)).toEqual(readableConversationHashes(visible));
+    expect(readableConversationHashes(raw)).not.toEqual(readableConversationHashes([
+      {
+        ...visible[0]!,
+        content: [
+          { type: 'text', text: 'changed visible answer' },
+          visible[0]!.content[1]!,
+        ],
+      },
+      visible[1]!,
+    ]));
+  });
+
   it('recognizes only an exact native compaction marker with its UUID', () => {
     const markerId = '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb';
     const marker = '<summary>Context compacted natively by OpenAI and retained in Clodex '

@@ -8,6 +8,7 @@ import {
   resolveOpenAiCompactionRearmThreshold,
   resolveOpenAiCompactionThreshold,
   resolveHybridOpenAiCompactionThreshold,
+  resolveHybridRollingCompactionThreshold,
   ResponsesCompactionError,
   responsesCompactUrl,
   supportsOpenAiNativeCompactionRoute,
@@ -88,6 +89,14 @@ describe('Responses standalone compaction', () => {
     expect(resolveHybridOpenAiCompactionThreshold(272_000, {
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50',
     })).toBe(244_800);
+  });
+
+  it('arms rolling Hybrid checkpoints by the OpenAI switch admission boundary', () => {
+    const autoThreshold = resolveHybridOpenAiCompactionThreshold(272_000, {});
+    expect(autoThreshold).toBe(244_800);
+    expect(resolveHybridRollingCompactionThreshold(autoThreshold, 258_400)).toBe(226_400);
+    expect(resolveHybridRollingCompactionThreshold(115_200, 258_400)).toBe(115_200);
+    expect(resolveHybridRollingCompactionThreshold(autoThreshold, undefined)).toBe(autoThreshold);
   });
 
   it('targets /responses/compact for both canonical and provider-prefixed URLs', () => {

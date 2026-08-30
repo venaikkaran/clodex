@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'bun:test';
@@ -118,6 +118,83 @@ describe('Responses WebSocket checkpoint state', () => {
       retention: 'locked',
       markerId,
       compactedInput: expect.any(Array),
+    });
+  });
+
+  it('restores bounded shadow lineages without applying the cache TTL', () => {
+    const directory = storeDirectory();
+    const key = 'f'.repeat(64);
+    const shadows = Array.from({ length: 18 }, (_, index) => ({
+      ...checkpoint(directory, key, index + 1),
+      retention: 'shadow' as const,
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'high',
+      nativeCompHash: 'family-56',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceAgentHash: 'd'.repeat(64),
+      sourceMessageHashes: [index.toString(16).padStart(16, '0')],
+    }));
+    for (const shadow of shadows) {
+      expect(persistCompactionCheckpoint(shadow, () => {}))
+        .toMatchObject({ ok: true, retention: 'shadow' });
+      expect(shadow.ttlMs).toBe(Number.POSITIVE_INFINITY);
+    }
+    expect(checkpointEntries(key)).toHaveLength(16);
+
+    resetResponsesWebSocketConnectionsForTests();
+    loadCompactionCheckpointStore(directory, 1_000_000, key);
+    const restored = checkpointEntries(key);
+    expect(restored).toHaveLength(16);
+    expect(restored.every(entry => (
+      entry.retention === 'shadow'
+      && entry.markerId === undefined
+      && entry.ttlMs === Number.POSITIVE_INFINITY
+      && entry.nativeModelId === 'gpt-5.6-sol'
+      && entry.nativeAccountHash === 'a'.repeat(64)
+      && entry.nativeEndpointHash === 'b'.repeat(64)
+      && entry.sourceSessionHash === 'c'.repeat(64)
+      && entry.sourceAgentHash === 'd'.repeat(64)
+      && entry.sourceMessageHashes?.length === 1
+    ))).toBe(true);
+    expect(hydrateCompactionCheckpoint(restored[0]!, 1_000_001)?.compactedInput)
+      .toEqual([expect.objectContaining({ encrypted_content: expect.stringContaining('state-') })]);
+
+    cleanupExpiredConnections(Number.MAX_SAFE_INTEGER);
+    expect(checkpointEntries(key)).toHaveLength(16);
+  });
+
+  it('serves restored shadow metadata without rereading its opaque payload', () => {
+    const directory = storeDirectory();
+    const key = '9'.repeat(64);
+    const shadow = {
+      ...checkpoint(directory, key, 10),
+      retention: 'shadow' as const,
+      nativeModelId: 'gpt-5.6-terra',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'high',
+      nativeCompHash: 'family-56',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceMessageHashes: ['d'.repeat(16)],
+    };
+    expect(persistCompactionCheckpoint(shadow, () => {})).toMatchObject({ ok: true });
+
+    resetResponsesWebSocketConnectionsForTests();
+    loadCompactionCheckpointStore(directory, 20, key);
+    expect(checkpointEntries(key)[0]).toMatchObject({
+      nativeModelId: 'gpt-5.6-terra',
+      sourceMessageHashes: ['d'.repeat(16)],
+    });
+
+    const payload = readdirSync(directory).find(name => name.includes(key));
+    expect(payload).toBeDefined();
+    writeFileSync(join(directory, payload!), '{corrupt-after-first-read');
+    loadCompactionCheckpointStore(directory, 21, key);
+    expect(checkpointEntries(key)[0]).toMatchObject({
+      nativeModelId: 'gpt-5.6-terra',
+      sourceMessageHashes: ['d'.repeat(16)],
     });
   });
 });

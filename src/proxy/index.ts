@@ -1,6 +1,6 @@
 // src/proxy/index.ts — Local Anthropic-to-OpenAI translation proxy
 // Adapted from cucoleadan/opencode-cowork-proxy (MIT)
-import { isFunction, isString } from '../runtime/type-guards.js';
+import { isFunction, isObject, isString } from '../runtime/type-guards.js';
 import { appendFileSync, openSync, writeSync, closeSync } from 'node:fs';
 import { request as httpRequest, type OutgoingHttpHeaders } from 'node:http';
 import { decodeRequestBody, sendJson, type HttpResponseWriter } from '../transport/http-utils.js';
@@ -53,11 +53,20 @@ import {
 } from '../models/effort-policy.js';
 import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
 import type {
+  CompactionCheckpoint,
   HydratedCompactionCheckpoint,
   JsonObject,
   JsonValue,
+  ResponsesWebSocketDiagnosticContext,
   ResponsesWebSocketDiagnosticEvent,
+  ShadowCheckpointMetadata,
 } from '../oauth/responses-websocket/types.js';
+import {
+  checkpointEntries,
+  loadCompactionCheckpointStore,
+  persistCompactionCheckpoint,
+} from '../oauth/responses-websocket/state.js';
+import { readableConversationHashes } from '../oauth/responses-websocket/continuation.js';
 import type { ProviderDataValue } from '../types.js';
 import type { AnthropicAuthMode } from '../anthropic-auth-mode.js';
 import type { ModelRuntimeCompatibility } from '../model-runtime-compatibility.js';
@@ -97,6 +106,7 @@ import { extractOpenAiAccountId } from '../oauth/openai.js';
 import type { OpenAiPrivateStateTarget } from './shared.js';
 import {
   resolveHybridOpenAiCompactionThreshold,
+  resolveHybridRollingCompactionThreshold,
   resolveOpenAiCompactionThreshold,
   supportsOpenAiNativeCompactionRoute,
 } from '../oauth/responses-compaction.js';
@@ -118,9 +128,22 @@ import {
 import { NATIVE_COMPACTION_TIMEOUT_MS } from '../config/timeouts.js';
 import type { DualCompactionNativeHalf } from '../oauth/dual-compaction.js';
 import { CODEX_RESPONSES_LITE_WS_URL } from '../constants.js';
-import type { OpenAiCompactionIdentity } from '../oauth/responses-compaction-compatibility.js';
+import {
+  openAiCompactionCheckpointKeys,
+  type OpenAiCompactionIdentity,
+} from '../oauth/responses-compaction-compatibility.js';
+import {
+  COMPACTION_MODEL_IDS,
+  isCompactionFallbackError,
+  orderedNativeCompactionCandidates,
+  type NativeCompactionModel,
+} from '../models/compaction-policy.js';
+import { getResponsesCheckpointsPath } from '../config/paths.js';
 
 type ProxyLog = (message: string | (() => string)) => void;
+
+const HYBRID_ERROR_CODE_HEADER = 'x-clodex-hybrid-error-code';
+const HYBRID_ERROR_TYPE_HEADER = 'x-clodex-hybrid-error-type';
 
 interface ProcessingUsage {
   input_tokens?: number;
@@ -241,13 +264,20 @@ function sdkRouteReasoningContext(
 function routeNativeCompactionThreshold(
   route: ProxyRoute,
   mode: CompactionMode,
+  rollingCheckpoint = false,
 ): number | undefined {
   if (mode === 'portable'
     || !supportsOpenAiNativeCompactionRoute(route)) return undefined;
   const workingWindow = route.rawContextWindow ?? route.contextWindow;
-  return mode === 'hybrid'
+  const threshold = mode === 'hybrid'
     ? resolveHybridOpenAiCompactionThreshold(workingWindow, process.env)
     : resolveOpenAiCompactionThreshold(workingWindow, process.env);
+  return mode === 'hybrid' && rollingCheckpoint
+    ? resolveHybridRollingCompactionThreshold(
+        threshold,
+        resolveContextWindow(route.realModelId, route.contextWindow),
+      )
+    : threshold;
 }
 
 // Claude Code aborts after several minutes without an SSE byte. Native
@@ -479,6 +509,10 @@ export interface ProxyHandle {
   };
   /** Produce one durable OpenAI half for a Hybrid compact request. */
   compactForHybrid?: (request: HybridNativeCompactionRequest) => Promise<DualCompactionNativeHalf>;
+  /** Maintain a hidden Hybrid checkpoint without running a visible OpenAI answer. */
+  ensureHybridCheckpoint?: (
+    request: HybridNativeCompactionRequest,
+  ) => Promise<HybridCheckpointEnsureResult>;
   /** Resolve one launch-pinned route without exposing its credential. */
   resolveNativeCompactionIdentity?: (
     modelId: string,
@@ -494,11 +528,132 @@ export interface ProxyHandle {
   close: () => Promise<void>;
 }
 
-interface HybridNativeCompactionRequest {
+export interface HybridNativeCompactionRequest {
   body: AnthropicRequest;
+  activeModelId: string;
+  modelId?: NativeCompactionModel;
   launchTicket?: string;
   claudeSessionId?: string;
   claudeAgentId?: string;
+}
+
+export type HybridCheckpointEnsureResult =
+  | { status: 'not-needed' }
+  | { status: 'updated'; native: DualCompactionNativeHalf };
+
+export class HybridCompactionError extends Error {
+  readonly statusCode?: number;
+  readonly errorCode?: string;
+  readonly errorType?: string;
+
+  constructor(
+    message: string,
+    statusCode?: number,
+    errorCode?: string,
+    errorType?: string,
+  ) {
+    super(message);
+    this.name = 'HybridCompactionError';
+    this.statusCode = statusCode;
+    this.errorCode = errorCode;
+    this.errorType = errorType;
+  }
+}
+
+export function isHybridCompactionFallbackEligible(error: Error): boolean {
+  if (!(error instanceof HybridCompactionError)) return false;
+  return isCompactionFallbackError(
+    error.statusCode,
+    [error.errorCode, error.errorType],
+  );
+}
+
+interface CheckpointCapture {
+  onCheckpoint: (checkpoint: HydratedCompactionCheckpoint) => void;
+  onNotNeeded?: () => void;
+  thresholdOnly: boolean;
+}
+
+function anthropicMessageHashes(body: AnthropicRequest): string[] {
+  return readableConversationHashes(body.messages);
+}
+
+function hybridIdentityHash(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function hybridCheckpointMatchesIdentity(
+  checkpoint: ShadowCheckpointMetadata,
+  identity: OpenAiCompactionIdentity,
+): boolean {
+  return checkpoint.nativeModelId === identity.modelId
+    && checkpoint.nativeAccountHash === hybridIdentityHash(identity.accountId)
+    && checkpoint.nativeEndpointHash === hybridIdentityHash(identity.endpoint)
+    && checkpoint.nativeEffort === identity.resolvedEffort
+    && checkpoint.nativeCompHash === identity.compHash;
+}
+
+function hybridCheckpointMatchesRequest(
+  checkpoint: CompactionCheckpoint,
+  request: HybridNativeCompactionRequest,
+  sourceMessageHashes: string[],
+): boolean {
+  if (!request.claudeSessionId) return false;
+  const sessionHash = createHash('sha256').update(request.claudeSessionId).digest('hex');
+  const agentHash = request.claudeAgentId
+    ? createHash('sha256').update(request.claudeAgentId).digest('hex')
+    : undefined;
+  return checkpoint.retention === 'shadow'
+    && checkpoint.sourceSessionHash === sessionHash
+    && checkpoint.sourceAgentHash === agentHash
+    && checkpoint.sourceMessageHashes !== undefined
+    && checkpoint.sourceMessageHashes.every((item, index) => sourceMessageHashes[index] === item);
+}
+
+function latestHybridCheckpoint(
+  identity: OpenAiCompactionIdentity,
+  request: HybridNativeCompactionRequest,
+): CompactionCheckpoint | undefined {
+  if (!request.claudeSessionId) return undefined;
+  const directory = getResponsesCheckpointsPath();
+  const sourceMessageHashes = anthropicMessageHashes(request.body);
+  const matches = openAiCompactionCheckpointKeys(
+    identity,
+    request.claudeSessionId,
+    request.claudeAgentId,
+  ).flatMap(key => {
+    loadCompactionCheckpointStore(directory, Date.now(), key);
+    return checkpointEntries(key).filter(checkpoint => (
+      hybridCheckpointMatchesRequest(checkpoint, request, sourceMessageHashes)
+      && hybridCheckpointMatchesIdentity(checkpoint, identity)
+    ));
+  });
+  return matches.toSorted((left, right) => right.lastUsedAt - left.lastUsedAt)[0];
+}
+
+function setHybridErrorHeaders(
+  res: HttpResponseWriter,
+  capture: CheckpointCapture | undefined,
+  errorCode?: string,
+  errorType?: string,
+): void {
+  if (!capture) return;
+  if (errorCode) res.setHeader(HYBRID_ERROR_CODE_HEADER, errorCode);
+  if (errorType) res.setHeader(HYBRID_ERROR_TYPE_HEADER, errorType);
+}
+
+function checkpointDiagnosticContext(
+  capture: CheckpointCapture | undefined,
+  checkpointOnly: boolean,
+): Pick<ResponsesWebSocketDiagnosticContext,
+  'onCompactionCheckpoint' | 'onCompactionNotNeeded' | 'checkpointOnly'
+  | 'stageCompactionCheckpoint'> {
+  return {
+    onCompactionCheckpoint: capture?.onCheckpoint,
+    onCompactionNotNeeded: capture?.onNotNeeded,
+    checkpointOnly,
+    stageCompactionCheckpoint: Boolean(capture),
+  };
 }
 
 /**
@@ -760,12 +915,12 @@ function createProxyCatalogState(
 }
 
 function createRouteHandoffs() {
-  const routes = new Map<string, ProxyRoute>();
+  const routes = new Map<string, { route: ProxyRoute; resolved: boolean }>();
   return {
     resolve: (token: string) => routes.get(token),
-    create: (route: ProxyRoute) => {
+    create: (route: ProxyRoute, resolved = false) => {
       const token = randomUUID();
-      routes.set(token, route);
+      routes.set(token, { route, resolved });
       return { token, release: () => { routes.delete(token); } };
     },
   };
@@ -776,13 +931,12 @@ function resolveProxyRequestRoute(
   requestedModel: string,
   headers: Headers,
   handoffs: ReturnType<typeof createRouteHandoffs>,
-): ProxyRoute | undefined {
-  const handoffToken = headers.get('x-clodex-route-handoff') ?? undefined;
-  if (handoffToken !== undefined) {
-    const handedOff = handoffs.resolve(handoffToken);
-    if (handedOff) return handedOff;
-  }
-  return lookupConfiguredRoute(catalog, requestedModel);
+) {
+  const handedOff = handoffs.resolve(headers.get('x-clodex-route-handoff') ?? '');
+  return {
+    route: handedOff?.route ?? lookupConfiguredRoute(catalog, requestedModel),
+    preResolved: handedOff?.resolved === true,
+  };
 }
 
 /** Multi-model proxy: routes each request by body.model to the correct upstream. */
@@ -955,7 +1109,26 @@ function postInternalAdapter(
           resolve();
           return;
         }
-        reject(new Error(`Hybrid OpenAI compaction failed (HTTP ${statusCode}): ${errorBody}`));
+        let errorCode = isString(response.headers[HYBRID_ERROR_CODE_HEADER])
+          ? response.headers[HYBRID_ERROR_CODE_HEADER]
+          : undefined;
+        let errorType = isString(response.headers[HYBRID_ERROR_TYPE_HEADER])
+          ? response.headers[HYBRID_ERROR_TYPE_HEADER]
+          : undefined;
+        try {
+          const parsed: JsonValue = JSON.parse(errorBody);
+          if (isObject(parsed) && !Array.isArray(parsed)
+            && isObject(parsed.error) && !Array.isArray(parsed.error)) {
+            if (isString(parsed.error.code)) errorCode = parsed.error.code;
+            if (isString(parsed.error.type)) errorType = parsed.error.type;
+          }
+        } catch { /* the bounded body still belongs in the local error */ }
+        reject(new HybridCompactionError(
+          `Hybrid OpenAI compaction failed (HTTP ${statusCode}): ${errorBody}`,
+          statusCode,
+          errorCode,
+          errorType,
+        ));
       });
     });
     request.once('error', reject);
@@ -963,7 +1136,7 @@ function postInternalAdapter(
   });
 }
 
-function createHybridCompactor({
+function createHybridCompactors({
   getCatalog,
   resolveRouteForRequest,
   checkpointCaptures,
@@ -974,40 +1147,76 @@ function createHybridCompactor({
 }: {
   getCatalog: () => ProxyCatalogState;
   resolveRouteForRequest?: ProxyRouteRequestResolver;
-  checkpointCaptures: Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>;
+  checkpointCaptures: Map<string, CheckpointCapture>;
   routeHandoffs: ReturnType<typeof createRouteHandoffs>;
   proxyToken: string;
   port: number;
   effortPolicy: UnsupportedEffortPolicy;
-}): NonNullable<ProxyHandle['compactForHybrid']> {
-  return async request => {
-    const configuredRoute = [...getCatalog().byAlias.values()]
-      .find(supportsOpenAiNativeCompactionRoute);
-    if (!configuredRoute) {
-      throw new Error(
-        'Hybrid compaction requires at least one enabled OpenAI OAuth model with native compaction',
+}): Pick<ProxyHandle, 'compactForHybrid' | 'ensureHybridCheckpoint'> {
+  const routeForModel = (model: NativeCompactionModel): ProxyRoute | undefined => {
+    const catalog = getCatalog();
+    return lookupConfiguredRoute(catalog, model)
+      ?? [...new Set(catalog.byAlias.values())]
+        .find(route => route.realModelId === COMPACTION_MODEL_IDS[model]);
+  };
+  const resolveHybridRoute = async (
+    model: NativeCompactionModel,
+    launchTicket: string | undefined,
+  ): Promise<ProxyRoute | undefined> => {
+    const route = routeForModel(model);
+    if (!route || !resolveRouteForRequest) return route;
+    return resolveRouteForRequest(route, { launchTicket });
+  };
+  const runOne = async (
+    request: HybridNativeCompactionRequest,
+    model: NativeCompactionModel,
+    thresholdOnly: boolean,
+    resolvedRoute?: ProxyRoute,
+  ): Promise<HybridCheckpointEnsureResult> => {
+    const route = resolvedRoute
+      ?? await resolveHybridRoute(model, request.launchTicket);
+    if (!route) {
+      throw new HybridCompactionError(
+        `Hybrid compaction model ${model} is not enabled`,
+        404,
+        'model_unavailable',
       );
     }
-    const route = resolveRouteForRequest
-      ? await resolveRouteForRequest(configuredRoute, { launchTicket: request.launchTicket })
-      : configuredRoute;
     if (!supportsOpenAiNativeCompactionRoute(route)) {
-      throw new Error('The selected Hybrid OpenAI route does not support native compaction');
+      throw new HybridCompactionError(
+        `Hybrid compaction model ${model} does not support native compaction`,
+        400,
+        'unsupported_model',
+      );
     }
-
     const captureId = randomUUID();
-    let resolveCheckpoint!: (checkpoint: HydratedCompactionCheckpoint) => void;
-    let rejectCheckpoint!: (error: Error) => void;
-    const captured = new Promise<HydratedCompactionCheckpoint>((resolve, reject) => {
-      resolveCheckpoint = resolve;
-      rejectCheckpoint = reject;
+    let rejectCapture!: (error: Error) => void;
+    let resolveCapture!: (result: { status: 'not-needed' } | {
+      status: 'updated';
+      checkpoint: HydratedCompactionCheckpoint;
+    }) => void;
+    const captured = new Promise<{ status: 'not-needed' } | {
+      status: 'updated';
+      checkpoint: HydratedCompactionCheckpoint;
+    }>((resolve, reject) => {
+      resolveCapture = resolve;
+      rejectCapture = reject;
     });
     const timer = setTimeout(() => {
-      rejectCheckpoint(new Error('Hybrid native checkpoint was not committed before timeout'));
+      rejectCapture(new HybridCompactionError(
+        'Hybrid native checkpoint was not committed before timeout',
+      ));
     }, NATIVE_COMPACTION_TIMEOUT_MS);
     timer.unref();
-    checkpointCaptures.set(captureId, resolveCheckpoint);
-    const handoff = routeHandoffs.create(route);
+    checkpointCaptures.set(captureId, {
+      thresholdOnly,
+      onCheckpoint: checkpoint => resolveCapture({
+        status: 'updated',
+        checkpoint,
+      }),
+      onNotNeeded: thresholdOnly ? () => resolveCapture({ status: 'not-needed' }) : undefined,
+    });
+    const handoff = routeHandoffs.create(route, true);
     try {
       const headers: OutgoingHttpHeaders = {
         'content-type': 'application/json',
@@ -1015,6 +1224,7 @@ function createHybridCompactor({
         'x-clodex-checkpoint-capture': captureId,
         'x-clodex-route-handoff': handoff.token,
       };
+      if (thresholdOnly) headers['x-clodex-checkpoint-threshold'] = '1';
       if (request.launchTicket) headers['x-clodex-launch-ticket'] = request.launchTicket;
       if (request.claudeSessionId) {
         headers['x-claude-code-session-id'] = request.claudeSessionId;
@@ -1025,25 +1235,127 @@ function createHybridCompactor({
         headers,
         JSON.stringify({ ...request.body, model: route.aliasId, stream: false }),
       );
-      const [, checkpoint] = await Promise.all([responseComplete, captured]);
+      const [, capture] = await Promise.all([responseComplete, captured]);
+      if (capture.status === 'not-needed') return capture;
       const identity = nativeCompactionIdentity(
         route,
         validatedAnthropicEffortFromRequest(request.body),
         effortPolicy,
       );
-      if (!identity) throw new Error('Hybrid compaction could not identify its OpenAI account');
-      return {
+      if (!identity) {
+        throw new HybridCompactionError('Hybrid compaction could not identify its OpenAI account');
+      }
+      const checkpoint = capture.checkpoint;
+      const native: DualCompactionNativeHalf = {
         checkpoint,
         accountId: identity.accountId,
+        endpoint: identity.endpoint,
         modelId: identity.modelId,
         effort: identity.resolvedEffort,
         compHash: identity.compHash,
       };
+      if (thresholdOnly) {
+        const sourceSessionHash = request.claudeSessionId
+          ? createHash('sha256').update(request.claudeSessionId).digest('hex')
+          : undefined;
+        const sourceAgentHash = request.claudeAgentId
+          ? createHash('sha256').update(request.claudeAgentId).digest('hex')
+          : undefined;
+        const shadow: HydratedCompactionCheckpoint = {
+          ...checkpoint,
+          retention: 'shadow',
+          nativeModelId: identity.modelId,
+          nativeAccountHash: createHash('sha256').update(identity.accountId).digest('hex'),
+          nativeEndpointHash: createHash('sha256').update(identity.endpoint).digest('hex'),
+          nativeEffort: identity.resolvedEffort,
+          nativeCompHash: identity.compHash,
+          sourceSessionHash,
+          sourceAgentHash,
+          sourceMessageHashes: anthropicMessageHashes(request.body),
+        };
+        const persistence = persistCompactionCheckpoint(shadow, () => {});
+        if (!persistence.ok) {
+          throw new HybridCompactionError(
+            `Hybrid rolling checkpoint could not be saved (${persistence.reason})`,
+          );
+        }
+        native.checkpoint = shadow;
+      }
+      return { status: 'updated', native };
     } finally {
       clearTimeout(timer);
       checkpointCaptures.delete(captureId);
       handoff.release();
     }
+  };
+
+  const run = async (
+    request: HybridNativeCompactionRequest,
+    thresholdOnly: boolean,
+  ): Promise<HybridCheckpointEnsureResult> => {
+    let candidates = request.modelId
+      ? [request.modelId]
+      : orderedNativeCompactionCandidates(request.activeModelId);
+    if (!candidates?.length) {
+      throw new HybridCompactionError(
+        `No Hybrid compaction policy exists for ${request.activeModelId}`,
+        400,
+        'unsupported_model',
+      );
+    }
+    const resolvedRoutes = new Map<NativeCompactionModel, ProxyRoute>();
+    if (thresholdOnly && !request.modelId) {
+      let sticky: { model: NativeCompactionModel; checkpoint: CompactionCheckpoint } | undefined;
+      for (const model of candidates) {
+        let route: ProxyRoute | undefined;
+        try {
+          route = await resolveHybridRoute(model, request.launchTicket);
+        } catch {
+          continue;
+        }
+        if (!route) continue;
+        resolvedRoutes.set(model, route);
+        const identity = nativeCompactionIdentity(
+          route,
+          validatedAnthropicEffortFromRequest(request.body),
+          effortPolicy,
+        );
+        const checkpoint = identity && latestHybridCheckpoint(identity, request);
+        if (checkpoint && (!sticky || checkpoint.lastUsedAt > sticky.checkpoint.lastUsedAt)) {
+          sticky = { model, checkpoint };
+        }
+      }
+      const stickyCandidates = sticky
+        ? orderedNativeCompactionCandidates(request.activeModelId, sticky.model)
+        : undefined;
+      if (stickyCandidates) candidates = stickyCandidates;
+    }
+    let lastError: unknown;
+    for (const model of candidates) {
+      try {
+        return await runOne(
+          request,
+          model,
+          thresholdOnly,
+          resolvedRoutes.get(model),
+        );
+      } catch (error) {
+        lastError = error;
+        if (!(error instanceof Error) || !isHybridCompactionFallbackEligible(error)) throw error;
+      }
+    }
+    throw lastError ?? new HybridCompactionError('No Hybrid compaction model is available');
+  };
+
+  return {
+    compactForHybrid: async request => {
+      const result = await run(request, false);
+      if (result.status !== 'updated') {
+        throw new HybridCompactionError('Forced Hybrid compaction returned no checkpoint');
+      }
+      return result.native;
+    },
+    ensureHybridCheckpoint: request => run(request, true),
   };
 }
 
@@ -1061,26 +1373,27 @@ function createCatalogProxyHandle({
   port: number;
   token: string;
   routeHandoffs: ReturnType<typeof createRouteHandoffs>;
-  checkpointCaptures: Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>;
+  checkpointCaptures: Map<string, CheckpointCapture>;
   resolveRouteForRequest?: ProxyRouteRequestResolver;
   getCatalog: () => ProxyCatalogState;
   replaceCatalog: ProxyHandle['replaceCatalog'];
   close: () => Promise<void>;
   effortPolicy: UnsupportedEffortPolicy;
 }): ProxyHandle {
+  const hybrid = createHybridCompactors({
+    getCatalog,
+    resolveRouteForRequest,
+    checkpointCaptures,
+    routeHandoffs,
+    proxyToken: token,
+    port,
+    effortPolicy,
+  });
   return {
     port,
     token,
     createRouteHandoff: routeHandoffs.create,
-    compactForHybrid: createHybridCompactor({
-      getCatalog,
-      resolveRouteForRequest,
-      checkpointCaptures,
-      routeHandoffs,
-      proxyToken: token,
-      port,
-      effortPolicy,
-    }),
+    ...hybrid,
     resolveNativeCompactionIdentity: async (modelId, launchTicket, requestedEffort) => {
       const configured = lookupConfiguredRoute(getCatalog(), modelId);
       if (!configured) return undefined;
@@ -1130,7 +1443,7 @@ export async function startProxyCatalog(
   silenceSdkWarnings();
   let catalog = createProxyCatalogState(routes, defaultAliasId, modelAliases);
   const routeHandoffs = createRouteHandoffs();
-  const checkpointCaptures = new Map<string, (checkpoint: HydratedCompactionCheckpoint) => void>();
+  const checkpointCaptures = new Map<string, CheckpointCapture>();
   const plog = makeProxyLog(debug, debugLogPath);
   const reportEffortDiagnostic = createEffortDiagnosticReporter(diagnostic => plog(() => `effort-resolution ${diagnostic}`));
 
@@ -1222,7 +1535,8 @@ export async function startProxyCatalog(
       const relayRequestId = forwardedRequestId ?? randomUUID();
 
       // Per-request route resolution: look up the alias, fall back to default
-      const resolvedRoute = resolveProxyRequestRoute(requestCatalog, originalModel, req.headers, routeHandoffs);
+      const routeResolution = resolveProxyRequestRoute(requestCatalog, originalModel, req.headers, routeHandoffs);
+      const resolvedRoute = routeResolution.route;
       const configuredModelUnavailable = isString(originalModel)
         && (
           normalizeRouteLookupId(originalModel).startsWith('clodex:')
@@ -1244,7 +1558,7 @@ export async function startProxyCatalog(
         return;
       }
       let route = resolvedRoute ?? requestCatalog.defaultRoute;
-      if (resolveRouteForRequest) {
+      if (resolveRouteForRequest && !routeResolution.preResolved) {
         const launchTicketFromHeader = req.headers.get('x-clodex-launch-ticket') ?? undefined;
         try {
           route = await resolveRouteForRequest(route, {
@@ -1264,6 +1578,8 @@ export async function startProxyCatalog(
       const checkpointCapture = checkpointCaptures.get(
         req.headers.get('x-clodex-checkpoint-capture') ?? '',
       );
+      const thresholdCheckpoint = checkpointCapture?.thresholdOnly === true
+        && req.headers.get('x-clodex-checkpoint-threshold') === '1';
       const claudeSessionId = extractClaudeSessionId(anthropicBody, claudeSessionIdHeader);
       const processingMode = requestedProcessingMode(route, anthropicBody);
       // The readable Fable half sees the exact inbound prefix. Its hidden
@@ -1470,7 +1786,7 @@ export async function startProxyCatalog(
             useResponsesLite: route.useResponsesLite,
             compatibility: route.compatibility,
             openAiCompactThreshold: openAiOAuth
-              ? routeNativeCompactionThreshold(route, compactionMode)
+              ? routeNativeCompactionThreshold(route, compactionMode, thresholdCheckpoint)
               : undefined,
             compactionMode,
             compHash: route.compHash,
@@ -1514,8 +1830,7 @@ export async function startProxyCatalog(
                   estimatedInputTokens,
                   claudeCompactionRequest,
                   forceCompaction,
-                  onCompactionCheckpoint: checkpointCapture,
-                  stageCompactionCheckpoint: Boolean(checkpointCapture),
+                  ...checkpointDiagnosticContext(checkpointCapture, thresholdCheckpoint),
                 },
                 () => streamAnthropicResponse(
                   model,
@@ -1560,8 +1875,7 @@ export async function startProxyCatalog(
                 estimatedInputTokens,
                 claudeCompactionRequest,
                 forceCompaction,
-                onCompactionCheckpoint: checkpointCapture,
-                stageCompactionCheckpoint: Boolean(checkpointCapture),
+                ...checkpointDiagnosticContext(checkpointCapture, thresholdCheckpoint),
               },
               () => generateAnthropicResponse(model, params, originalModel, {
                   forceStream: openAiOAuth,
@@ -1678,6 +1992,7 @@ export async function startProxyCatalog(
             if (details?.retryAfterSeconds !== undefined) {
               res.setHeader('retry-after', String(details.retryAfterSeconds));
             }
+            setHybridErrorHeaders(res, checkpointCapture, details?.errorCode, details?.errorType);
             anthropicError(
               res,
               upstreamStatus === 500 ? 502 : upstreamStatus,

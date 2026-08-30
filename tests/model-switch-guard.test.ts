@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
@@ -15,10 +15,26 @@ import {
 } from '../src/daemon/model-switch-guard.js';
 import { saveStoredResponsesCheckpoint } from '../src/oauth/responses-checkpoint-store.js';
 import { responsesCheckpointPartitionKey } from '../src/oauth/responses-websocket/fingerprint.js';
-import { syntheticClaudeCompactionSummary } from '../src/oauth/responses-websocket/state.js';
-import type { JsonObject } from '../src/oauth/responses-websocket/types.js';
-import { claudeSessionPromptCacheKey } from '../src/sdk-adapter.js';
+import {
+  persistCompactionCheckpoint,
+  syntheticClaudeCompactionSummary,
+} from '../src/oauth/responses-websocket/state.js';
+import {
+  createResponsesWebSocketFetch,
+  withResponsesWebSocketDiagnosticContext,
+} from '../src/oauth/responses-websocket.js';
+import { readableConversationHashes } from '../src/oauth/responses-websocket/continuation.js';
+import type {
+  HydratedCompactionCheckpoint,
+  JsonObject,
+} from '../src/oauth/responses-websocket/types.js';
+import {
+  claudeSessionPromptCacheKey,
+  stripOpenAiPrivateStateForAnthropic,
+  type AnthropicRequest,
+} from '../src/sdk-adapter.js';
 import { startProxyCatalog, type ProxyRoute } from '../src/proxy/index.js';
+import { encodeToolUseId, wrapOpenAiPrivateState } from '../src/proxy/shared.js';
 
 const SESSION_ID = 'd8ed1ffc-d497-4f76-9d32-46d941e6a22e';
 const MARKER_ID = '24cb2fb6-a8a3-42c8-bc57-7bc9e3dd25cb';
@@ -42,6 +58,11 @@ const sourceIdentity = {
   resolvedEffort: 'high',
   compHash: 'family-56',
 };
+
+const generatedShadowCompactFetch = async () => new Response(JSON.stringify({
+  output: [{ type: 'compaction', encrypted_content: 'real-generated-shadow' }],
+  usage: { input_tokens: 25_000, output_tokens: 1_000 },
+}), { status: 200, headers: { 'content-type': 'application/json' } });
 
 function checkpointKey(
   identity = sourceIdentity,
@@ -147,6 +168,39 @@ function saveLockedCheckpoint(directory: string, key: string, markerId = MARKER_
     claudeCompactionSummaryHash: 'a'.repeat(64),
     lastUsedAt: Date.now(),
   }, 8, 64);
+  expect(result).toMatchObject({ ok: true });
+}
+
+function saveShadowCheckpoint(
+  directory: string,
+  key: string,
+  sourceMessageHashes: string[],
+  agentId?: string,
+  postCompactionInputTokens: number | null = 1_000,
+): void {
+  const result = saveStoredResponsesCheckpoint(directory, {
+    version: 4,
+    retention: 'shadow',
+    checkpointKey: key,
+    lineageKey: randomUUID(),
+    requestInputHashes: [],
+    requestInputKinds: [],
+    expectedAssistantHashes: [],
+    expectedAssistantKinds: [],
+    compactedInput: [{ type: 'compaction', encrypted_content: 'opaque' }],
+    nativeModelId: sourceIdentity.modelId,
+    nativeAccountHash: createHash('sha256').update(sourceIdentity.accountId).digest('hex'),
+    nativeEndpointHash: createHash('sha256').update(sourceIdentity.endpoint).digest('hex'),
+    nativeEffort: sourceIdentity.resolvedEffort,
+    nativeCompHash: sourceIdentity.compHash,
+    sourceSessionHash: createHash('sha256').update(SESSION_ID).digest('hex'),
+    ...(agentId && {
+      sourceAgentHash: createHash('sha256').update(agentId).digest('hex'),
+    }),
+    sourceMessageHashes,
+    ...(postCompactionInputTokens !== null && { postCompactionInputTokens }),
+    lastUsedAt: Date.now(),
+  }, 16, 256);
   expect(result).toMatchObject({ ok: true });
 }
 
@@ -1006,6 +1060,354 @@ describe('daemon model-switch guard', () => {
     expect(await guard({ ...request, transcriptPath })).toEqual({
       decision: 'deny',
       reason: expect.stringContaining('Run /compact with the current model before switching'),
+    });
+  });
+
+  it('allows an oversized Hybrid switch from a compatible rolling branch checkpoint', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    const userId = randomUUID();
+    writeFileSync(transcriptPath, [
+      transcriptNode(userId, null, { message: { role: 'user', content } }),
+      transcriptNode(randomUUID(), userId, {
+        type: 'assistant',
+        message: { role: 'assistant', content: 'response after the checkpoint input' },
+      }),
+    ].join('\n'));
+    saveShadowCheckpoint(checkpoints, checkpointKey(), readableConversationHashes([
+      { role: 'user', content },
+    ]));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+
+  it('accepts the real staged rolling checkpoint shape produced by Responses compaction', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: { role: 'user', content },
+    }));
+    const captured: HydratedCompactionCheckpoint[] = [];
+    const wsFetch = createResponsesWebSocketFetch(ENDPOINT, undefined, {
+      providerId: 'openai-oauth',
+      accountId: sourceIdentity.accountId,
+      compHash: sourceIdentity.compHash,
+      compactionMode: 'hybrid',
+      compactThreshold: 10_000,
+      contextWindow: 40_000,
+      checkpointStoreDir: checkpoints,
+      compactFetch: generatedShadowCompactFetch,
+    });
+    const response = await withResponsesWebSocketDiagnosticContext({
+      claudeSessionId: SESSION_ID,
+      estimatedInputTokens: 25_000,
+      checkpointOnly: true,
+      stageCompactionCheckpoint: true,
+      onCompactionCheckpoint: checkpoint => captured.push(checkpoint),
+    }, () => wsFetch('https://chatgpt.com/backend-api/codex/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify({
+        model: sourceIdentity.modelId,
+        prompt_cache_key: claudeSessionPromptCacheKey(SESSION_ID),
+        reasoning: { effort: sourceIdentity.resolvedEffort },
+        input: [{ role: 'user', content: [{ type: 'input_text', text: content }] }],
+      }),
+    }));
+    expect(response.status).toBe(200);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.postCompactionInputTokens).toBe(1_000);
+    const shadow: HydratedCompactionCheckpoint = {
+      ...captured[0]!,
+      retention: 'shadow',
+      nativeModelId: sourceIdentity.modelId,
+      nativeAccountHash: createHash('sha256').update(sourceIdentity.accountId).digest('hex'),
+      nativeEndpointHash: createHash('sha256').update(sourceIdentity.endpoint).digest('hex'),
+      nativeEffort: sourceIdentity.resolvedEffort,
+      nativeCompHash: sourceIdentity.compHash,
+      sourceSessionHash: createHash('sha256').update(SESSION_ID).digest('hex'),
+      sourceMessageHashes: readableConversationHashes([{ role: 'user', content }]),
+    };
+    expect(persistCompactionCheckpoint(shadow, () => {})).toMatchObject({ ok: true });
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+
+});
+
+describe('daemon model-switch guard private-state matching', () => {
+  it('matches a sanitized rolling checkpoint to raw private transcript blocks', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    const signature = wrapOpenAiPrivateState('opaque-reasoning', {
+      accountId: sourceIdentity.accountId,
+      modelId: sourceIdentity.modelId,
+      effort: sourceIdentity.resolvedEffort,
+    });
+    const toolId = encodeToolUseId('call-1', signature);
+    const rawMessages = [
+      { role: 'user', content },
+      {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: 'private reasoning', signature }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: toolId, name: 'Read', input: { path: 'README.md' } }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: toolId, content: 'visible result' }],
+      },
+    ] satisfies AnthropicRequest['messages'];
+    const ids = Array.from({ length: rawMessages.length + 1 }, () => randomUUID());
+    writeFileSync(transcriptPath, [
+      ...rawMessages.map((message, index) => transcriptNode(
+        ids[index]!,
+        index ? ids[index - 1]! : null,
+        {
+          type: message.role,
+          requestId: message.role === 'assistant' ? 'req_openai' : undefined,
+          message,
+        },
+      )),
+      transcriptNode(ids.at(-1)!, ids.at(-2)!, {
+        type: 'assistant',
+        requestId: 'req_tail',
+        message: { role: 'assistant', content: 'response after checkpoint input' },
+      }),
+    ].join('\n'));
+    const sanitized = stripOpenAiPrivateStateForAnthropic({
+      model: 'claude-fable-5',
+      messages: rawMessages,
+    });
+    saveShadowCheckpoint(
+      checkpoints,
+      checkpointKey(),
+      readableConversationHashes(sanitized.messages),
+    );
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+});
+
+describe('daemon model-switch guard continued', () => {
+  it('rejects a stale rolling checkpoint whose uncovered tail cannot fit', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const covered = 'large readable history '.repeat(5_000);
+    const uncovered = 'large uncovered tail '.repeat(5_000);
+    const userId = randomUUID();
+    writeFileSync(transcriptPath, [
+      transcriptNode(userId, null, { message: { role: 'user', content: covered } }),
+      transcriptNode(randomUUID(), userId, {
+        type: 'assistant',
+        message: { role: 'assistant', content: uncovered },
+      }),
+    ].join('\n'));
+    saveShadowCheckpoint(checkpoints, checkpointKey(), readableConversationHashes([
+      { role: 'user', content: covered },
+    ]));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({
+      decision: 'deny',
+      reason: expect.stringContaining('Run /compact with the current model before switching'),
+    });
+  });
+
+  it('rejects a rolling checkpoint without a measured compacted baseline', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: { role: 'user', content },
+    }));
+    saveShadowCheckpoint(
+      checkpoints,
+      checkpointKey(),
+      readableConversationHashes([{ role: 'user', content }]),
+      undefined,
+      null,
+    );
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toMatchObject({ decision: 'deny' });
+  });
+
+  it('matches one API assistant message split across same-request transcript records', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    const userId = randomUUID();
+    const firstAssistantId = randomUUID();
+    const secondAssistantId = randomUUID();
+    const followupId = randomUUID();
+    const responseId = randomUUID();
+    writeFileSync(transcriptPath, [
+      transcriptNode(userId, null, { message: { role: 'user', content } }),
+      transcriptNode(firstAssistantId, userId, {
+        type: 'assistant',
+        requestId: 'req_shared',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'first response block' }],
+        },
+      }),
+      transcriptNode(secondAssistantId, userId, {
+        type: 'assistant',
+        requestId: 'req_shared',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'second response block' }],
+        },
+      }),
+      transcriptNode(followupId, firstAssistantId, {
+        message: { role: 'user', content: 'follow-up message' },
+      }),
+      transcriptNode(responseId, followupId, {
+        type: 'assistant',
+        requestId: 'req_after_checkpoint',
+        message: { role: 'assistant', content: 'response after checkpoint input' },
+      }),
+      lastPrompt(responseId),
+    ].join('\n'));
+    saveShadowCheckpoint(checkpoints, checkpointKey(), readableConversationHashes([
+      { role: 'user', content },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'first response block' },
+          { type: 'text', text: 'second response block' },
+        ],
+      },
+      { role: 'user', content: 'follow-up message' },
+    ]));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+  });
+
+  it('does not use a rolling checkpoint from another conversation branch', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: { role: 'user', content },
+    }));
+    saveShadowCheckpoint(checkpoints, checkpointKey(), readableConversationHashes([
+      { role: 'user', content: 'abandoned branch' },
+    ]));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({
+      decision: 'deny',
+      reason: expect.stringContaining('Run /compact with the current model before switching'),
+    });
+  });
+
+  it('waits once for an in-flight rolling checkpoint before deciding', async () => {
+    const { config, checkpoints, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: { role: 'user', content },
+    }));
+    let waitedWith: number | undefined;
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      checkpointsDirectory: checkpoints,
+      waitForHybridCheckpoint: async (_request, timeoutMs) => {
+        waitedWith = timeoutMs;
+        saveShadowCheckpoint(checkpoints, checkpointKey(), readableConversationHashes([
+          { role: 'user', content },
+        ]));
+        return true;
+      },
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({ decision: 'allow' });
+    expect(waitedWith).toBe(8_000);
+  });
+
+  it('asks for a retry when the rolling checkpoint is still in flight', async () => {
+    const { config, transcriptPath } = fixture();
+    const content = 'large readable history '.repeat(5_000);
+    writeFileSync(transcriptPath, transcriptNode(randomUUID(), null, {
+      message: { role: 'user', content },
+    }));
+    const guard = createModelSwitchGuard({
+      compactionModeForTicket: () => 'hybrid',
+      resolveNativeCompactionIdentity: async () => ({
+        ...sourceIdentity,
+        contextWindow: 40_000,
+      }),
+      claudeConfigDirectory: config,
+      waitForHybridCheckpoint: async () => false,
+    });
+
+    expect(await guard({ ...request, transcriptPath })).toEqual({
+      decision: 'deny',
+      reason: expect.stringContaining('Retry the model switch shortly'),
     });
   });
 

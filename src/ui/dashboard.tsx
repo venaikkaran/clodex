@@ -26,6 +26,7 @@ import {
   loadDashboardPanels,
   loadUsageMetrics,
   requestFailure,
+  rollingCheckpointLine,
   secondwindPercentSaved,
   secondwindSessionSummary,
   secondwindTokenSummary,
@@ -113,6 +114,14 @@ function duration(seconds: number): string {
   const minutes = Math.floor((seconds % 3600) / 60);
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
+}
+
+function RollingCheckpointLines({ status }: { status: DaemonStatus }): React.ReactNode {
+  return status.hybridRollingCheckpoints?.map(checkpoint => (
+    <Text key={`${checkpoint.sessionHash}:${checkpoint.agentHash ?? ''}`}>
+      Hybrid {rollingCheckpointLine(checkpoint)}
+    </Text>
+  ));
 }
 
 function resetLabel(epochSeconds: number | undefined): string {
@@ -922,6 +931,7 @@ function Dashboard({ reloadDaemon }: { reloadDaemon: () => Promise<boolean> }): 
             {ws.total} total · {ws.inFlight} in-flight · {ws.established} established · {ws.nursery} nursery · {ws.isolated} isolated
           </Text>
           <Text dimColor>{ws.partitions} partitions · {ws.checkpoints} compact checkpoints · {status.activeSessions} active sessions</Text>
+          <RollingCheckpointLines status={status} />
         </Box>
         <Box borderStyle="round" paddingX={1} flexDirection="column">
           <Text bold>OpenAI account</Text>

@@ -19,6 +19,9 @@ interface ApiCallLike {
 
 export interface SdkUpstreamErrorDetails {
   statusCode?: number;
+  /** Provider-supplied machine-readable identifiers, when present. */
+  errorCode?: string;
+  errorType?: string;
   errorContent: string;
   isRetryable: boolean;
   attemptCount: number;
@@ -118,6 +121,8 @@ const CHUNK_DISCRIMINATOR_TYPES = new Set(['error', 'response.failed']);
 interface ProviderErrorFrame {
   message: string;
   statusCode: number;
+  errorCode?: string;
+  errorType?: string;
   /** Decided from the frame's own code/type, never from loose prose. */
   contextLengthExceeded: boolean;
   retryAfterSeconds?: number;
@@ -295,6 +300,8 @@ function providerErrorFrame(cause: unknown): ProviderErrorFrame | undefined {
     planUsageLimit,
     serialized,
   };
+  if (code !== undefined) frame.errorCode = code;
+  if (type !== undefined) frame.errorType = type;
   if (retryAfterSeconds !== undefined) frame.retryAfterSeconds = retryAfterSeconds;
   if (code === 'websocket_transport_error') frame.transportCode = 'websocket_transport_error';
   return frame;
@@ -325,6 +332,8 @@ export function sdkUpstreamErrorDetails(cause: unknown): SdkUpstreamErrorDetails
     const { frame, attemptCount } = recovered;
     const details: SdkUpstreamErrorDetails = {
       statusCode: frame.statusCode,
+      errorCode: frame.errorCode,
+      errorType: frame.errorType,
       errorContent: frame.serialized,
       isRetryable: frameIsRetryable(frame),
       attemptCount,
@@ -344,7 +353,8 @@ export function sdkUpstreamErrorDetails(cause: unknown): SdkUpstreamErrorDetails
     }
   }
 
-  const planUsageLimit = recordIsPlanUsageLimit(structuredErrorPayload(inner));
+  const payload = structuredErrorPayload(inner);
+  const planUsageLimit = recordIsPlanUsageLimit(payload);
   const statusCode = planUsageLimit && inner.statusCode !== undefined && inner.statusCode >= 500
     ? 429
     : inner.statusCode;
@@ -357,6 +367,8 @@ export function sdkUpstreamErrorDetails(cause: unknown): SdkUpstreamErrorDetails
 
   const details: SdkUpstreamErrorDetails = {
     statusCode,
+    errorCode: payload ? errorCodeValue(payload) : undefined,
+    errorType: payload ? nonEmptyString(payload, 'type') : undefined,
     errorContent: errorContent || inner.message,
     isRetryable: inner.isRetryable,
     attemptCount: retry?.errors.length ?? 1,

@@ -52,6 +52,17 @@ function checkpoint(
     value.markerId = markerId;
     value.claudeCompactionSummaryHash = '3'.repeat(64);
   }
+  if (retention === 'shadow') {
+    Object.assign(value, {
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'high',
+      nativeCompHash: 'family-56',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceMessageHashes: ['e'.repeat(16)],
+    });
+  }
   return value;
 }
 
@@ -200,7 +211,7 @@ describe('Responses checkpoint store', () => {
     ]);
   });
 
-  it('keeps locked checkpoints past cache TTL and deletes both retention kinds explicitly', () => {
+  it('keeps locked checkpoints past cache TTL and deletes every retention kind explicitly', () => {
     const directory = storeDirectory('checkpoint-locked-ttl');
     const value = checkpoint('2'.repeat(64), randomUUID(), 10, 'locked');
     expect(saveStoredResponsesCheckpoint(directory, value, 8, 32))
@@ -213,12 +224,100 @@ describe('Responses checkpoint store', () => {
     expect(readdirSync(directory)).toEqual([]);
   });
 
+  it('keeps marker-free shadow checkpoints past cache TTL by lineage', () => {
+    const directory = storeDirectory('checkpoint-shadow-ttl');
+    const key = '1'.repeat(64);
+    const first = checkpoint(key, randomUUID(), 10, 'shadow');
+    Object.assign(first, {
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'xhigh',
+      nativeCompHash: 'family-56',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceAgentHash: 'd'.repeat(64),
+      sourceMessageHashes: ['e'.repeat(16), 'f'.repeat(16)],
+    });
+    const sibling = checkpoint(key, randomUUID(), 20, 'shadow');
+    expect(saveStoredResponsesCheckpoint(directory, first, 16, 256))
+      .toEqual({ ok: true, retention: 'shadow', evicted: 0 });
+    expect(saveStoredResponsesCheckpoint(directory, sibling, 16, 256))
+      .toEqual({ ok: true, retention: 'shadow', evicted: 0 });
+
+    expect(listStoredResponsesCheckpointFiles(directory, 10_000, 1))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ lineageKey: first.lineageKey, retention: 'shadow' }),
+        expect.objectContaining({ lineageKey: sibling.lineageKey, retention: 'shadow' }),
+      ]));
+    expect(loadStoredResponsesCheckpoints(directory, 10_000, 1))
+      .toEqual(expect.arrayContaining([first, sibling]));
+    expect(loadStoredResponsesCheckpoint(directory, key, first.lineageKey))
+      .toEqual(first);
+    expect(readdirSync(directory).every(name => name.startsWith('v4-s-'))).toBe(true);
+
+    deleteStoredResponsesCheckpoint(directory, key, first.lineageKey);
+    expect(loadStoredResponsesCheckpoint(directory, key, first.lineageKey)).toBeUndefined();
+    expect(loadStoredResponsesCheckpoint(directory, key, sibling.lineageKey)).toEqual(sibling);
+  });
+
+  it('rejects incomplete, unhashed, or non-shadow producer metadata', () => {
+    const directory = storeDirectory('checkpoint-shadow-metadata');
+    const metadata = {
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'high',
+      nativeCompHash: 'family-56',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceAgentHash: 'd'.repeat(64),
+      sourceMessageHashes: ['e'.repeat(16)],
+    };
+    const invalid = [
+      { ...checkpoint('a'.repeat(64), randomUUID(), 10), ...metadata },
+      { ...checkpoint('b'.repeat(64), randomUUID(), 10, 'locked'), ...metadata },
+      { ...checkpoint('c'.repeat(64), randomUUID(), 10, 'shadow'), nativeAccountHash: undefined },
+      { ...checkpoint('d'.repeat(64), randomUUID(), 10, 'shadow'), ...metadata, nativeAccountHash: 'raw-account' },
+      { ...checkpoint('e'.repeat(64), randomUUID(), 10, 'shadow'), ...metadata, nativeEndpointHash: 'https://chatgpt.com' },
+      { ...checkpoint('f'.repeat(64), randomUUID(), 10, 'shadow'), ...metadata, sourceSessionHash: 'short' },
+      { ...checkpoint('0'.repeat(64), randomUUID(), 10, 'shadow'), ...metadata, sourceMessageHashes: [] },
+      { ...checkpoint('1'.repeat(64), randomUUID(), 10, 'shadow'), ...metadata, sourceMessageHashes: ['short'] },
+    ];
+
+    for (const value of invalid) {
+      expect(saveStoredResponsesCheckpoint(directory, value, 16, 256))
+        .toEqual({ ok: false, reason: 'invalid' });
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it('promotes cache to shadow to lock without leaving weaker duplicates', () => {
+    const directory = storeDirectory('checkpoint-shadow-promotion');
+    const key = '2'.repeat(64);
+    const lineage = randomUUID();
+    const cache = checkpoint(key, lineage, 10);
+    const shadow = checkpoint(key, lineage, 20, 'shadow');
+    const locked = checkpoint(key, lineage, 30, 'locked');
+
+    expect(saveStoredResponsesCheckpoint(directory, cache, 16, 256).ok).toBe(true);
+    expect(saveStoredResponsesCheckpoint(directory, shadow, 16, 256).ok).toBe(true);
+    expect(readdirSync(directory)).toEqual([`v4-s-${key}-${lineage}.json`]);
+    expect(saveStoredResponsesCheckpoint(directory, cache, 16, 256))
+      .toEqual({ ok: false, reason: 'retention-conflict' });
+
+    expect(saveStoredResponsesCheckpoint(directory, locked, 16, 256).ok).toBe(true);
+    expect(readdirSync(directory)).toEqual([`v4-l-${key}-${lineage}.json`]);
+    expect(saveStoredResponsesCheckpoint(directory, shadow, 16, 256))
+      .toEqual({ ok: false, reason: 'locked-conflict' });
+    expect(loadStoredResponsesCheckpoint(directory, key, lineage)).toEqual(locked);
+  });
+
   it('enforces the locked marker invariant', () => {
     const directory = storeDirectory('checkpoint-marker-invariant');
     const cache = checkpoint('3'.repeat(64));
     const locked = checkpoint('4'.repeat(64), randomUUID(), Date.now(), 'locked');
     const invalid = [
       { ...cache, markerId: randomUUID() },
+      { ...checkpoint('5'.repeat(64), randomUUID(), Date.now(), 'shadow'), markerId: randomUUID() },
       { ...locked, markerId: randomUUID() },
       { ...locked, claudeCompactionSummaryHash: undefined },
     ];
@@ -356,5 +455,28 @@ describe('Responses checkpoint store', () => {
     for (const name of readdirSync(directory)) {
       expect(readFileSync(join(directory, name), 'utf8')).toContain('"version":4');
     }
+  });
+
+  it('bounds shadow branches independently from expiring caches', () => {
+    const directory = storeDirectory('checkpoint-shadow-caps');
+    const key = '6'.repeat(64);
+    for (let index = 0; index < 4; index += 1) {
+      saveStoredResponsesCheckpoint(
+        directory,
+        checkpoint(key, randomUUID(), index + 1, 'shadow'),
+        2,
+        3,
+      );
+      saveStoredResponsesCheckpoint(
+        directory,
+        checkpoint(key, randomUUID(), index + 1, 'cache'),
+        2,
+        3,
+      );
+    }
+
+    const files = listStoredResponsesCheckpointFiles(directory, 5, 10_000);
+    expect(files.filter(file => file.retention === 'shadow')).toHaveLength(2);
+    expect(files.filter(file => file.retention === 'cache')).toHaveLength(2);
   });
 });

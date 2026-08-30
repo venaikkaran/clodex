@@ -39,6 +39,23 @@ function rateLimitFrame(message: string) {
 }
 
 describe('sdkUpstreamErrorDetails retry-after extraction', () => {
+  it('preserves provider identifiers used by strict model fallback', () => {
+    expect(sdkUpstreamErrorDetails(apiCallError({
+      statusCode: 503,
+      responseBody: JSON.stringify({
+        error: { code: 'model_unavailable', type: 'overloaded_error', message: 'busy' },
+      }),
+    }))).toMatchObject({
+      statusCode: 503,
+      errorCode: 'model_unavailable',
+      errorType: 'overloaded_error',
+    });
+    expect(sdkUpstreamErrorDetails(nestedErrorChunk)).toMatchObject({
+      errorCode: 'server_error',
+      errorType: 'server_error',
+    });
+  });
+
   it('uses Anthropic transient error types for overloads and timeouts', () => {
     expect(anthropicErrorType(500)).toBe('api_error');
     expect(anthropicErrorType(504)).toBe('timeout_error');

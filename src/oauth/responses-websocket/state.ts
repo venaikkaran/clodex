@@ -40,8 +40,8 @@ const checkpointStoreNextScanAt = new Map<string, number>();
 const CHECKPOINT_STORE_RESCAN_INTERVAL_MS = 5_000;
 const MAX_COMPACTION_CHECKPOINTS_PER_PARTITION = 16;
 const MAX_HYDRATED_DURABLE_CHECKPOINTS = 8;
-// Cache and transcript-addressable locked checkpoints have independent caps.
-// A lock is never evicted because its Claude transcript marker needs it.
+// Cache, rolling shadow, and transcript-addressable locked checkpoints have
+// independent caps. A lock is never evicted because its transcript needs it.
 const MAX_COMPACTION_CHECKPOINTS_PER_RETENTION = 256;
 let nextConnectionDebugId = 1;
 let nextLineageDebugId = 1;
@@ -125,26 +125,33 @@ function upsertCompactionCheckpoint(
   partition.push(checkpoint);
   partition.sort((left, right) => right.lastUsedAt - left.lastUsedAt);
   const locked = partition.filter(candidate => candidate.retention === 'locked');
+  const shadow = partition.filter(candidate => candidate.retention === 'shadow');
   const cache = partition.filter(candidate => candidate.retention === 'cache');
   compactionCheckpoints.set(
     checkpoint.key,
-    [...locked, ...cache.slice(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION)],
+    [
+      ...locked,
+      ...shadow.slice(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION),
+      ...cache.slice(0, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION),
+    ],
   );
 
-  while (checkpointEntries().filter(candidate => candidate.retention === 'cache').length
-    > MAX_COMPACTION_CHECKPOINTS_PER_RETENTION) {
-    const oldest = checkpointEntries()
-      .filter(candidate => candidate.retention === 'cache')
-      .toSorted((left, right) => left.lastUsedAt - right.lastUsedAt)[0];
-    if (!oldest) break;
-    const entries = (compactionCheckpoints.get(oldest.key) ?? [])
-      .filter(candidate => candidate !== oldest);
-    if (entries.length) compactionCheckpoints.set(oldest.key, entries);
-    else compactionCheckpoints.delete(oldest.key);
+  for (const retention of ['cache', 'shadow'] as const) {
+    while (checkpointEntries().filter(candidate => candidate.retention === retention).length
+      > MAX_COMPACTION_CHECKPOINTS_PER_RETENTION) {
+      const oldest = checkpointEntries()
+        .filter(candidate => candidate.retention === retention)
+        .toSorted((left, right) => left.lastUsedAt - right.lastUsedAt)[0];
+      if (!oldest) break;
+      const entries = (compactionCheckpoints.get(oldest.key) ?? [])
+        .filter(candidate => candidate !== oldest);
+      if (entries.length) compactionCheckpoints.set(oldest.key, entries);
+      else compactionCheckpoints.delete(oldest.key);
+    }
   }
   const hydratedDurable = checkpointEntries()
     .filter(candidate => (
-      candidate.retention === 'cache'
+      candidate.retention !== 'locked'
       && candidate.checkpointStoreDir
       && candidate.compactedInput
     ))
@@ -168,6 +175,7 @@ export function buildCompactionCheckpoint(
     || !entry.expectedAssistant
     || !entry.compactedInput
   ) return undefined;
+  const retention = entry.checkpointRetention ?? 'cache';
   return {
     connectionId: entry.debugId,
     lineageId: entry.lineageId,
@@ -190,12 +198,24 @@ export function buildCompactionCheckpoint(
     claudeCompactionSummaryHash: entry.claudeCompactionSummaryHash,
     promptFieldHashes: entry.promptFieldHashes,
     instructionsSnapshot: entry.instructionsSnapshot,
+    ...(retention === 'shadow' && {
+      nativeModelId: entry.nativeModelId,
+      nativeAccountHash: entry.nativeAccountHash,
+      nativeEndpointHash: entry.nativeEndpointHash,
+      nativeEffort: entry.nativeEffort,
+      nativeCompHash: entry.nativeCompHash,
+      sourceSessionHash: entry.sourceSessionHash,
+      sourceAgentHash: entry.sourceAgentHash,
+      sourceMessageHashes: entry.sourceMessageHashes,
+    }),
     lastUsedAt: entry.lastUsedAt,
-    ttlMs: entry.checkpointStoreDir
-      ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
-      : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
+    ttlMs: retention === 'shadow'
+      ? Number.POSITIVE_INFINITY
+      : entry.checkpointStoreDir
+        ? RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS
+        : RESPONSES_COMPACTION_CHECKPOINT_TTL_MS,
     checkpointStoreDir: entry.checkpointStoreDir,
-    retention: entry.checkpointRetention ?? 'cache',
+    retention,
     markerId: entry.checkpointMarkerId,
   };
 }
@@ -215,6 +235,7 @@ export function persistCompactionCheckpoint(
   checkpoint: HydratedCompactionCheckpoint,
   debug: (message: string) => void,
 ): PersistCompactionCheckpointResult {
+  if (checkpoint.retention === 'shadow') checkpoint.ttlMs = Number.POSITIVE_INFINITY;
   if (!checkpoint.checkpointStoreDir) {
     if (checkpoint.retention === 'cache') upsertCompactionCheckpoint(checkpoint);
     return { ok: false, reason: 'store-unavailable' };
@@ -236,6 +257,14 @@ export function persistCompactionCheckpoint(
         nextCompactionInputTokens: checkpoint.nextCompactionInputTokens,
         claudeCompactionSummaryHash: checkpoint.claudeCompactionSummaryHash,
         promptFieldHashes: checkpoint.promptFieldHashes,
+        nativeModelId: checkpoint.nativeModelId,
+        nativeAccountHash: checkpoint.nativeAccountHash,
+        nativeEndpointHash: checkpoint.nativeEndpointHash,
+        nativeEffort: checkpoint.nativeEffort,
+        nativeCompHash: checkpoint.nativeCompHash,
+        sourceSessionHash: checkpoint.sourceSessionHash,
+        sourceAgentHash: checkpoint.sourceAgentHash,
+        sourceMessageHashes: checkpoint.sourceMessageHashes,
         lastUsedAt: checkpoint.lastUsedAt,
     }, MAX_COMPACTION_CHECKPOINTS_PER_PARTITION,
     MAX_COMPACTION_CHECKPOINTS_PER_RETENTION);
@@ -272,6 +301,9 @@ export function hydrateCompactionCheckpoint(
     ...checkpoint,
     compactedInput,
     lastUsedAt: Math.max(checkpoint.lastUsedAt, now),
+    ttlMs: checkpoint.retention === 'shadow'
+      ? Number.POSITIVE_INFINITY
+      : checkpoint.ttlMs,
   };
   upsertCompactionCheckpoint(hydrated);
   return hydrated;
@@ -304,7 +336,18 @@ function refreshChangedStoredCheckpoint(
     nextCompactionInputTokens: stored.nextCompactionInputTokens,
     claudeCompactionSummaryHash: stored.claudeCompactionSummaryHash,
     promptFieldHashes: stored.promptFieldHashes,
+    nativeModelId: stored.nativeModelId,
+    nativeAccountHash: stored.nativeAccountHash,
+    nativeEndpointHash: stored.nativeEndpointHash,
+    nativeEffort: stored.nativeEffort,
+    nativeCompHash: stored.nativeCompHash,
+    sourceSessionHash: stored.sourceSessionHash,
+    sourceAgentHash: stored.sourceAgentHash,
+    sourceMessageHashes: stored.sourceMessageHashes,
     retention: stored.retention,
+    ttlMs: stored.retention === 'shadow'
+      ? Number.POSITIVE_INFINITY
+      : RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS,
     markerId: stored.markerId,
     lastUsedAt: stored.lastUsedAt,
     checkpointStoreMtimeMs: file.mtimeMs,
@@ -430,7 +473,9 @@ export function loadCompactionCheckpointStore(
           expectedAssistantHashes: [],
           expectedAssistantKinds: [],
           lastUsedAt: file.mtimeMs,
-          ttlMs: RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS,
+          ttlMs: file.retention === 'shadow'
+            ? Number.POSITIVE_INFINITY
+            : RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS,
           checkpointStoreDir: directory,
           checkpointStoreMtimeMs: file.mtimeMs,
           retention: file.retention,
@@ -459,6 +504,14 @@ export function loadCompactionCheckpointStore(
           nextCompactionInputTokens: stored.nextCompactionInputTokens,
           claudeCompactionSummaryHash: stored.claudeCompactionSummaryHash,
           promptFieldHashes: stored.promptFieldHashes,
+          nativeModelId: stored.nativeModelId,
+          nativeAccountHash: stored.nativeAccountHash,
+          nativeEndpointHash: stored.nativeEndpointHash,
+          nativeEffort: stored.nativeEffort,
+          nativeCompHash: stored.nativeCompHash,
+          sourceSessionHash: stored.sourceSessionHash,
+          sourceAgentHash: stored.sourceAgentHash,
+          sourceMessageHashes: stored.sourceMessageHashes,
           retention: stored.retention,
           markerId: stored.markerId,
           lastUsedAt: Math.max(checkpoint.lastUsedAt, stored.lastUsedAt),
