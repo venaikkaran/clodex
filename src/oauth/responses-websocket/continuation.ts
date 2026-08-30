@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { IMAGE_INPUT_TOKEN_ESTIMATE } from '../../providers/anthropic-endpoints.js';
+import { splitToolUseId } from '../../proxy/shared.js';
 import { isBoolean, isNumber, isObject, isString } from '../../runtime/type-guards.js';
 import { RESPONSES_COMPACTION_RETAINED_USER_TOKENS } from './types.js';
 import type { JsonObject, JsonValue, ConnectionEntry } from './types.js';
@@ -435,6 +436,39 @@ function claudeCompactionContinuationMatch(
 
 export function conversationItemHash(value: JsonValue): string {
   return createHash('sha256').update(canonicalJson(normalizeToolCallJson(value))).digest('hex').slice(0, 16);
+}
+
+/** Hash role/content blocks so transcript record grouping cannot change branch identity. */
+export interface ReadableConversationMessage {
+  role: string;
+  content: string | object[];
+}
+
+function visibleConversationPart(value: JsonValue): JsonValue | undefined {
+  if (!isJsonObject(value)) return value;
+  if (value.type === 'thinking' || value.type === 'redacted_thinking') return undefined;
+  const idField = value.type === 'tool_use'
+    ? 'id'
+    : value.type === 'tool_result' ? 'tool_use_id' : undefined;
+  if (!idField || !isString(value[idField])) return value;
+  const rawId = splitToolUseId(value[idField]).rawId;
+  return rawId === value[idField] ? value : { ...value, [idField]: rawId };
+}
+
+/** Hash only provider-neutral history that survives a model switch. */
+export function readableConversationHashes(
+  messages: readonly ReadableConversationMessage[],
+): string[] {
+  return messages.flatMap(message => {
+    const parts = Array.isArray(message.content) ? message.content : [message.content];
+    return parts.flatMap(content => {
+      // SAFETY: callers pass messages parsed from JSON; this type only broadens JSON object shapes.
+      const visible = visibleConversationPart(content as JsonValue);
+      return visible === undefined
+        ? []
+        : [conversationItemHash({ role: message.role, content: visible })];
+    });
+  });
 }
 
 /** Canonicalize the incoming conversation once, then reuse it for every head. */

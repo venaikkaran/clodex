@@ -50,6 +50,7 @@ function nativeHalf(checkpointKey: string, opaque: string): DualCompactionNative
   };
   return {
     accountId: 'acct-one',
+    endpoint: 'wss://chatgpt.com/backend-api/codex/responses',
     modelId: 'gpt-5.6-sol',
     effort: 'high',
     compHash: 'live-hash',
@@ -80,6 +81,8 @@ const summaryOne = '<summary>The original task, completed work, current files, i
   + 'test evidence, unresolved risk, and exact next action are all preserved here.</summary>';
 const summaryTwo = '<summary>The second checkpoint preserves the first checkpoint, the new visible tail, '
   + 'new decisions, completed verification, remaining work, and the exact next action.</summary>';
+const summaryThree = '<summary>The third checkpoint preserves its exact parent branch, the newest visible '
+  + 'tail, completed verification, remaining work, and the exact next action.</summary>';
 
 describe('dual compaction store', () => {
   it('extracts real JSON and SSE summaries and excludes the compact instruction cursor', () => {
@@ -96,16 +99,27 @@ describe('dual compaction store', () => {
     expect(JSON.stringify(dualCompactionCursorFromAnthropicRequest(request)))
       .not.toContain('compact instruction');
     expect(readableSummaryFromAnthropicResponse(JSON.stringify({
+      type: 'message',
       content: [{ type: 'text', text: summaryOne }],
     }))).toBe(summaryOne);
     const split = Math.floor(summaryTwo.length / 2);
-    const sse = [summaryTwo.slice(0, split), summaryTwo.slice(split)]
+    const sse = `event: message_start\ndata: ${JSON.stringify({
+      type: 'message_start',
+      message: { type: 'message', content: [] },
+    })}\n\n${[summaryTwo.slice(0, split), summaryTwo.slice(split)]
       .map(text => `event: content_block_delta\ndata: ${JSON.stringify({
         type: 'content_block_delta',
         delta: { type: 'text_delta', text },
       })}\n\n`)
-      .join('');
+      .join('')}event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`;
     expect(readableSummaryFromAnthropicResponse(sse)).toBe(summaryTwo);
+
+    const failedSse = sse.replace(/event: message_stop[\s\S]*$/, '')
+      + `event: error\ndata: ${JSON.stringify({
+        type: 'error',
+        error: { type: 'overloaded_error', message: 'stream failed' },
+      })}\n\n`;
+    expect(() => readableSummaryFromAnthropicResponse(failedSse)).toThrow('stream failed');
   });
 
   it('atomically stores linked readable and native checkpoints with private permissions', async () => {
@@ -128,6 +142,7 @@ describe('dual compaction store', () => {
       sequence: 1,
       cursorDigest: dualCompactionCursorDigest(cursorOne),
       readableSummary: summaryOne,
+      nativeEndpointHash: expect.any(String),
       nativeModelId: 'gpt-5.6-sol',
       nativeEffort: 'high',
       nativeCompHash: 'live-hash',
@@ -136,7 +151,10 @@ describe('dual compaction store', () => {
     expect(JSON.stringify(first.pair.compactedInput)).toContain(summaryOne);
     expect(JSON.stringify(first.pair.compactedInput)).not.toContain('temporary Sol summary');
 
-    const cursorTwo = [...cursorOne, { role: 'user', content: [{ type: 'input_text', text: 'tail' }] }];
+    const cursorTwo = [
+      { role: 'user', content: [{ type: 'input_text', text: summaryOne }] },
+      { role: 'user', content: [{ type: 'input_text', text: 'tail' }] },
+    ];
     const second = await runDualCompaction({
       directory: store,
       checkpointKey,
@@ -207,6 +225,105 @@ describe('dual compaction store', () => {
     expect(loadStoredDualCompactionPairs(store, checkpointKey, 301).map(pair => pair.sequence))
       .toEqual([1]);
     expect(readdirSync(store).every(name => !name.startsWith('v5-j-'))).toBe(true);
+  });
+
+  it('links only the exact summary ancestor in the same session and agent', async () => {
+    const store = temporaryDirectory();
+    const checkpointKey = '8'.repeat(64);
+    const first = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-branch',
+      agentId: 'agent-one',
+      cursorInput: [{ role: 'user', content: 'root' }],
+      createReadable: async () => ({ summary: summaryOne, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-root'),
+      now: () => 100,
+    });
+    const unrelated = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-other',
+      agentId: 'agent-one',
+      cursorInput: [{ role: 'user', content: summaryOne }],
+      createReadable: async () => ({ summary: summaryTwo, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-unrelated'),
+      now: () => 200,
+    });
+    const otherAgent = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-branch',
+      agentId: 'agent-two',
+      cursorInput: [{ role: 'user', content: summaryOne }],
+      createReadable: async () => ({ summary: summaryTwo, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-other-agent'),
+      now: () => 250,
+    });
+    const branchOne = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-branch',
+      agentId: 'agent-one',
+      cursorInput: [{
+        role: 'user',
+        content: [{
+          type: 'text',
+          text: `This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n${summaryOne}\n\nContinue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with "I'll continue" or similar. Pick up the last task as if the break never happened.`,
+        }],
+      }],
+      createReadable: async () => ({ summary: summaryTwo, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-branch-one'),
+      now: () => 300,
+    });
+    const branchTwo = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-branch',
+      agentId: 'agent-one',
+      cursorInput: [{ role: 'user', content: summaryOne }, { role: 'user', content: 'sibling' }],
+      createReadable: async () => ({ summary: summaryThree, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-branch-two'),
+      now: () => 400,
+    });
+
+    expect(unrelated.pair).toMatchObject({ sequence: 2, parentPairId: undefined });
+    expect(otherAgent.pair).toMatchObject({ sequence: 3, parentPairId: undefined });
+    expect(branchOne.pair).toMatchObject({ sequence: 4, parentPairId: first.pair.pairId });
+    expect(branchTwo.pair).toMatchObject({ sequence: 5, parentPairId: first.pair.pairId });
+  });
+
+  it('evicts within one session and agent without deleting another conversation', async () => {
+    const store = temporaryDirectory();
+    const checkpointKey = '7'.repeat(64);
+    const protectedPair = await runDualCompaction({
+      directory: store,
+      checkpointKey,
+      sessionId: 'session-protected',
+      cursorInput: [{ role: 'user', content: 'protected' }],
+      createReadable: async () => ({ summary: summaryOne, value: undefined }),
+      createNative: async () => nativeHalf(checkpointKey, 'opaque-protected'),
+      now: () => 100,
+    });
+    for (let index = 0; index <= 16; index += 1) {
+      await runDualCompaction({
+        directory: store,
+        checkpointKey,
+        sessionId: 'session-busy',
+        cursorInput: [{ role: 'user', content: `busy-${index}` }],
+        createReadable: async () => ({
+          summary: `<summary>Busy checkpoint ${index} preserves its visible work, decisions, tests, risks, and next action.</summary>`,
+          value: undefined,
+        }),
+        createNative: async () => nativeHalf(checkpointKey, `opaque-busy-${index}`),
+        now: () => 200 + index,
+      });
+    }
+
+    const loaded = loadStoredDualCompactionPairs(store, checkpointKey, 300);
+    expect(loaded.filter(pair => pair.sessionHash === protectedPair.pair.sessionHash))
+      .toEqual([protectedPair.pair]);
+    expect(loaded).toHaveLength(17);
   });
 
   it('rejects a mismatched native tail instead of silently truncating it', async () => {

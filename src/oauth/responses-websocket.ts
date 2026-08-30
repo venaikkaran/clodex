@@ -252,6 +252,7 @@ function claudeCompactionCheckpoint(options: {
       ? options.compactedInputBase
       : [...options.compactedInputBase, options.assistantItem],
     lastInputTokens: options.compactionOutputTokens,
+    postCompactionInputTokens: options.compactionOutputTokens,
     claudeCompactionSummaryHash: options.stage ? undefined : options.summaryHash,
     promptFieldHashes: options.promptFieldHashes,
     instructionsSnapshot: options.instructionsSnapshot,
@@ -263,6 +264,42 @@ function claudeCompactionCheckpoint(options: {
     retention: options.stage ? 'cache' : 'locked',
     markerId: options.stage ? undefined : options.checkpointId,
   };
+}
+
+function liveContinuationInputTokens(
+  entry: ConnectionEntry | undefined,
+  delta: JsonValue[] | undefined,
+): number | undefined {
+  return entry?.responseId && delta && entry.lastInputTokens !== undefined
+    ? entry.lastInputTokens + approximateResponsesItemsTokens([
+        ...(entry.expectedAssistant ?? []),
+        ...delta,
+      ])
+    : undefined;
+}
+
+function checkpointContinuationInputTokens(
+  checkpoint: HydratedCompactionCheckpoint | undefined,
+  delta: JsonValue[] | undefined,
+): number | undefined {
+  if (!checkpoint || !delta || checkpoint.lastInputTokens === undefined) return undefined;
+  return checkpoint.lastInputTokens + approximateResponsesItemsTokens([
+    ...checkpoint.compactedInput.slice(
+      Math.max(0, checkpoint.compactedInput.length - checkpoint.expectedAssistantHashes.length),
+    ),
+    ...delta,
+  ]);
+}
+
+function checkpointNotNeededResponse(): Response {
+  const checkpointId = randomUUID();
+  const text = 'OpenAI native compaction is not needed for this conversation yet.';
+  return syntheticClaudeCompactionResponse(
+    `clodex_compact_not_needed_${checkpointId}`,
+    syntheticAssistantMessage(`msg_${checkpointId}`, text),
+    text,
+    undefined,
+  );
 }
 
 /**
@@ -328,6 +365,7 @@ export function createResponsesWebSocketFetch(
       nativeCompactionPayload,
     } = nativeInputPlan;
     const stageCompactionCheckpoint = diagnosticCorrelation?.stageCompactionCheckpoint === true;
+    const checkpointOnly = diagnosticCorrelation?.checkpointOnly === true;
     const nativeInputPrefix = (items: JsonValue[]): JsonValue[] => excludedNativeInputItems > 0
       ? items.slice(0, -excludedNativeInputItems)
       : items;
@@ -407,7 +445,14 @@ export function createResponsesWebSocketFetch(
       ? undefined
       : options.compactThreshold;
     const contextWindow = options.contextWindow;
-    const measuredInputTokens = selected?.lastInputTokens ?? selectedCheckpoint?.lastInputTokens;
+    const liveContinuationEstimatedTokens = liveContinuationInputTokens(selected, selectedMatch?.delta);
+    const checkpointContinuationEstimatedTokens = checkpointContinuationInputTokens(
+      selectedCheckpoint, checkpointMatch?.delta,
+    );
+    const measuredInputTokens = checkpointContinuationEstimatedTokens
+      ?? liveContinuationEstimatedTokens
+      ?? selected?.lastInputTokens
+      ?? selectedCheckpoint?.lastInputTokens;
     const estimatedInputTokens = diagnosticCorrelation?.estimatedInputTokens;
     const rearmSource = selected?.compactedInput ? selected : selectedCheckpoint;
     const persistedPostCompactionInputTokens = rearmSource?.postCompactionInputTokens;
@@ -420,17 +465,19 @@ export function createResponsesWebSocketFetch(
       ?? (persistedNextCompactionInputTokens === undefined ? rearmSource?.lastInputTokens : undefined);
     const effectiveCompactThreshold = compactThreshold === undefined
       ? undefined
-      : Math.max(
-          compactThreshold,
-          persistedNextCompactionInputTokens
-            ?? (provisionalPostCompactionInputTokens === undefined
-              ? compactThreshold
-              : resolveOpenAiCompactionRearmThreshold(
-                  compactThreshold,
-                  provisionalPostCompactionInputTokens,
-                  contextWindow,
-                )),
-        );
+      : checkpointOnly
+        ? compactThreshold
+        : Math.max(
+            compactThreshold,
+            persistedNextCompactionInputTokens
+              ?? (provisionalPostCompactionInputTokens === undefined
+                ? compactThreshold
+                : resolveOpenAiCompactionRearmThreshold(
+                    compactThreshold,
+                    provisionalPostCompactionInputTokens,
+                    contextWindow,
+                  )),
+          );
     const compactionReason = forceCompaction
       ? 'claude_compaction_request'
       : effectiveCompactThreshold !== undefined
@@ -502,34 +549,8 @@ export function createResponsesWebSocketFetch(
     const overflowSourceEntry = selected && connectionEntries(partitionKey).includes(selected)
       ? selected
       : undefined;
-    const liveContinuationEstimatedTokens = (
-      selected?.responseId
-      && selectedMatch
-      && selected.lastInputTokens !== undefined
-    )
-      ? selected.lastInputTokens + approximateResponsesItemsTokens([
-        ...(selected.expectedAssistant ?? []),
-        ...selectedMatch.delta,
-      ])
-      : undefined;
     const checkpointContinuationInput = selectedCheckpoint && checkpointMatch
       ? [...selectedCheckpoint.compactedInput, ...nativeInputPrefix(checkpointMatch.delta)]
-      : undefined;
-    const checkpointContinuationEstimatedTokens = (
-      selectedCheckpoint
-      && checkpointMatch
-      && selectedCheckpoint.lastInputTokens !== undefined
-    )
-      ? selectedCheckpoint.lastInputTokens + approximateResponsesItemsTokens([
-        ...selectedCheckpoint.compactedInput.slice(
-          Math.max(
-            0,
-            selectedCheckpoint.compactedInput.length
-              - selectedCheckpoint.expectedAssistantHashes.length,
-          ),
-        ),
-        ...checkpointMatch.delta,
-      ])
       : undefined;
     const matchedCanonicalInput = selected?.compactedInput && selectedDelta
       ? [...selected.compactedInput, ...nativeInputPrefix(selectedDelta)]
@@ -1058,6 +1079,26 @@ export function createResponsesWebSocketFetch(
       }
     }
 
+    if (checkpointOnly
+      && !compacted
+      && !terminalOverflowReason
+      && !terminalRecoveryFailure) {
+      if (!compactionReason) {
+        diagnosticCorrelation.onCompactionNotNeeded?.();
+        emitDiagnostic(options, {
+          event: 'ws_compaction',
+          outcome: 'skipped',
+          reason: 'below_threshold',
+          threshold: effectiveCompactThreshold,
+          measuredInputTokens,
+          estimatedInputTokens,
+        }, diagnosticCorrelation);
+        return checkpointNotNeededResponse();
+      }
+      terminalRecoveryFailure = lastNativeCompactionError
+        ?? new ResponsesCompactionError('OpenAI native compaction did not produce a checkpoint');
+    }
+
     if (terminalRecoveryFailure) {
       const status = terminalRecoveryFailure.statusCode
         ?? (terminalRecoveryFailure.failureClass === 'timeout_or_transport' ? 504 : 502);
@@ -1122,6 +1163,7 @@ export function createResponsesWebSocketFetch(
         )
         && Boolean(checkpointKey),
       compacted,
+      checkpointOnly,
       sendPayload,
       compactedInputBase,
       retryPayload,
@@ -1365,7 +1407,7 @@ export function createResponsesWebSocketFetch(
           beginRecycledLineage(entry);
           repartitionEntry(entry, partitionKey, checkpointKey, checkpointStoreDir);
         }
-        if (decision === 'compaction_checkpoint' && selectedCheckpoint) {
+        if (decision === 'compaction_checkpoint' && selectedCheckpoint && selectedCheckpoint.retention !== 'shadow') {
           entry.lineageId = selectedCheckpoint.lineageId;
           entry.lineageKey = selectedCheckpoint.lineageKey;
           entry.checkpointRetention = selectedCheckpoint.retention;

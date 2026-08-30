@@ -26,6 +26,7 @@ const COMPACT_BODY_FIELDS = [
 
 export const OPENAI_COMPACTION_DEFAULT_THRESHOLD = 350_000;
 export const OPENAI_COMPACTION_MAX_CONTEXT_RATIO = 0.9;
+export const OPENAI_MODEL_SWITCH_HOST_RESERVE = 32_000;
 const OPENAI_COMPACTION_REARM_CONTEXT_RATIO = 0.05;
 const OPENAI_COMPACTION_REARM_MIN_TOKENS = 16_000;
 // Native compaction on a large context can legitimately take several minutes.
@@ -165,6 +166,23 @@ export function resolveHybridOpenAiCompactionThreshold(
   env: NodeJS.ProcessEnv = process.env,
 ): number | undefined {
   return resolveOpenAiCompactionThreshold(contextWindow, env);
+}
+
+/** Ensure Claude-active Hybrid sessions checkpoint before an OpenAI switch needs one. */
+export function resolveHybridRollingCompactionThreshold(
+  autoCompactionThreshold: number | undefined,
+  usableContextWindow: number | undefined,
+): number | undefined {
+  if (autoCompactionThreshold === undefined
+    || !isNumber(usableContextWindow)
+    || !Number.isFinite(usableContextWindow)
+    || usableContextWindow <= OPENAI_MODEL_SWITCH_HOST_RESERVE) {
+    return autoCompactionThreshold;
+  }
+  return Math.min(
+    autoCompactionThreshold,
+    Math.floor(usableContextWindow) - OPENAI_MODEL_SWITCH_HOST_RESERVE,
+  );
 }
 
 /**

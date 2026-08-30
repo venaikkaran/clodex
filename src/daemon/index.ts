@@ -13,7 +13,11 @@ import {
   buildConfiguredHttpProxyOptions,
   loadHttpProxyRoutes,
 } from '../http-proxy/index.js';
-import { startHttpProxy, type HttpProxyHandle } from '../http-proxy/server.js';
+import {
+  startHttpProxy,
+  type HttpProxyHandle,
+  type HybridRollingCheckpointStatus,
+} from '../http-proxy/server.js';
 import { routableBuiltinOverrides } from '../models/builtin-alias-env.js';
 import { normalizeRouteLookupId } from '../models/context-model-id.js';
 import {
@@ -75,6 +79,7 @@ interface DaemonStatusResponse {
     nursery: number;
     isolated: number;
   };
+  hybridRollingCheckpoints?: HybridRollingCheckpointStatus[];
 }
 
 export const DEFAULT_DAEMON_PORT = 17647;
@@ -363,6 +368,10 @@ function formatStatus(status: DaemonStatusResponse): string {
     `${pc.green('●')} clodex ${status.version} ready (pid ${status.pid}, endpoint ${status.port})`,
     `  uptime: ${Math.floor(status.uptimeSeconds / 60)}m · active sessions: ${status.activeSessions}`,
     `  WebSockets: ${ws.total} total · ${ws.inFlight} in-flight · ${ws.established} established · ${ws.nursery} nursery · ${ws.isolated} isolated`,
+    ...(status.hybridRollingCheckpoints ?? []).map(checkpoint => (
+      `  Hybrid checkpoint: ${checkpoint.ownerModel} ${checkpoint.state} · session ${checkpoint.sessionHash}`
+      + (checkpoint.agentHash ? ` · agent ${checkpoint.agentHash}` : '')
+    )),
   ].join('\n');
 }
 
@@ -534,7 +543,11 @@ async function runDaemonProcess(): Promise<number> {
           )
         ),
         checkpointsDirectory: getResponsesCheckpointsPath(),
+        waitForHybridCheckpoint: (request, timeoutMs) => (
+          endpoint!.waitForHybridCheckpoint(request, timeoutMs)
+        ),
       }),
+      hybridRollingCheckpoints: () => endpoint!.hybridRollingCheckpoints(),
       requestRestart,
       requestStop: requestShutdown,
     });

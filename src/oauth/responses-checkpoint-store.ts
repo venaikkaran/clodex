@@ -16,7 +16,12 @@ import {
 import { dirname, join } from 'node:path';
 import { isNumber, isObject, isString } from '../runtime/type-guards.js';
 import type { PromptFieldHashes } from './responses-websocket/fingerprint.js';
-import type { JsonObject, JsonValue } from './responses-websocket/types.js';
+import type {
+  CompactionCheckpointRetention,
+  JsonObject,
+  JsonValue,
+  ShadowCheckpointMetadata,
+} from './responses-websocket/types.js';
 
 const STORE_VERSION = 4;
 const LEGACY_STORE_VERSION = 3;
@@ -32,7 +37,7 @@ const ITEM_KIND_PATTERN = /^[a-zA-Z0-9_.:-]{1,80}$/;
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const CHECKPOINT_IDENTITY_PATTERN =
   '[a-f0-9]{64}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
-const CHECKPOINT_FILE_PATTERN = new RegExp(`^v${STORE_VERSION}-([cl])-(${CHECKPOINT_IDENTITY_PATTERN})\\.json$`);
+const CHECKPOINT_FILE_PATTERN = new RegExp(`^v${STORE_VERSION}-([cls])-(${CHECKPOINT_IDENTITY_PATTERN})\\.json$`);
 const VERSION_3_CHECKPOINT_FILE_PATTERN = new RegExp(`^v${LEGACY_STORE_VERSION}-(${CHECKPOINT_IDENTITY_PATTERN})\\.json$`);
 const VERSION_2_CHECKPOINT_FILE_PATTERN = new RegExp(`^${CHECKPOINT_IDENTITY_PATTERN}\\.json$`);
 const NATIVE_MARKER_PATTERN = new RegExp(
@@ -40,7 +45,7 @@ const NATIVE_MARKER_PATTERN = new RegExp(
   + `(${UUID_PATTERN.source.slice(1, -1)})\\. Continue from the attached native context\\.`,
 );
 
-type StoredResponsesCheckpointRetention = 'cache' | 'locked';
+type StoredResponsesCheckpointRetention = CompactionCheckpointRetention;
 
 export interface StoredResponsesCheckpointFile {
   checkpointKey: string;
@@ -49,7 +54,7 @@ export interface StoredResponsesCheckpointFile {
   mtimeMs: number;
 }
 
-export interface StoredResponsesCheckpoint {
+export interface StoredResponsesCheckpoint extends ShadowCheckpointMetadata {
   version: typeof STORE_VERSION;
   retention: StoredResponsesCheckpointRetention;
   markerId?: string;
@@ -75,7 +80,7 @@ type LegacyStoredResponsesCheckpoint = Omit<
 
 export type SaveStoredResponsesCheckpointResult =
   | { ok: true; retention: StoredResponsesCheckpointRetention; evicted: number }
-  | { ok: false; reason: 'invalid' | 'too-large' | 'quota-full' | 'locked-conflict' };
+  | { ok: false; reason: 'invalid' | 'too-large' | 'quota-full' | 'locked-conflict' | 'retention-conflict' };
 
 interface StoreFile extends StoredResponsesCheckpointFile {
   name: string;
@@ -115,6 +120,42 @@ function isCheckpointItem(value: JsonValue): value is JsonObject {
   if (!isJsonObject(value)) return false;
   const kind = isString(value.type) ? value.type : value.role;
   return isString(kind) && ITEM_KIND_PATTERN.test(kind);
+}
+
+function isBoundedIdentity(value: JsonValue, maximum: number): value is string {
+  return isString(value)
+    && value.length > 0
+    && value.length <= maximum
+    && /^[\x21-\x7e]+$/.test(value);
+}
+
+function hasShadowMetadata(record: JsonObject): boolean {
+  return [
+    record.nativeModelId,
+    record.nativeAccountHash,
+    record.nativeEndpointHash,
+    record.nativeEffort,
+    record.nativeCompHash,
+    record.sourceSessionHash,
+    record.sourceAgentHash,
+    record.sourceMessageHashes,
+  ].some(value => value !== undefined);
+}
+
+function hasValidShadowMetadata(record: JsonObject): boolean {
+  return isBoundedIdentity(record.nativeModelId, 128)
+    && isString(record.nativeAccountHash)
+    && SUMMARY_HASH_PATTERN.test(record.nativeAccountHash)
+    && isString(record.nativeEndpointHash)
+    && SUMMARY_HASH_PATTERN.test(record.nativeEndpointHash)
+    && (record.nativeEffort === undefined || isBoundedIdentity(record.nativeEffort, 32))
+    && (record.nativeCompHash === undefined || isBoundedIdentity(record.nativeCompHash, 128))
+    && isString(record.sourceSessionHash)
+    && SUMMARY_HASH_PATTERN.test(record.sourceSessionHash)
+    && (record.sourceAgentHash === undefined
+      || (isString(record.sourceAgentHash) && SUMMARY_HASH_PATTERN.test(record.sourceAgentHash)))
+    && isHashArray(record.sourceMessageHashes)
+    && record.sourceMessageHashes.length > 0;
 }
 
 function markerIdFromCompactedInput(input: JsonValue): string | undefined {
@@ -173,6 +214,10 @@ function isStoredCheckpoint<Value>(
   if (!isJsonObject(value) || value.version !== STORE_VERSION || !hasValidCheckpointBody(value, now)) {
     return false;
   }
+  if (value.retention === 'shadow') {
+    return value.markerId === undefined && hasValidShadowMetadata(value);
+  }
+  if (hasShadowMetadata(value)) return false;
   if (value.retention === 'cache') return value.markerId === undefined;
   return value.retention === 'locked'
     && isString(value.markerId)
@@ -189,6 +234,7 @@ function isLegacyStoredCheckpoint<Value>(
     && value.version === LEGACY_STORE_VERSION
     && value.retention === undefined
     && value.markerId === undefined
+    && !hasShadowMetadata(value)
     && hasValidCheckpointBody(value, now);
 }
 
@@ -201,7 +247,7 @@ function checkpointPath(
   if (!CHECKPOINT_KEY_PATTERN.test(checkpointKey) || !UUID_PATTERN.test(lineageKey)) {
     throw new Error('Invalid Responses checkpoint identity');
   }
-  const kind = retention === 'cache' ? 'c' : 'l';
+  const kind = retention === 'cache' ? 'c' : retention === 'locked' ? 'l' : 's';
   return join(directory, `v${STORE_VERSION}-${kind}-${checkpointKey}-${lineageKey}${CHECKPOINT_FILE_SUFFIX}`);
 }
 
@@ -209,8 +255,9 @@ function checkpointIdentity(name: string): Omit<StoreFile, 'name' | 'path' | 'mt
   const match = CHECKPOINT_FILE_PATTERN.exec(name);
   if (!match) return undefined;
   const identity = match[2]!;
+  const retention = match[1] === 'c' ? 'cache' : match[1] === 'l' ? 'locked' : 'shadow';
   return {
-    retention: match[1] === 'c' ? 'cache' : 'locked',
+    retention,
     checkpointKey: identity.slice(0, 64),
     lineageKey: identity.slice(65),
   };
@@ -347,13 +394,20 @@ function storeFiles(directory: string): StoreFile[] {
   });
 }
 
-function removeDuplicateCaches(files: StoreFile[]): StoreFile[] {
+function removeDuplicateCheckpoints(files: StoreFile[]): StoreFile[] {
   const lockedIdentities = new Set(files
     .filter(file => file.retention === 'locked')
     .map(file => `${file.checkpointKey}:${file.lineageKey}`));
+  const shadowIdentities = new Set(files
+    .filter(file => file.retention === 'shadow')
+    .map(file => `${file.checkpointKey}:${file.lineageKey}`));
   return files.filter(file => {
+    const identity = `${file.checkpointKey}:${file.lineageKey}`;
     if (file.retention === 'locked'
-      || !lockedIdentities.has(`${file.checkpointKey}:${file.lineageKey}`)) return true;
+      || (file.retention === 'shadow' && !lockedIdentities.has(identity))
+      || (file.retention === 'cache'
+        && !lockedIdentities.has(identity)
+        && !shadowIdentities.has(identity))) return true;
     rmSync(file.path, { force: true });
     return false;
   });
@@ -368,7 +422,7 @@ export function loadStoredResponsesCheckpoints(
   assertPrivateDirectory(directory);
   migrateVersion3Checkpoints(directory, now, ttlMs);
   const loaded: StoredResponsesCheckpoint[] = [];
-  for (const file of removeDuplicateCaches(storeFiles(directory))) {
+  for (const file of removeDuplicateCheckpoints(storeFiles(directory))) {
     try {
       const parsed = readCheckpoint(file.path, now);
       if (
@@ -398,7 +452,7 @@ export function listStoredResponsesCheckpointFiles(
   assertPrivateDirectory(directory);
   migrateVersion3Checkpoints(directory, now, ttlMs);
   const files: StoredResponsesCheckpointFile[] = [];
-  for (const file of removeDuplicateCaches(storeFiles(directory))) {
+  for (const file of removeDuplicateCheckpoints(storeFiles(directory))) {
     if (file.retention === 'cache' && now - file.mtimeMs >= ttlMs) {
       rmSync(file.path, { force: true });
       continue;
@@ -422,7 +476,7 @@ export function loadStoredResponsesCheckpoint(
     if (!existsSync(directory)) return undefined;
     assertPrivateDirectory(directory);
     migrateVersion3Checkpoints(directory, Date.now(), Number.POSITIVE_INFINITY);
-    for (const retention of ['locked', 'cache'] as const) {
+    for (const retention of ['locked', 'shadow', 'cache'] as const) {
       const path = checkpointPath(directory, retention, checkpointKey, lineageKey);
       if (!existsSync(path)) continue;
       const parsed = readCheckpoint(path, Date.now());
@@ -436,6 +490,9 @@ export function loadStoredResponsesCheckpoint(
         continue;
       }
       if (retention === 'locked') {
+        rmSync(checkpointPath(directory, 'cache', checkpointKey, lineageKey), { force: true });
+        rmSync(checkpointPath(directory, 'shadow', checkpointKey, lineageKey), { force: true });
+      } else if (retention === 'shadow') {
         rmSync(checkpointPath(directory, 'cache', checkpointKey, lineageKey), { force: true });
       }
       return parsed;
@@ -456,7 +513,7 @@ function normalizeSaveCheckpoint(
   return { ...checkpoint, version: STORE_VERSION, retention: 'cache' };
 }
 
-function pruneCaches(
+function pruneEvictableCheckpoints(
   files: StoreFile[],
   checkpointKey: string,
   maxPerPartition: number,
@@ -464,9 +521,13 @@ function pruneCaches(
 ): number {
   let retained = [...files];
   let evicted = 0;
-  const prune = (candidates: StoreFile[], excess: number): void => {
+  const prune = (
+    candidates: StoreFile[],
+    retention: Extract<StoredResponsesCheckpointRetention, 'cache' | 'shadow'>,
+    excess: number,
+  ): void => {
     for (const candidate of candidates
-      .filter(file => file.retention === 'cache')
+      .filter(file => file.retention === retention)
       .toSorted((left, right) => left.mtimeMs - right.mtimeMs || left.name.localeCompare(right.name))
       .slice(0, Math.max(0, excess))) {
       rmSync(candidate.path, { force: true });
@@ -474,12 +535,14 @@ function pruneCaches(
       evicted += 1;
     }
   };
-  const partition = retained.filter(file => (
-    file.retention === 'cache' && file.checkpointKey === checkpointKey
-  ));
-  prune(partition, partition.length - maxPerPartition);
-  const cache = retained.filter(file => file.retention === 'cache');
-  prune(cache, cache.length - maxTotal);
+  for (const retention of ['cache', 'shadow'] as const) {
+    const partition = retained.filter(file => (
+      file.retention === retention && file.checkpointKey === checkpointKey
+    ));
+    prune(partition, retention, partition.length - maxPerPartition);
+    const entries = retained.filter(file => file.retention === retention);
+    prune(entries, retention, entries.length - maxTotal);
+  }
   return evicted;
 }
 
@@ -519,12 +582,16 @@ export function saveStoredResponsesCheckpoint(
   }
   ensurePrivateDirectory(directory);
   migrateVersion3Checkpoints(directory, Date.now(), Number.POSITIVE_INFINITY);
-  let files = removeDuplicateCaches(storeFiles(directory));
+  let files = removeDuplicateCheckpoints(storeFiles(directory));
   const identity = `${normalized.checkpointKey}:${normalized.lineageKey}`;
-  if (normalized.retention === 'cache' && files.some(file => (
+  if (normalized.retention !== 'locked' && files.some(file => (
     file.retention === 'locked'
     && `${file.checkpointKey}:${file.lineageKey}` === identity
   ))) return finish({ ok: false, reason: 'locked-conflict' });
+  if (normalized.retention === 'cache' && files.some(file => (
+    file.retention === 'shadow'
+    && `${file.checkpointKey}:${file.lineageKey}` === identity
+  ))) return finish({ ok: false, reason: 'retention-conflict' });
 
   if (normalized.retention === 'locked') {
     const alreadyLocked = files.some(file => (
@@ -550,9 +617,16 @@ export function saveStoredResponsesCheckpoint(
     rmSync(checkpointPath(directory, 'cache', normalized.checkpointKey, normalized.lineageKey), {
       force: true,
     });
+    rmSync(checkpointPath(directory, 'shadow', normalized.checkpointKey, normalized.lineageKey), {
+      force: true,
+    });
+  } else if (normalized.retention === 'shadow') {
+    rmSync(checkpointPath(directory, 'cache', normalized.checkpointKey, normalized.lineageKey), {
+      force: true,
+    });
   }
-  files = removeDuplicateCaches(storeFiles(directory));
-  const evicted = pruneCaches(
+  files = removeDuplicateCheckpoints(storeFiles(directory));
+  const evicted = pruneEvictableCheckpoints(
     files,
     normalized.checkpointKey,
     maxPerPartition,
@@ -571,7 +645,7 @@ export function deleteStoredResponsesCheckpoint(
     if (!existsSync(directory)) return;
     const stat = lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return;
-    for (const retention of ['cache', 'locked'] as const) {
+    for (const retention of ['cache', 'locked', 'shadow'] as const) {
       rmSync(checkpointPath(directory, retention, checkpointKey, lineageKey), { force: true });
     }
     rmSync(join(directory, `v${LEGACY_STORE_VERSION}-${checkpointKey}-${lineageKey}.json`), {

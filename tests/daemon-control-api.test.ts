@@ -166,6 +166,11 @@ describe('daemon control API', () => {
       },
       nativeCompactionCapable: true,
       checkModelSwitch,
+      hybridRollingCheckpoints: () => [{
+        sessionHash: '0123456789abcdef',
+        ownerModel: 'sol',
+        state: 'healthy',
+      }],
       requestRestart,
       requestStop,
     });
@@ -196,6 +201,7 @@ describe('daemon control API', () => {
       const status = await daemonControlRequest<{
         running: boolean;
         port: number;
+        hybridRollingCheckpoints: Array<{ ownerModel: string; state: string }>;
       }>(
         '/v1/status',
         { socketPath },
@@ -203,6 +209,7 @@ describe('daemon control API', () => {
       expect(status).toMatchObject({
         running: true,
         port: 12346,
+        hybridRollingCheckpoints: [{ ownerModel: 'sol', state: 'healthy' }],
       });
       expect(await daemonControlRequest('/v1/model-switch/check', {
         socketPath,

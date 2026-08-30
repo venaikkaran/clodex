@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,11 +10,15 @@ import {
   loadStoredResponsesCheckpoints,
   type StoredResponsesCheckpoint,
 } from '../oauth/responses-checkpoint-store.js';
-import type { OpenAiCompactionIdentity } from '../oauth/responses-compaction-compatibility.js';
-import { responsesCheckpointPartitionKey } from '../oauth/responses-websocket/fingerprint.js';
+import {
+  openAiCompactionCheckpointKeys,
+  type OpenAiCompactionIdentity,
+} from '../oauth/responses-compaction-compatibility.js';
+import { OPENAI_MODEL_SWITCH_HOST_RESERVE } from '../oauth/responses-compaction.js';
 import {
   clodexNativeCompactionMarkerId,
   clodexNativeCompactionMarkerIdInEnvelope,
+  readableConversationHashes,
 } from '../oauth/responses-websocket/continuation.js';
 import type { JsonObject, JsonValue } from '../oauth/responses-websocket/types.js';
 import type {
@@ -22,10 +27,10 @@ import type {
 } from '../runtime/model-switch-hook.js';
 import { isObject, isString } from '../runtime/type-guards.js';
 import { estimateAnthropicInputTokens } from '../providers/anthropic-endpoints.js';
-import { claudeSessionPromptCacheKey, isAnthropicRequest } from '../sdk-adapter.js';
+import { isAnthropicRequest } from '../sdk-adapter.js';
 
 const MAX_TRANSCRIPT_BYTES = 512 * 1024 * 1024;
-const MODEL_SWITCH_HOST_RESERVE = 32_000;
+const HYBRID_CHECKPOINT_WAIT_MS = 8_000;
 const CLAUDE_TRANSCRIPT_COMPACTION_PREFIX =
   'This session is being continued from a previous conversation.\n\n';
 const CLAUDE_LOCAL_COMMAND_CAVEAT =
@@ -36,12 +41,6 @@ const CLAUDE_COMPACT_COMMAND_SUFFIX = '</command-args>';
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
 const WORKFLOW_ID_PATTERN = /^[a-zA-Z0-9_-]{1,256}$/;
-const CHECKPOINT_PARTITION_SUFFIXES = [
-  '',
-  '#full-responses-web-search',
-  '#full-responses-parallel-tools',
-] as const;
-
 interface DurableNativeCheckpoint {
   checkpointKey: string;
   markerId: string;
@@ -55,6 +54,8 @@ interface TranscriptNativeCheckpoint {
 interface TranscriptModelSwitchState {
   native?: TranscriptNativeCheckpoint;
   readableInputTokens: number;
+  readableMessages: JsonObject[];
+  readableMessageHashes: string[];
 }
 
 interface TranscriptCheckpointRequest {
@@ -104,6 +105,11 @@ interface ModelSwitchGuardOptions {
   nativeCheckpointForTranscript?: (
     request: TranscriptCheckpointRequest,
   ) => Promise<TranscriptNativeCheckpoint | undefined>;
+  /** Return false only when an in-flight rolling checkpoint did not finish before the timeout. */
+  waitForHybridCheckpoint?: (
+    request: TranscriptCheckpointRequest,
+    timeoutMs: number,
+  ) => Promise<boolean>;
 }
 
 type GuardRequest = ModelSwitchCheckRequest & { launchTicket: string };
@@ -296,7 +302,7 @@ async function transcriptModelSwitchState(
     )) {
       throw new Error('Claude transcript path does not match this session', { cause: error });
     }
-    return { readableInputTokens: 0 };
+    return { readableInputTokens: 0, readableMessages: [], readableMessageHashes: [] };
   }
   if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) {
     throw new Error('Claude transcript must be a regular non-symlink file');
@@ -419,7 +425,9 @@ async function transcriptModelSwitchState(
     lines?.close();
     await passHandle?.close();
   }
-  if (nodes.size === 0) return { readableInputTokens: 0 };
+  if (nodes.size === 0) {
+    return { readableInputTokens: 0, readableMessages: [], readableMessageHashes: [] };
+  }
 
   const children = new Map<string, string[]>();
   for (const node of nodes.values()) {
@@ -593,7 +601,16 @@ async function transcriptModelSwitchState(
   const readableInputTokens = messages.length > 0
     ? estimateAnthropicInputTokens(readableRequest)
     : 0;
-  if (!markerId) return { readableInputTokens };
+  const readableMessageHashes = readableConversationHashes(messages.map(message => {
+    const content = message.content;
+    if (!isJsonString(message.role)
+      || !(isJsonString(content)
+        || (Array.isArray(content) && content.every(isJsonObject)))) {
+      throw new Error('Claude transcript contains invalid readable fingerprint history');
+    }
+    return { role: message.role, content };
+  }));
+  if (!markerId) return { readableInputTokens, readableMessages: messages, readableMessageHashes };
 
   const checkpointsDirectory = options.checkpointsDirectory ?? getResponsesCheckpointsPath();
   const checkpoint = loadStoredResponsesCheckpoints(
@@ -603,10 +620,137 @@ async function transcriptModelSwitchState(
   ).find(candidate => candidate.retention === 'locked' && candidate.markerId === markerId);
   return {
     readableInputTokens,
+    readableMessages: messages,
+    readableMessageHashes,
     native: checkpoint
       ? { markerId, checkpoint: { checkpointKey: checkpoint.checkpointKey, markerId } }
       : { markerId },
   };
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function shadowMatchesTranscript(
+  checkpoint: StoredResponsesCheckpoint,
+  request: TranscriptCheckpointRequest,
+  readableMessageHashes: string[],
+): boolean {
+  if (checkpoint.retention !== 'shadow'
+    || checkpoint.sourceSessionHash !== sha256(request.sessionId)
+    || checkpoint.sourceAgentHash !== (request.agentId ? sha256(request.agentId) : undefined)
+    || !checkpoint.sourceMessageHashes
+    || checkpoint.sourceMessageHashes.length > readableMessageHashes.length) {
+    return false;
+  }
+  return checkpoint.sourceMessageHashes.every((hash, index) => (
+    hash === readableMessageHashes[index]
+  ));
+}
+
+function readableTailAfterHashes(
+  messages: JsonObject[],
+  coveredHashes: number,
+): JsonObject[] | undefined {
+  const tail: JsonObject[] = [];
+  let remaining = coveredHashes;
+  for (const message of messages) {
+    const content = message.content;
+    if (isJsonString(content)) {
+      if (remaining > 0) remaining -= 1;
+      else tail.push(message);
+      continue;
+    }
+    if (!Array.isArray(content) || !content.every(isJsonObject)) return undefined;
+    if (remaining >= content.length) {
+      remaining -= content.length;
+      continue;
+    }
+    tail.push(remaining > 0 ? { ...message, content: content.slice(remaining) } : message);
+    remaining = 0;
+  }
+  return remaining === 0 ? tail : undefined;
+}
+
+function shadowTailFitsTarget(
+  checkpoint: StoredResponsesCheckpoint,
+  target: OpenAiCompactionIdentity,
+  readableMessages: JsonObject[],
+): boolean {
+  const baselineTokens = checkpoint.postCompactionInputTokens;
+  const contextWindow = target.contextWindow;
+  if (baselineTokens === undefined
+    || !Number.isSafeInteger(baselineTokens)
+    || contextWindow === undefined
+    || !Number.isSafeInteger(contextWindow)) return false;
+  const tail = readableTailAfterHashes(
+    readableMessages,
+    checkpoint.sourceMessageHashes?.length ?? -1,
+  );
+  if (!tail) return false;
+  const tailTokens = tail.length > 0
+    ? estimateAnthropicInputTokens({ model: target.modelId, messages: tail })
+    : 0;
+  return baselineTokens + tailTokens + OPENAI_MODEL_SWITCH_HOST_RESERVE < contextWindow;
+}
+
+function compatibleShadowCheckpoint(
+  directory: string,
+  target: OpenAiCompactionIdentity,
+  request: TranscriptCheckpointRequest,
+  readableMessages: JsonObject[],
+  readableMessageHashes: string[],
+): StoredResponsesCheckpoint | undefined {
+  return loadStoredResponsesCheckpoints(
+    directory,
+    Date.now(),
+    Number.POSITIVE_INFINITY,
+  ).filter(checkpoint => (
+    shadowMatchesTranscript(checkpoint, request, readableMessageHashes)
+    && checkpointMatchesTarget(checkpoint, target, request.sessionId, request.agentId)
+    && shadowTailFitsTarget(checkpoint, target, readableMessages)
+  )).toSorted((left, right) => right.lastUsedAt - left.lastUsedAt)[0];
+}
+
+async function hybridOversizedDecision(
+  options: ModelSwitchGuardOptions,
+  checkpointsDirectory: string,
+  target: OpenAiCompactionIdentity,
+  request: GuardRequest,
+  readableMessages: JsonObject[],
+  readableMessageHashes: string[],
+): Promise<ModelSwitchCheckDecision | undefined> {
+  try {
+    const compatible = () => compatibleShadowCheckpoint(
+      checkpointsDirectory,
+      target,
+      request,
+      readableMessages,
+      readableMessageHashes,
+    );
+    if (compatible()) return { decision: 'allow' };
+    if (!options.waitForHybridCheckpoint) return undefined;
+    const completed = await options.waitForHybridCheckpoint(
+      request,
+      HYBRID_CHECKPOINT_WAIT_MS,
+    );
+    if (compatible()) return { decision: 'allow' };
+    return completed
+      ? undefined
+      : {
+          decision: 'deny',
+          reason: 'Claudex is still preparing the OpenAI checkpoint for this conversation. Retry the model switch shortly.',
+        };
+  } catch (error) {
+    console.error(`[clodex] rolling checkpoint check failed: ${
+      error instanceof Error ? error.message : String(error)
+    }`);
+    return {
+      decision: 'deny',
+      reason: 'Claudex could not verify the rolling OpenAI checkpoint. The model was not changed.',
+    };
+  }
 }
 
 /** Read only Claude's real transcript path and bind a native marker to its durable checkpoint. */
@@ -626,24 +770,8 @@ function checkpointMatchesTarget(
   sessionId: string,
   agentId?: string,
 ): boolean {
-  const payload: JsonObject = {
-    model: target.modelId,
-    prompt_cache_key: claudeSessionPromptCacheKey(sessionId),
-    ...(target.resolvedEffort && { reasoning: { effort: target.resolvedEffort } }),
-  };
-  return CHECKPOINT_PARTITION_SUFFIXES.some(suffix => (
-    responsesCheckpointPartitionKey(
-      `${target.endpoint}${suffix}`,
-      payload,
-      {
-        providerId: 'openai-oauth',
-        accountId: target.accountId,
-        compHash: target.compHash,
-      },
-      '',
-      { claudeSessionId: sessionId, claudeAgentId: agentId },
-    ) === checkpoint.checkpointKey
-  ));
+  return openAiCompactionCheckpointKeys(target, sessionId, agentId)
+    .includes(checkpoint.checkpointKey);
 }
 
 /** Build the user-facing switch check; inference routing remains the final security boundary. */
@@ -694,9 +822,9 @@ export function createModelSwitchGuard(
       return transcriptState;
     };
     if (target?.contextWindow !== undefined) {
-      let readableInputTokens: number;
+      let state: TranscriptModelSwitchState;
       try {
-        readableInputTokens = (await readTranscriptState()).readableInputTokens;
+        state = await readTranscriptState();
       } catch (error) {
         console.error(`[clodex] model-switch history check failed: ${
           error instanceof Error ? error.message : String(error)
@@ -706,7 +834,18 @@ export function createModelSwitchGuard(
           reason: 'Claudex could not verify the readable conversation history. The model was not changed.',
         };
       }
-      if (readableInputTokens + MODEL_SWITCH_HOST_RESERVE >= target.contextWindow) {
+      if (state.readableInputTokens + OPENAI_MODEL_SWITCH_HOST_RESERVE >= target.contextWindow) {
+        const rollingDecision = mode === 'hybrid'
+          ? await hybridOversizedDecision(
+              options,
+              checkpointsDirectory,
+              target,
+              request,
+              state.readableMessages,
+              state.readableMessageHashes,
+            )
+          : undefined;
+        if (rollingDecision) return rollingDecision;
         return {
           decision: 'deny',
           reason: `This conversation's readable history is too large for ${request.toModel}'s ${target.contextWindow}-token context window. Run /compact with the current model before switching.`,

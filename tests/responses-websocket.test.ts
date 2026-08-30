@@ -43,7 +43,10 @@ import {
   withResponsesWebSocketDiagnosticContext,
   type ResponsesWebSocketDiagnosticEvent,
 } from '../src/oauth/responses-websocket.js';
-import { saveStoredResponsesCheckpoint } from '../src/oauth/responses-checkpoint-store.js';
+import {
+  loadStoredResponsesCheckpoints,
+  saveStoredResponsesCheckpoint,
+} from '../src/oauth/responses-checkpoint-store.js';
 import { responsesCheckpointPartitionKey } from '../src/oauth/responses-websocket/fingerprint.js';
 import {
   REHOMED_INSTRUCTIONS_BOOTSTRAP,
@@ -2444,6 +2447,282 @@ beforeEach(() => {
     rmSync(checkpointStoreDir, { recursive: true, force: true });
   });
 
+  it('returns a local no-op when a rolling Hybrid checkpoint is below threshold', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-rolling-below-'));
+    const accountId = 'acct-hybrid-rolling-below';
+    const originalUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Original task.' }],
+    };
+    const nextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Small follow-up.' }],
+    };
+    const checkpointKey = responsesCheckpointPartitionKey(
+      WS_URL,
+      sessionPayload([]),
+      { accountId },
+      '',
+    )!;
+    expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+      version: 4,
+      retention: 'shadow',
+      checkpointKey,
+      lineageKey: randomUUID(),
+      requestInputHashes: [checkpointItemHash(originalUser)],
+      requestInputKinds: ['user'],
+      expectedAssistantHashes: [],
+      expectedAssistantKinds: [],
+      compactedInput: [{ type: 'compaction', encrypted_content: 'previous-shadow-state' }],
+      lastInputTokens: 10,
+      nextCompactionInputTokens: 100,
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      sourceSessionHash: 'c'.repeat(64),
+      sourceMessageHashes: [checkpointItemHash(originalUser)],
+      lastUsedAt: Date.now(),
+    }, 16, 256)).toMatchObject({ ok: true });
+    const compactFetch = vi.fn();
+    const notNeeded = vi.fn();
+    const captured: HydratedCompactionCheckpoint[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      // SAFETY: This spy is a valid fetch seam and must remain unused below threshold.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const response = await withResponsesWebSocketDiagnosticContext(
+      {
+        estimatedInputTokens: 900,
+        checkpointOnly: true,
+        stageCompactionCheckpoint: true,
+        onCompactionNotNeeded: notNeeded,
+        onCompactionCheckpoint: checkpoint => captured.push(checkpoint),
+      },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([originalUser, nextUser])),
+      }),
+    );
+
+    expect(await readAll(response)).toContain('native compaction is not needed');
+    expect(notNeeded).toHaveBeenCalledOnce();
+    expect(captured).toEqual([]);
+    expect(compactFetch).not.toHaveBeenCalled();
+    expect(fakeSockets).toHaveLength(0);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('rolls checkpoint plus delta at the switch boundary despite a later normal rearm', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-hybrid-rolling-due-'));
+    const accountId = 'acct-hybrid-rolling-due';
+    const originalUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Original task.' }],
+    };
+    const nextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: `Large follow-up ${'x'.repeat(400)}` }],
+    };
+    const checkpointKey = responsesCheckpointPartitionKey(
+      WS_URL,
+      sessionPayload([]),
+      { accountId },
+      '',
+    )!;
+    const previousNative = { type: 'compaction', encrypted_content: 'previous-shadow-state' };
+    expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+      version: 4,
+      retention: 'shadow',
+      checkpointKey,
+      lineageKey: randomUUID(),
+      requestInputHashes: [checkpointItemHash(originalUser)],
+      requestInputKinds: ['user'],
+      expectedAssistantHashes: [],
+      expectedAssistantKinds: [],
+      compactedInput: [previousNative],
+      lastInputTokens: 50,
+      nextCompactionInputTokens: 200,
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      sourceSessionHash: 'c'.repeat(64),
+      sourceMessageHashes: [checkpointItemHash(originalUser)],
+      lastUsedAt: Date.now(),
+    }, 16, 256)).toMatchObject({ ok: true });
+    const compactFetch = vi.fn(async (_request: string | URL | Request, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).input).toEqual([previousNative, nextUser]);
+      return new Response(JSON.stringify({
+        output: [{ type: 'compaction', encrypted_content: 'rolled-shadow-state' }],
+        usage: { input_tokens: 160, output_tokens: 12 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const captured: HydratedCompactionCheckpoint[] = [];
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 100,
+      contextWindow: 1_000,
+      // SAFETY: The test fixture implements the compact endpoint response.
+      compactFetch: compactFetch as typeof fetch,
+    });
+    const response = await withResponsesWebSocketDiagnosticContext(
+      {
+        estimatedInputTokens: 1,
+        checkpointOnly: true,
+        stageCompactionCheckpoint: true,
+        onCompactionCheckpoint: checkpoint => captured.push(checkpoint),
+      },
+      () => wsFetch('https://example.test/responses', {
+        method: 'POST',
+        headers: {},
+        body: JSON.stringify(sessionPayload([originalUser, nextUser])),
+      }),
+    );
+
+    expect(await readAll(response)).toContain('Context compacted natively by OpenAI');
+    expect(compactFetch).toHaveBeenCalledOnce();
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.compactedInput).toEqual([
+      { type: 'compaction', encrypted_content: 'rolled-shadow-state' },
+    ]);
+    expect(captured[0]!.postCompactionInputTokens).toBe(captured[0]!.lastInputTokens);
+    expect(fakeSockets).toHaveLength(0);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
+  it('keeps a rolling shadow immutable across a visible branch and restart rewind', async () => {
+    const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-shadow-metadata-'));
+    const accountId = 'acct-shadow-metadata';
+    const originalUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Original task.' }],
+    };
+    const nextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Continue with OpenAI.' }],
+    };
+    const checkpointKey = responsesCheckpointPartitionKey(
+      WS_URL,
+      sessionPayload([]),
+      { accountId },
+      '',
+    )!;
+    const metadata = {
+      nativeModelId: 'gpt-5.6-sol',
+      nativeAccountHash: 'a'.repeat(64),
+      nativeEndpointHash: 'b'.repeat(64),
+      nativeEffort: 'high',
+      nativeCompHash: 'codex-test',
+      sourceSessionHash: 'c'.repeat(64),
+      sourceAgentHash: 'd'.repeat(64),
+      sourceMessageHashes: [checkpointItemHash(originalUser)],
+    };
+    const shadowLineageKey = randomUUID();
+    const shadowState = { type: 'compaction', encrypted_content: 'shadow-state' };
+    expect(saveStoredResponsesCheckpoint(checkpointStoreDir, {
+      version: 4,
+      retention: 'shadow',
+      checkpointKey,
+      lineageKey: shadowLineageKey,
+      requestInputHashes: [checkpointItemHash(originalUser)],
+      requestInputKinds: ['user'],
+      expectedAssistantHashes: [],
+      expectedAssistantKinds: [],
+      compactedInput: [shadowState],
+      lastInputTokens: 10,
+      ...metadata,
+      lastUsedAt: Date.now(),
+    }, 16, 256)).toMatchObject({ ok: true });
+    const shadowPath = join(
+      checkpointStoreDir,
+      readdirSync(checkpointStoreDir).find(name => name.startsWith('v4-s-'))!,
+    );
+    const originalShadow = readFileSync(shadowPath, 'utf8');
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 900,
+      contextWindow: 1_000,
+    });
+    const response = await wsFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload([originalUser, nextUser])),
+    });
+    const socket = lastSocket();
+    socket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    expect(JSON.parse(socket.send.mock.calls[0]![0] as string).input).toEqual([
+      shadowState,
+      nextUser,
+    ]);
+    emitTextResponse(socket, 'resp_shadow_metadata', 'Continued.', {
+      input_tokens: 30,
+      output_tokens: 5,
+    });
+    await readAll(response);
+
+    expect(readFileSync(shadowPath, 'utf8')).toBe(originalShadow);
+    const storedAfterBranch = loadStoredResponsesCheckpoints(
+      checkpointStoreDir,
+      Date.now() + 1,
+      60_000,
+    );
+    expect(storedAfterBranch).toContainEqual(expect.objectContaining({
+      retention: 'shadow',
+      lineageKey: shadowLineageKey,
+      compactedInput: [shadowState],
+      ...metadata,
+    }));
+    const branchCache = storedAfterBranch.find(checkpoint => checkpoint.retention === 'cache');
+    expect(branchCache).toEqual(expect.objectContaining({
+      lineageKey: expect.not.stringMatching(shadowLineageKey),
+      retention: 'cache',
+    }));
+    expect(branchCache).not.toHaveProperty('sourceMessageHashes');
+    expect(branchCache).not.toHaveProperty('nativeModelId');
+
+    resetResponsesWebSocketConnectionsForTests();
+    const rewindUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: 'Take a different branch.' }],
+    };
+    const restartedFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId,
+      checkpointStoreDir,
+      compactionMode: 'hybrid',
+      compactThreshold: 900,
+      contextWindow: 1_000,
+    });
+    const rewindResponse = await restartedFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload([originalUser, rewindUser])),
+    });
+    const rewindSocket = lastSocket();
+    rewindSocket.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    expect(JSON.parse(rewindSocket.send.mock.calls[0]![0] as string).input).toEqual([
+      shadowState,
+      rewindUser,
+    ]);
+    emitTextResponse(rewindSocket, 'resp_shadow_rewind', 'Different branch.', {
+      input_tokens: 30,
+      output_tokens: 5,
+    });
+    await readAll(rewindResponse);
+    expect(readFileSync(shadowPath, 'utf8')).toBe(originalShadow);
+    rmSync(checkpointStoreDir, { recursive: true, force: true });
+  });
+
   it('does not emit or lock a synthetic marker when the durable lock quota is full', async () => {
     const checkpointStoreDir = mkdtempSync(join(tmpdir(), 'clodex-locked-quota-'));
     const accountId = 'acct-locked-quota';
@@ -2705,6 +2984,75 @@ beforeEach(() => {
       postCompactionInputTokens: 950,
       nextCompactionInputTokens: 50_950,
     }));
+  });
+
+  it('compacts when a below-threshold live head plus its next-turn delta crosses 244.8K', async () => {
+    const diagnostics: ResponsesWebSocketDiagnosticEvent[] = [];
+    const assistantText = `answer ${'a'.repeat(500)}`;
+    const firstUser = { role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+    const firstAssistant = {
+      role: 'assistant',
+      content: [{ type: 'output_text', text: assistantText }],
+    };
+    const nextUser = {
+      role: 'user',
+      content: [{ type: 'input_text', text: `next ${'b'.repeat(500)}` }],
+    };
+    const wsFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-live-delta-threshold',
+      compactThreshold: 244_800,
+      onDiagnostic: event => diagnostics.push(event),
+    });
+    const first = await wsFetch('https://example.test/responses', {
+      method: 'POST', headers: {}, body: JSON.stringify(sessionPayload([firstUser])),
+    });
+    const original = lastSocket();
+    original.emit('open');
+    emitTextResponse(original, 'resp_live_delta_base', assistantText, {
+      input_tokens: 244_700,
+      output_tokens: 200,
+    });
+    await readAll(first);
+
+    const secondPromise = wsFetch('https://example.test/responses', {
+      method: 'POST',
+      headers: {},
+      body: JSON.stringify(sessionPayload([firstUser, firstAssistant, nextUser])),
+    });
+    await waitForCondition(() => expect(original.send).toHaveBeenCalledTimes(2));
+    // SAFETY: The fake socket records serialized response.create payloads.
+    expect(JSON.parse(original.send.mock.calls[1]![0] as string)).toMatchObject({
+      previous_response_id: 'resp_live_delta_base',
+      input: [nextUser, { type: 'compaction_trigger' }],
+    });
+    emitCompactionResponse(original, 'resp_live_delta_compact', 'rolled-live-delta', {
+      input_tokens: 245_000,
+      output_tokens: 20,
+    });
+
+    const second = await secondPromise;
+    const replacement = lastSocket();
+    expect(replacement).not.toBe(original);
+    replacement.emit('open');
+    // SAFETY: The fake socket records serialized response.create payloads.
+    expect(JSON.parse(replacement.send.mock.calls[0]![0] as string).input).toEqual([
+      firstUser,
+      nextUser,
+      { type: 'compaction', encrypted_content: 'rolled-live-delta' },
+    ]);
+    emitTextResponse(replacement, 'resp_live_delta_answer', 'done');
+    await readAll(second);
+
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      event: 'ws_compaction',
+      outcome: 'started',
+      reason: 'measured_threshold',
+      threshold: 244_800,
+      measuredInputTokens: expect.any(Number),
+    }));
+    const started = diagnostics.find(event => event.event === 'ws_compaction'
+      && event.outcome === 'started');
+    expect(started?.measuredInputTokens).toBeGreaterThanOrEqual(244_800);
   });
 
   it('returns a synthetic Claude summary and re-anchors it to native compacted state', async () => {
@@ -8145,9 +8493,15 @@ beforeEach(() => {
     expect(rejectedReplacement.close).toHaveBeenCalledTimes(1);
     expect(original.close).not.toHaveBeenCalled();
 
+    // This assertion is about retaining the source head after failed recovery,
+    // so use a transport without automatic threshold compaction for the probe.
+    const continueFetch = createResponsesWebSocketFetch(WS_URL, undefined, {
+      accountId: 'acct-second-recovery-exhausted',
+      contextWindow: 128_000,
+    });
     const continued = await withResponsesWebSocketDiagnosticContext(
       { estimatedInputTokens: 100 },
-      () => wsFetch('https://example.test/responses', {
+      () => continueFetch('https://example.test/responses', {
         method: 'POST', headers: {},
         body: JSON.stringify(sessionPayload(
           [...root, echoedCall, toolOutput],

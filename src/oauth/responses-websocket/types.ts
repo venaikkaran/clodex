@@ -21,6 +21,21 @@ export const RESPONSES_COMPACTION_RETAINED_USER_TOKENS = 64_000;
 export const RESPONSES_COMPACTION_CHECKPOINT_TTL_MS = 30 * 60_000;
 export const RESPONSES_COMPACTION_DURABLE_CHECKPOINT_TTL_MS = 7 * 24 * 60 * 60_000;
 
+export type CompactionCheckpointRetention = 'cache' | 'locked' | 'shadow';
+
+export interface ShadowCheckpointMetadata {
+  nativeModelId?: string;
+  /** SHA-256 of the provider account id; never the credential itself. */
+  nativeAccountHash?: string;
+  /** SHA-256 of the normalized endpoint; never the endpoint itself. */
+  nativeEndpointHash?: string;
+  nativeEffort?: string;
+  nativeCompHash?: string;
+  sourceSessionHash?: string;
+  sourceAgentHash?: string;
+  sourceMessageHashes?: string[];
+}
+
 export interface ResponsesWebSocketFetchOptions {
   providerId?: string;
   accountId?: string;
@@ -65,6 +80,9 @@ export interface ResponsesWebSocketDiagnosticContext {
   estimatedInputTokens?: number;
   claudeCompactionRequest?: boolean;
   forceCompaction?: boolean;
+  /** Threshold-check a staged checkpoint without running a normal model answer. */
+  checkpointOnly?: boolean;
+  onCompactionNotNeeded?: () => void;
   /** Internal bridge for atomically pairing a native checkpoint with a readable summary. */
   onCompactionCheckpoint?: (checkpoint: HydratedCompactionCheckpoint) => void;
   /** Build a native checkpoint without publishing it before its readable half commits. */
@@ -166,7 +184,7 @@ export interface RequestContext {
   abortCleanup?: () => void;
 }
 
-export interface ConnectionEntry {
+export interface ConnectionEntry extends ShadowCheckpointMetadata {
   debugId: number;
   /** Logical conversation lineage; changes when a physical socket is recycled. */
   lineageId: number;
@@ -176,7 +194,7 @@ export interface ConnectionEntry {
   cacheAffinityKey?: string;
   checkpointKey?: string;
   checkpointStoreDir?: string;
-  checkpointRetention?: 'cache' | 'locked';
+  checkpointRetention?: CompactionCheckpointRetention;
   checkpointMarkerId?: string;
   socket: ResponsesWebSocket;
   persistent: boolean;
@@ -209,7 +227,7 @@ export interface ConnectionEntry {
   debug: (message: string) => void;
 }
 
-export interface CompactionCheckpoint {
+export interface CompactionCheckpoint extends ShadowCheckpointMetadata {
   connectionId: number;
   lineageId: number;
   lineageKey: string;
@@ -231,7 +249,7 @@ export interface CompactionCheckpoint {
   ttlMs: number;
   checkpointStoreDir?: string;
   checkpointStoreMtimeMs?: number;
-  retention: 'cache' | 'locked';
+  retention: CompactionCheckpointRetention;
   markerId?: string;
 }
 

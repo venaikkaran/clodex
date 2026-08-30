@@ -28,6 +28,7 @@ import type {
   ModelSwitchCheckDecision,
   ModelSwitchCheckRequest,
 } from '../runtime/model-switch-hook.js';
+import type { HybridRollingCheckpointStatus } from '../http-proxy/server.js';
 
 const MAX_CONTROL_BODY_BYTES = 64 * 1024;
 const MAX_LAUNCH_TICKET_BYTES = 16 * 1024;
@@ -93,6 +94,7 @@ export interface DaemonControlApiOptions {
   checkModelSwitch?: (
     request: ModelSwitchCheckRequest & { launchTicket: string },
   ) => Promise<ModelSwitchCheckDecision> | ModelSwitchCheckDecision;
+  hybridRollingCheckpoints?: () => HybridRollingCheckpointStatus[];
   requestRestart: () => void;
   requestStop: () => void;
 }
@@ -152,6 +154,7 @@ export async function dispatchDaemonControlRequest(
           websocket: responsesWebSocketPoolSnapshot(),
           activeSessions: sessions.filter(session => session.activeRequests > 0).length,
           sessions,
+          hybridRollingCheckpoints: options.hybridRollingCheckpoints?.() ?? [],
         });
       }
       if (request.method === 'POST' && url.pathname === '/v1/model-switch/check') {

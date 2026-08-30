@@ -182,7 +182,7 @@ Clodex therefore offers three modes for each new launch:
 
 | Mode | Automatic long-context handling | Claude `/compact` | Model switching |
 | --- | --- | --- | --- |
-| `hybrid` (default) | Readable Claude context is canonical; compatible GPT routes also keep provider-local opaque checkpoints | Returns the readable summary immediately and pairs native state in the background when available | Allowed at completed turn boundaries |
+| `hybrid` (default) | Claude keeps its full readable window; hidden OpenAI checkpoints roll at the active native route's smaller limit | Creates the readable summary first, then a matching native checkpoint when available | Allowed at completed turn boundaries; an oversized GPT switch requires a matching rolling checkpoint |
 | `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
 | `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
@@ -205,21 +205,22 @@ stored durably before `openai-locked` locks the branch. A provider or storage
 failure returns an error and leaves it unlocked. The lock belongs only to that
 main or child agent branch, not the whole Claude session and not the daemon.
 
-In hybrid mode, Claude's readable summary is always the portable source of
-truth. Clodex returns it without waiting for optional OpenAI work. When native
-compaction also succeeds, Clodex publishes a matching opaque checkpoint in the
-background. If it fails or the Fable history is too large for the OpenAI
-working window, Claude's readable summary still succeeds and the next GPT turn
-starts from that summary. Clodex never replaces conversation content with an
-empty marker.
+In hybrid mode, Claude's readable history remains the portable source of truth.
+After ordinary Claude turns, Clodex quietly maintains an OpenAI checkpoint when
+the native route reaches its own threshold. This does not shorten Claude's 1M
+window or run a normal GPT answer. A visible `/compact` uses one frozen history:
+it creates the readable summary first, then its matching native checkpoint. A
+native failure leaves the valid readable summary usable. Clodex never replaces
+conversation content with an empty marker.
 
 The OpenAI account must match. Models may share opaque state only when OpenAI
 supplies the same compatibility hash. Without that hash, the model and resolved
 effort must also match exactly.
 
 Before a switch to a smaller OpenAI window, Clodex checks the active readable
-branch. An oversized switch is blocked with a clear request to run `/compact`
-first.
+branch. It may use only a compatible rolling checkpoint from that exact session
+and agent branch. Otherwise the switch is blocked with a clear request to run
+`/compact` first.
 
 Clodex uses the same remote-compaction v2 flow as Codex CLI: a warm response
 chain sends an in-band `compaction_trigger`, while a cold/manual request sends
@@ -228,8 +229,10 @@ transport. The public standalone compact endpoint remains an explicit test or
 custom-transport seam; ChatGPT OAuth does not depend on it.
 Fable 5 uses its 1,000,000-token Claude window. Standard Sol, Terra, and Luna
 follow Codex CLI's 272,000-token working policy: native compaction at 244,800
-tokens and a 258,400-token hard usable stop. Only genuine 1M Claude identities
-receive the client `[1m]` suffix. Set `CLODEX_OPENAI_COMPACTION=0` as an
+tokens and a 258,400-token hard usable stop. Hybrid rolling checkpoints arm at
+226,400 tokens so a later switch still has 32,000 tokens for host instructions
+and tools. Only genuine 1M Claude identities receive the client `[1m]` suffix.
+Set `CLODEX_OPENAI_COMPACTION=0` as an
 emergency switch that disables native compaction, or lower the trigger with
 `CLODEX_OPENAI_COMPACT_THRESHOLD`. See the
 [native compaction guide](docs/native-codex-compaction.md) for the exact safety

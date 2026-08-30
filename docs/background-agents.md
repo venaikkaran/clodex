@@ -110,13 +110,12 @@ agent names below for OpenAI children. Change a model only after the current
 response and its tool work are complete. Clodex does not interrupt or move an
 in-progress provider turn.
 
-In hybrid mode, every main-thread compact boundary publishes a readable Claude
-summary immediately. A matching opaque OpenAI checkpoint is added in the
-background when possible. Claude continues from the readable summary. A
-compatible GPT route uses the opaque checkpoint when available, or starts from
-the readable summary when it is not. Provider-private reasoning never crosses
-providers. This allows a main thread to use Fable, then Sol, then Fable again
-after completed turns.
+In hybrid mode, every main or child agent keeps separate readable history and
+native checkpoint state. Ordinary Claude turns maintain a hidden OpenAI
+checkpoint without running a GPT answer. At a visible compact boundary, Clodex
+creates the readable summary first and then its matching native checkpoint.
+Provider-private reasoning never crosses providers. This allows a thread to
+use Fable, then Sol, then Fable again after completed turns.
 
 Clodex reuses Claude Code's Agent and Workflow tools rather than adding another
 dispatcher:
@@ -131,10 +130,10 @@ dispatcher:
   checkpoint state.
 - Only the child's visible answer returns to its parent.
 
-Hybrid readable and optional opaque state belong to the main thread. Children
-keep their provider's normal context method. An OpenAI-locked parent
-does not lock a native Claude child because the child is a separate agent
-branch. Claude Code's own nesting and concurrency limits still apply.
+Each child's readable and opaque state belongs only to that child. An
+OpenAI-locked parent does not lock a native Claude child because the child is a
+separate agent branch. Claude Code's own nesting and concurrency limits still
+apply.
 
 Clodex does not patch the stock Workflow runner or raise its timeouts, token
 budgets, or agent caps. Long silent Workflow behavior was not live-validated on

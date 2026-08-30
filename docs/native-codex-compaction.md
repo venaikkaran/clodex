@@ -48,22 +48,43 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
 ### Hybrid (default)
 
-- Every manual or automatic main-thread Claude compact boundary covers one
-  completed conversation prefix.
-- Claude's readable summary is the canonical cross-provider checkpoint and is
-  returned immediately.
-- OpenAI may compact that exact prefix in the background. Clodex publishes the
-  opaque half only after both halves are valid and durable.
+- Every manual or automatic Claude compact boundary covers one completed
+  conversation prefix for that main or child agent.
+- Claude's readable summary is the canonical cross-provider checkpoint.
+- Clodex creates that readable summary first, then waits for the native half
+  before returning the readable result. It publishes a pair only when both
+  halves cover the same frozen prefix and are durable.
+- Ordinary Claude turns also maintain a hidden native-only rolling checkpoint.
+  This lets Claude use its full 1M window while a later GPT switch can resume
+  inside the smaller OpenAI working window.
 - You may switch between Claude and GPT after a response and its tool work have
-  finished. Background pairing does not block the readable handoff.
+  finished.
 - Hybrid checkpoints do not lock the branch.
-- The hidden native half uses the first compatible enabled OpenAI OAuth favorite
-  in saved favorite order. It does not require a favorite or alias named `sol`.
+- Hidden rolling work never runs a normal GPT answer. It compacts the previous
+  opaque checkpoint plus only the new visible tail.
 
 This is the normal daily-use mode. Claude continues from the readable summary
 plus new turns. A compatible GPT route uses a matching opaque checkpoint when
-one exists; otherwise it starts cleanly from the readable summary. Optional
-OpenAI or checkpoint failure never makes a valid readable compact fail.
+one exists. Optional OpenAI or checkpoint failure never makes a valid readable
+compact fail.
+
+Compaction model choice is fixed and sequential:
+
+| Active model | Readable attempts | Native attempts |
+| --- | --- | --- |
+| Sol | Fable, Opus, Sonnet | Sol only |
+| Terra | Fable, Opus, Sonnet | Terra only |
+| Luna | Opus, Sonnet | Luna only |
+| Fable | Fable, Opus, Sonnet | Sol, Terra |
+| Opus | Opus, Sonnet | Sol, Terra |
+| Sonnet or Haiku | Sonnet | Sol, Terra, Luna |
+
+Haiku remains selectable for chat but is never used as a compactor. Fallback
+occurs only for a typed unavailable, unsupported, overload, or capacity error.
+Authentication, rate-limit, malformed-request, context, cancellation,
+transport, timeout, and generic server errors do not spend another model call.
+For automatic Claude-side rolls, a successful native fallback stays selected
+and can move only downward until the next visible compact boundary.
 
 ### Portable
 
@@ -102,7 +123,10 @@ or its tool calls are still running.
 
 Before switching to a smaller OpenAI window, Clodex checks the active readable
 branch and reserves space for Claude's host instructions and tools. If it will
-not fit, the switch is blocked with a request to run `/compact` first.
+not fit, Hybrid may continue only from a target-compatible rolling checkpoint
+whose covered messages are an exact prefix of that session and agent branch.
+Clodex briefly waits for an in-flight roll; otherwise it asks the user to retry
+or run `/compact`.
 
 For example, one thread can use Fable for one turn, Sol for the next, then
 Fable again. After a hybrid compact, Fable receives the readable half and Sol
@@ -142,8 +166,11 @@ Fable 5 uses a 1,000,000-token Claude window and Claude's readable compaction.
 Standard Sol, Terra, and Luna use the same limits as Codex CLI: a 272,000-token
 working window, native compaction at 244,800 tokens (90 percent), and a
 258,400-token hard usable stop (95 percent). The trigger uses the raw working
-window; request admission uses the hard usable stop. A positive integer can
-lower the native trigger:
+window; request admission uses the hard usable stop. Hidden Hybrid rolling
+checkpoints arm earlier, at 226,400 tokens, to preserve the switch guard's
+32,000-token host and tool reserve. This does not change the active OpenAI
+model's normal 244,800-token trigger. A positive integer can lower the native
+trigger:
 
 ```bash
 CLODEX_OPENAI_COMPACT_THRESHOLD=200000 clodex daemon install
@@ -178,14 +205,17 @@ OpenAI state. A paired record binds both halves to the same transcript cursor.
 - Each file is limited to 64 MiB.
 - Normal cache checkpoints expire after seven days and may be evicted oldest
   first.
+- Rolling `shadow` checkpoints do not expire. They are marker-free, branch
+  matched, and capped at 16 per partition and 256 total.
 - A successful manual native checkpoint is marked `locked`. It has no time
   expiry and is never silently evicted.
 - Hybrid store version 5 keeps at most 16 synchronized pairs per partition and
   removes the oldest pair only after a newer complete pair is durable.
-- Native store version 4 separates cache and locked files. Cache checkpoints
-  are limited to 16 per partition and 256 total. Locked checkpoints have their
-  own 256-entry global limit, so repeated compaction does not evict an older
-  transcript marker. The 257th lock fails instead of deleting an old one.
+- Native store version 4 separates cache, rolling shadow, and locked files.
+  Cache and shadow checkpoints each have independent 16-per-partition and
+  256-total limits. Locked checkpoints have their own 256-entry global limit,
+  so repeated compaction does not evict an older transcript marker. The 257th
+  lock fails instead of deleting an old one.
 - Valid version 3 native files are migrated conservatively; invalid or
   unscoped old state is not reused.
 
@@ -204,6 +234,11 @@ Full daemon diagnostics record bounded compaction decisions, timing, usage, and
 failure categories. They do not record prompt text or opaque state. Enable full
 diagnostics in the dashboard or use `--trace`/`--ws-diagnostics` for a
 foreground run.
+
+The existing daemon status and dashboard overview show each recent rolling
+checkpoint by short session and agent hashes, its Sol/Terra/Luna owner, and
+whether it is healthy, rolling, stale, or missing. They never display prompt or
+opaque checkpoint content.
 
 The guarded live probe spends provider usage and is disabled by default:
 

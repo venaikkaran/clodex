@@ -11,6 +11,7 @@ import {
   lineChart,
   loadDashboardPanels,
   loadUsageMetrics,
+  rollingCheckpointLine,
   secondwindPercentSaved,
   secondwindSessionSummary,
   secondwindTokenSummary,
@@ -129,6 +130,15 @@ describe('dashboard device-code login', () => {
 describe('dashboard controls', () => {
   it('explicitly tells users to press the numbered view keys', () => {
     expect(VIEW_SWITCH_HINT).toBe('Press a number key to switch views');
+  });
+
+  it('shows the rolling checkpoint owner and state for each agent branch', () => {
+    expect(rollingCheckpointLine({
+      sessionHash: '0123456789abcdef',
+      agentHash: 'fedcba9876543210',
+      ownerModel: 'terra',
+      state: 'stale',
+    })).toBe('session 0123456789abcdef · agent fedcba9876543210 · owner terra · stale');
   });
 
   it('explains each compaction choice in plain language', () => {
