@@ -60,9 +60,11 @@ const COMPACT_INSTRUCTION = [
 
 async function hybridFailure(
   anthropicResponse: (request: AnthropicRequest) => {
-    body: string;
+    body?: string;
     statusCode?: number;
     contentType?: string;
+    reset?: boolean;
+    resetAfterHeaders?: boolean;
   },
   compactForHybrid?: (
     request: HybridNativeCompactionRequest,
@@ -88,11 +90,21 @@ async function hybridFailure(
     // SAFETY: The local HTTPS fixture accepts only the JSON request emitted by startHttpProxy.
     const parsedRequest = JSON.parse(body) as AnthropicRequest;
     const fixture = anthropicResponse(parsedRequest);
+    if (fixture.reset) {
+      request.socket.destroy();
+      return;
+    }
+    if (fixture.resetAfterHeaders) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write('event: message_start\ndata: {"type":"message_start","message":{"type":"message","content":[]}}\n\n');
+      setImmediate(() => request.socket.destroy());
+      return;
+    }
     response.writeHead(fixture.statusCode ?? 200, {
       'content-type': fixture.contentType ?? 'application/json',
       'x-clodex-hybrid-native-status': 'paired',
     });
-    response.end(fixture.body);
+    response.end(fixture.body ?? '');
   });
   const originPort = await listen(origin);
   const route = {
@@ -452,7 +464,7 @@ function registerHybridFallbackTests(): void {
       request => {
         readableModels.push(request.model);
         readableMessages.push(request.messages);
-        if (request.model === 'claude-fable-5') {
+        if (request.model === 'claude-fable-5-1') {
           return {
             statusCode: 529,
             body: JSON.stringify({
@@ -481,7 +493,7 @@ function registerHybridFallbackTests(): void {
     expect(result.nativeStatus).toBe('paired');
     expect(result.body).toContain(summary);
     expect(result.body).toContain('"model":"sol"');
-    expect(readableModels).toEqual(['claude-fable-5', 'claude-opus-5']);
+    expect(readableModels).toEqual(['claude-fable-5-1', 'claude-opus-5']);
     expect(readableMessages[1]).toEqual(readableMessages[0]);
     expect(nativeRequests).toHaveLength(1);
     expect(nativeRequests[0]).toMatchObject({
@@ -489,6 +501,61 @@ function registerHybridFallbackTests(): void {
     });
     expect(nativeRequests[0]?.modelId).toBeUndefined();
     expect(nativeRequests[0]?.body.messages).toEqual(readableMessages[0]);
+  });
+
+  it('falls back after a readable compactor connection fails', async () => {
+    const summary = `<summary>${'Opus recovery context '.repeat(12)}</summary>`;
+    const readableModels: string[] = [];
+    const result = await hybridFailure(
+      request => {
+        readableModels.push(request.model);
+        if (request.model === 'claude-fable-5-1') return { reset: true };
+        return {
+          body: JSON.stringify({
+            type: 'message',
+            model: request.model,
+            content: [{ type: 'text', text: summary }],
+          }),
+        };
+      },
+      () => Promise.resolve(nativeHalf()),
+      '11111111-1111-4111-8111-111111111114',
+      'sol',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toContain(summary);
+    expect(readableModels).toEqual(['claude-fable-5-1', 'claude-opus-5']);
+  });
+
+  it('does not fall back after a readable compactor response starts', async () => {
+    const readableModels: string[] = [];
+    const result = await hybridFailure(request => {
+      readableModels.push(request.model);
+      return { resetAfterHeaders: true };
+    });
+
+    expect(result.status).toBe(502);
+    expect(result.body).toContain('Anthropic readable compaction failed');
+    expect(readableModels).toEqual(['claude-fable-5-1']);
+  });
+
+  it('does not fall back after a malformed successful compaction response', async () => {
+    const readableModels: string[] = [];
+    const result = await hybridFailure(request => {
+      readableModels.push(request.model);
+      return {
+        body: JSON.stringify({
+          type: 'message',
+          model: request.model,
+          content: [{ type: 'compaction', content: null }],
+        }),
+      };
+    });
+
+    expect(result.status).toBe(502);
+    expect(result.body).toContain('Anthropic readable compaction failed');
+    expect(readableModels).toEqual(['claude-fable-5-1']);
   });
 
   it('stores the actual native winner returned by the fallback coordinator', async () => {
@@ -538,7 +605,7 @@ function registerHybridFallbackTests(): void {
     );
 
     expect(result.status).toBe(401);
-    expect(readableModels).toEqual(['claude-fable-5']);
+    expect(readableModels).toEqual(['claude-fable-5-1']);
     expect(nativeCalls).toBe(0);
     expect(result.pairFiles).toEqual([]);
     expect(result.journalFiles).toEqual([]);
@@ -585,7 +652,7 @@ function registerHybridFallbackTests(): void {
     expect(result.status).toBe(502);
     expect(result.body).not.toContain(partial);
     expect(readableModels).toEqual([
-      'claude-fable-5',
+      'claude-fable-5-1',
       'claude-opus-5',
       'claude-sonnet-5',
     ]);
@@ -1099,12 +1166,12 @@ describe('zero-patch Anthropic endpoint', () => {
       const responseBody = await response.text();
       expect(responseBody).toContain(summary);
       expect(responseBody).toContain('"model":"sol"');
-      expect(responseBody).not.toContain('"model":"claude-fable-5"');
+      expect(responseBody).not.toContain('"model":"claude-fable-5-1"');
       expect(responseBody).not.toContain('Context compacted natively by OpenAI');
       // SAFETY: The fixture records the JSON body accepted by the Anthropic endpoint.
       const readableRequest = JSON.parse(readableRequestBody) as AnthropicRequest;
-      expect(readableRequest.model).toBe('claude-fable-5');
-      expect(readableBeta).toBe('context-1m-2025-08-07');
+      expect(readableRequest.model).toBe('claude-fable-5-1');
+      expect(readableBeta).toBe('context-1m-2025-08-07,compact-2026-01-12');
       expect(readableRequest.messages.at(-1)?.content).toBe(COMPACT_INSTRUCTION);
       expect(nativeRequestBody?.messages).toEqual(readableRequest.messages);
       expect(readdirSync(join(home, 'responses-checkpoints'))

@@ -17,6 +17,7 @@ import {
   registerServerRuntimeState,
   type ServerRuntimeState,
 } from '../src/runtime/server-runtime.js';
+import { UPSTREAM_MAX_RETRIES_HEADER } from '../src/transport/upstream-retry.js';
 
 const baseEnv: NodeJS.ProcessEnv = {
   PATH: '/usr/bin',
@@ -110,7 +111,7 @@ describe('computeWrapperEnv', () => {
     expect(env['https_proxy']).toBe('http://corp-proxy:8080');
     expect(env['NO_PROXY']?.split(',')).toEqual(expect.arrayContaining(['localhost', '127.0.0.1', '::1']));
     expect(env['no_proxy']).toBe(env['NO_PROXY']);
-    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('claude-fable-5[1m]');
+    expect(env['ANTHROPIC_DEFAULT_FABLE_MODEL']).toBe('claude-fable-5-1[1m]');
   });
 
   it('applies the server remap snapshot while an explicit native Claude target wins', () => {
@@ -289,6 +290,34 @@ describe('computeWrapperEnv', () => {
     }, state);
 
     expect(env['ANTHROPIC_CUSTOM_HEADERS']).toBeUndefined();
+  });
+
+  it('carries each launch retry opt-out to the daemon and removes a stale value otherwise', () => {
+    const state: ServerRuntimeState = {
+      mode: 'proxy',
+      port: 17645,
+      pid: process.pid,
+      caPath: '/home/u/.clodex/http-proxy/clodex-ca.pem',
+      startedAt: '2026-07-20T00:00:00.000Z',
+    };
+    for (const name of ['CLAUDE_CODE_MAX_RETRIES', 'CLODEX_UPSTREAM_MAX_RETRIES']) {
+      const env = computeWrapperEnv({
+        ...baseEnv,
+        [name]: ' 0 ',
+        ANTHROPIC_CUSTOM_HEADERS: `x-existing: retained\n${UPSTREAM_MAX_RETRIES_HEADER}: stale`,
+      }, state);
+      expect(env['ANTHROPIC_CUSTOM_HEADERS']).toBe(
+        `x-existing: retained\n${UPSTREAM_MAX_RETRIES_HEADER}: 0`,
+      );
+    }
+
+    const enabled = computeWrapperEnv({
+      ...baseEnv,
+      CLAUDE_CODE_MAX_RETRIES: '1',
+      CLODEX_UPSTREAM_MAX_RETRIES: '2',
+      ANTHROPIC_CUSTOM_HEADERS: `x-existing: retained\n${UPSTREAM_MAX_RETRIES_HEADER}: 0`,
+    }, state);
+    expect(enabled['ANTHROPIC_CUSTOM_HEADERS']).toBe('x-existing: retained');
   });
 
   it('rejects newline injection in custom header values', () => {

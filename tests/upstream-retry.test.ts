@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'bun:test';
 import {
+  DEFAULT_PASSTHROUGH_RETRIES,
   MAX_UPSTREAM_MAX_RETRIES,
+  passthroughUpstreamRetries,
   upstreamMaxRetries,
 } from '../src/transport/upstream-retry.js';
 
@@ -18,5 +20,13 @@ describe('upstreamMaxRetries', () => {
     expect(upstreamMaxRetries({ CLODEX_UPSTREAM_MAX_RETRIES: '99' }, warn))
       .toBe(MAX_UPSTREAM_MAX_RETRIES);
     expect(warn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('passthroughUpstreamRetries', () => {
+  it('defaults to one stale-socket recovery and never becomes a retry loop', () => {
+    expect(passthroughUpstreamRetries({})).toBe(DEFAULT_PASSTHROUGH_RETRIES);
+    expect(passthroughUpstreamRetries({ CLODEX_UPSTREAM_MAX_RETRIES: '0' })).toBe(0);
+    expect(passthroughUpstreamRetries({ CLODEX_UPSTREAM_MAX_RETRIES: '5' })).toBe(1);
   });
 });

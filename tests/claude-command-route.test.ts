@@ -38,8 +38,8 @@ function loaded(overrides: Partial<LoadedHttpProxyRoutes> = {}): LoadedHttpProxy
 
 describe('daemon Claude launch resolution', () => {
   it('requires the first pristine Claude Code release with PreModelSwitch', () => {
-    const old = parseClaudeCodeVersion('2.1.250 (Claude Code)');
-    const minimum = parseClaudeCodeVersion('2.1.251 (Claude Code)');
+    const old = parseClaudeCodeVersion('2.1.256 (Claude Code)');
+    const minimum = parseClaudeCodeVersion('2.1.257 (Claude Code)');
     const newer = parseClaudeCodeVersion('2.2.0-beta.1 (Claude Code)');
 
     expect(old && supportsClaudexModelSwitchHook(old)).toBe(false);

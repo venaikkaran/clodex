@@ -138,17 +138,37 @@ export function ensureHttpProxyCertificates(): HttpProxyCertificates {
 export function ensureHttpProxyCaBundle(
   relayCaCertPath: string,
   additionalCaCertPath: string | undefined,
+  onWarning?: (message: string) => void,
 ): string {
   if (!additionalCaCertPath?.trim()) return relayCaCertPath;
+  const warn = (detail: string): string => {
+    onWarning?.(
+      `${detail} The CA bundle handed to the child is ${relayCaCertPath}; `
+      + "node's built-in roots are unaffected.",
+    );
+    return relayCaCertPath;
+  };
+  let additionalCa: string;
   try {
     if (resolve(additionalCaCertPath) === resolve(relayCaCertPath)) return relayCaCertPath;
+    additionalCa = readFileSync(additionalCaCertPath, 'utf8').trim();
+  } catch (err) {
+    return warn(
+      `NODE_EXTRA_CA_CERTS=${additionalCaCertPath} cannot be read `
+      + `(${err instanceof Error ? err.message : String(err)}), so it is not part of the proxy CA bundle. `
+      + 'Clear or correct it.',
+    );
+  }
+  if (!additionalCa) return warn(`NODE_EXTRA_CA_CERTS=${additionalCaCertPath} is empty, so it adds nothing.`);
+  try {
     const relayCa = readFileSync(relayCaCertPath, 'utf8').trimEnd();
-    const additionalCa = readFileSync(additionalCaCertPath, 'utf8').trim();
-    if (!additionalCa) return relayCaCertPath;
     const combinedPath = join(dirname(relayCaCertPath), 'combined-ca.pem');
     writePublic(combinedPath, `${relayCa}\n${additionalCa}\n`);
     return combinedPath;
-  } catch {
-    return relayCaCertPath;
+  } catch (err) {
+    return warn(
+      `clodex could not build the combined CA bundle in ${dirname(relayCaCertPath)} `
+      + `(${err instanceof Error ? err.message : String(err)}), so NODE_EXTRA_CA_CERTS=${additionalCaCertPath} was left out.`,
+    );
   }
 }

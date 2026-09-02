@@ -271,7 +271,8 @@ export function assistantCompactionSummaryText(items: JsonValue[]): string {
   return selected;
 }
 
-interface ClaudeCompactionEnvelope {
+export interface ClaudeCompactionEnvelope {
+  summary: string;
   summaryHash: string;
   trailingText?: string;
 }
@@ -354,29 +355,29 @@ export function hasClodexNativeCompactionMarkerInAnthropicBody(value: AnthropicM
   });
 }
 
-function parseClaudeCompactionEnvelope(text: string): ClaudeCompactionEnvelope | undefined {
-  const prefixIndex = text.indexOf(CLAUDE_COMPACTION_CONTINUATION_PREFIX);
-  if (prefixIndex === -1) return undefined;
+export function parseClaudeCompactionEnvelope(text: string): ClaudeCompactionEnvelope | undefined {
+  if (!text.startsWith(CLAUDE_COMPACTION_CONTINUATION_PREFIX)) return undefined;
   if (text.indexOf(
     CLAUDE_COMPACTION_CONTINUATION_PREFIX,
-    prefixIndex + CLAUDE_COMPACTION_CONTINUATION_PREFIX.length,
+    CLAUDE_COMPACTION_CONTINUATION_PREFIX.length,
   ) !== -1) {
     return undefined;
   }
-  const body = text.slice(prefixIndex + CLAUDE_COMPACTION_CONTINUATION_PREFIX.length);
+  const body = text.slice(CLAUDE_COMPACTION_CONTINUATION_PREFIX.length);
   let summaryEnd = body.length;
   for (const marker of CLAUDE_COMPACTION_SUMMARY_TRAILERS) {
     const markerIndex = body.indexOf(marker);
     if (markerIndex !== -1) summaryEnd = Math.min(summaryEnd, markerIndex);
   }
-  const summaryHash = compactionSummaryHash(body.slice(0, summaryEnd));
+  const summary = body.slice(0, summaryEnd);
+  const summaryHash = compactionSummaryHash(summary);
   if (!summaryHash) return undefined;
 
   const suffixIndex = body.indexOf(`\n${CLAUDE_COMPACTION_CONTINUATION_SUFFIX}`);
   const trailingText = suffixIndex === -1
     ? undefined
     : body.slice(suffixIndex + CLAUDE_COMPACTION_CONTINUATION_SUFFIX.length + 1).trim();
-  return { summaryHash, trailingText: trailingText || undefined };
+  return { summary, summaryHash, trailingText: trailingText || undefined };
 }
 
 export function hasMatchingClaudeCompactionEnvelope(

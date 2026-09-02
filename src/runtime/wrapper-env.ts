@@ -17,6 +17,7 @@ import {
   recordNetworkEnvMutation,
 } from '../environment/network-env.js';
 import { isCompactionMode } from '../compaction-mode.js';
+import { UPSTREAM_MAX_RETRIES_HEADER } from '../transport/upstream-retry.js';
 
 const REQUIRE_SERVER_ENV = 'CLODEX_REQUIRE_SERVER';
 const LAUNCH_TICKET_ENV = 'CLODEX_LAUNCH_TICKET';
@@ -174,6 +175,9 @@ export function computeWrapperEnv(
     NATIVE_CONTEXT_HEADER,
     state.mode === 'endpoint' ? state.nativeContextToken : undefined,
   );
+  const retriesDisabled = baseEnv['CLAUDE_CODE_MAX_RETRIES']?.trim() === '0'
+    || baseEnv['CLODEX_UPSTREAM_MAX_RETRIES']?.trim() === '0';
+  setAnthropicCustomHeader(env, UPSTREAM_MAX_RETRIES_HEADER, retriesDisabled ? '0' : undefined);
 
   if (state.mode === 'proxy') {
     // Selective MITM: claude keeps its own Anthropic credentials; the proxy
@@ -208,7 +212,7 @@ export function computeWrapperEnv(
     setAnthropicCustomHeader(env, LAUNCH_TICKET_HEADER, undefined);
   }
   applyBuiltinModelOverridesWithProvenance(env, {
-    fable: claudeCodeClientModelId('claude-fable-5'),
+    fable: claudeCodeClientModelId('claude-fable-5-1'),
     ...state.builtinModelOverrides,
   }, baseEnv);
   applyClaudeProxyReliabilityEnv(env);

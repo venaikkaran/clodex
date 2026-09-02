@@ -334,6 +334,7 @@ type InferenceResponseLifecycleEvent =
   | 'response_progress'
   | 'response_completed'
   | 'response_failed'
+  | 'response_retried'
   | 'response_client_disconnected'
   | 'response_usage';
 
@@ -398,6 +399,8 @@ export interface InferenceResponseLifecycleLogEntry {
   replaySafe?: boolean;
   recoveryAction?: InferenceRecoveryAction;
   cancellationReason?: 'downstream_client_abort';
+  attempt?: number;
+  reusedSocket?: boolean;
 }
 
 type ProxyLifecycleEvent =
@@ -634,6 +637,7 @@ export function writeInferenceResponseLifecycleLog(
   const retryLimit = nonNegativeInteger(entry.retryLimit);
   const discardedBytes = nonNegativeInteger(entry.discardedBytes);
   const outputIdleMs = nonNegativeInteger(entry.outputIdleMs);
+  const attempt = nonNegativeInteger(entry.attempt);
   const inputTokens = nonNegativeInteger(entry.inputTokens);
   const outputTokens = nonNegativeInteger(entry.outputTokens);
   const cacheCreationInputTokens = nonNegativeInteger(entry.cacheCreationInputTokens);
@@ -666,6 +670,8 @@ export function writeInferenceResponseLifecycleLog(
     retryLimit,
     discardedBytes,
     outputIdleMs,
+    attempt,
+    reusedSocket: entry.reusedSocket,
     usageStage: entry.usageStage,
     inputTokens,
     outputTokens,

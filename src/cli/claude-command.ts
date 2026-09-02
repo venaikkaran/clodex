@@ -51,7 +51,7 @@ interface ExplicitLaunchTarget {
   modelId: string;
 }
 
-const MINIMUM_CLAUDE_CODE_VERSION = { major: 2, minor: 1, patch: 251 } as const;
+const MINIMUM_CLAUDE_CODE_VERSION = { major: 2, minor: 1, patch: 257 } as const;
 
 export interface ClaudeCodeVersion {
   major: number;
@@ -400,18 +400,18 @@ export async function runClaudeCommand(
     console.error(pc.red('\nError: private Claude Code binary not found.\n'));
     console.error('Clodex deliberately does not use the normal claude command. Expected:');
     console.error(`  ${defaultClodexClaudeBinaryPath()}`);
-    console.error('Set CLODEX_CLAUDE_PATH to a separately installed Claude Code 2.1.251 or newer binary.\n');
+    console.error('Set CLODEX_CLAUDE_PATH to a separately installed Claude Code 2.1.257 or newer binary.\n');
     return 1;
   }
   if (!parsed.dryRun) {
     const version = installedClaudeCodeVersion(claudePath);
     if (!version) {
-      p.log.error(`Could not verify the Claude Code version at ${claudePath}. Claudex requires 2.1.251 or newer.`);
+      p.log.error(`Could not verify the Claude Code version at ${claudePath}. Claudex requires 2.1.257 or newer.`);
       return 1;
     }
     if (!supportsClaudexModelSwitchHook(version)) {
       p.log.error(
-        `Claudex requires Claude Code 2.1.251 or newer for safe model switching. Found ${version.display} at ${claudePath}.`,
+        `Claudex requires Claude Code 2.1.257 or newer for safe model switching. Found ${version.display} at ${claudePath}.`,
       );
       return 1;
     }

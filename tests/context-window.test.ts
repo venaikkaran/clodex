@@ -12,7 +12,10 @@ describe('contextWindowFromHeuristics', () => {
     ['gemini-2.5-pro', 2_000_000],
     ['claude-sonnet-4-6', 1_000_000],
     ['claude-opus-4-6', 1_000_000],
+    ['claude-fable-5-1', 1_000_000],
     ['claude-fable-5', 1_000_000],
+    ['claude-opus-5', 1_000_000],
+    ['claude-sonnet-5', 1_000_000],
     ['claude-haiku-4-5', 200_000],
     ['claude-3-5-sonnet', 200_000],
     ['deepseek-v4-flash', 1_000_000],
@@ -58,8 +61,18 @@ describe('buildContextWindowIndex', () => {
 });
 
 describe('resolveContextWindow', () => {
-  it('keeps Fable 5 at 1M even when optional metadata is stale', () => {
-    expect(resolveContextWindow('claude-fable-5', 200_000)).toBe(1_000_000);
+  it.each([
+    'claude-fable-5-1',
+    'claude-fable-5-1[1m]',
+    'claude-fable-5-1-20260831',
+    'claude-opus-5',
+    'claude-sonnet-5',
+  ])('keeps %s at 1M even when optional metadata is stale', modelId => {
+    expect(resolveContextWindow(modelId, 200_000)).toBe(1_000_000);
+  });
+
+  it('does not grant 1M to an unknown Claude 5-like name', () => {
+    expect(resolveContextWindow('claude-fable-5-anything', 200_000)).toBe(200_000);
   });
 
   it('falls back to heuristics for unknown models not in cache', () => {

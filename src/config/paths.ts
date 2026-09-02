@@ -49,6 +49,10 @@ export function getResponsesCheckpointsPath(env: HomeEnv = process.env): string 
   return join(getAppHome(env), 'responses-checkpoints');
 }
 
+export function getAnthropicCompactionCheckpointsPath(env: HomeEnv = process.env): string {
+  return join(getAppHome(env), 'anthropic-compaction-checkpoints');
+}
+
 export function getDaemonRuntimePath(env: HomeEnv = process.env): string {
   return join(getAppHome(env), 'daemon-runtime.json');
 }

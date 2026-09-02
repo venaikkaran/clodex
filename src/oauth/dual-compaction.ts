@@ -153,7 +153,7 @@ function anthropicResponseText(value: JsonValue): string {
   )).join('');
 }
 
-export class AnthropicTerminalResponseError extends Error {
+class AnthropicTerminalResponseError extends Error {
   readonly errorCode?: string;
   readonly errorType?: string;
 

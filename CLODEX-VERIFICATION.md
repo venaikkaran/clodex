@@ -1,4 +1,4 @@
-# Clodex 3.3 verification criteria
+# Clodex 3.5 verification criteria
 
 Use this checklist for the zero-patch Claudex release. Record command output
 and file references for every result. Items marked **[LIVE]** use real provider
@@ -6,16 +6,16 @@ requests and must never be added to the automated test suite.
 
 ## A. Package and isolation
 
-- A1. `package.json` is version 3.3.0 and exposes only `clodex` and
+- A1. `package.json` is version 3.5.0 and exposes only `clodex` and
   `clodex-claude` as executable commands.
 - A2. `bun dist/cli.js --help`, after a fresh build, uses Clodex branding and
   describes the daemon endpoint as the normal Claude transport.
 - A3. Runtime state uses `~/.clodex`, with `CLODEX_HOME` available for an
   isolated test home.
-- A4. `clodex claude` requires a pristine Claude Code 2.1.251 or newer binary.
-  `CLODEX_CLAUDE_PATH` can pin the private Claudex copy without changing the
-  normal `claude` command. Main and wrapped child processes receive
-  `DISABLE_UPDATES=1`.
+- A4. `clodex claude` requires a pristine Claude Code 2.1.257 or newer binary;
+  the release candidate is validated with 2.1.258. `CLODEX_CLAUDE_PATH` can pin
+  the private Claudex copy without changing the normal `claude` command. Main
+  and wrapped child processes receive `DISABLE_UPDATES=1`.
 - A5. Model picker settings and generated agents are written only when
   `CLAUDE_CONFIG_DIR` names the isolated Claudex configuration. The normal
   `~/.claude` directory is rejected even when inherited explicitly, and is not
@@ -72,29 +72,38 @@ requests and must never be added to the automated test suite.
 
 - D1. Hybrid is the default. Portable and OpenAI-locked can be selected per
   launch or as the saved default.
-- D2. A main-thread Hybrid boundary returns a readable Claude summary as the
-  canonical cross-provider checkpoint. Optional OpenAI pairing continues in
-  the background.
+- D2. A main-thread Hybrid boundary returns a readable continuation and, at
+  Anthropic's 50,000-token trigger, an exact Claude-private block. It then
+  creates a matching OpenAI checkpoint when available. The readable
+  continuation is canonical across providers. The Anthropic block is bound to
+  Claude Code's validated stable account UUID when present, or to the exact
+  credential fingerprint when the caller has no UUID.
 - D3. A Hybrid opaque half is published only after both halves succeed and are
   stored durably. Native failure leaves the new readable summary usable.
-- D4. Portable mode uses readable Claude context only and never sends a native
+- D4. Portable mode uses Anthropic server compaction for readable continuity
+  and exact same-route, same-account Claude recovery. An access-token refresh
+  within the same validated Claude account keeps native recovery; a different
+  account UUID fails closed to readable fallback. Portable never sends a native
   OpenAI compaction request.
 - D5. OpenAI-locked mode locks one agent branch only after a native checkpoint
-  succeeds and is durable. A failed checkpoint does not lock it.
+  succeeds and is durable. A failed checkpoint does not lock it. On a Claude
+  route, `/compact` clearly requires switching to Sol, Terra, or Luna first.
 - D6. Native compaction is available to compatible OpenAI OAuth routes,
   including Sol, Terra, and Luna. Reuse requires the same account and endpoint,
   plus a matching live compatibility hash. Without a hash, exact model and
   effort must match.
 - D7. OpenAI opaque state is never sent to Anthropic. Anthropic private
-  reasoning or signatures are never sent to OpenAI.
+  compaction blocks, reasoning, or signatures are never sent to OpenAI.
 - D8. Recovery never replaces conversation content with an empty marker. A
   pending or damaged Hybrid journal fails closed and preserves the last
   complete context.
-- D9. Claude children use readable Claude context. Compatible GPT children use
+- D9. Claude children use readable context plus exact same-route, same-account
+  Anthropic private state when available. Callers without a validated account
+  UUID must match the exact credential fingerprint. Compatible GPT children use
   native OpenAI state isolated by session and child identity.
 - D10. Automatic thresholds stay below the provider context limit. The
   standard OpenAI policy is 272,000 raw, 244,800 compact, and 258,400 usable.
-  Fable 5 remains a 1,000,000-token Claude route. The emergency
+  Fable 5.1 remains a 1,000,000-token Claude route. The emergency
   `CLODEX_OPENAI_COMPACTION=0` switch disables native compaction.
 - D11. A verified native marker remains anchored when a restarted request has
   a stronger exact history match. Only turns after the saved checkpoint are
@@ -119,11 +128,13 @@ requests and must never be added to the automated test suite.
 
 ## F. Automated checks
 
-- F1. `bun run check:ci` passes. This includes type checking, lint, dead-code
-  checks, lockfile checks, the full isolated test suite, and a clean build.
+- F1. `bun run check:ci` passes: 1,880 main tests, 6 listener-isolation tests,
+  31 environment-isolation tests, 35 HTTP proxy-server tests, and 13
+  outbound-proxy tests, for 1,965 tests total, followed by a clean build.
 - F2. Focused routing tests cover native Claude passthrough, explicit OpenAI
   translation, stale-alias failure, and malformed request rejection.
-- F3. Focused compaction tests cover all three modes, atomic Hybrid publication,
+- F3. Focused compaction tests cover all three modes, Anthropic server
+  compaction and exact private-block recovery, atomic Hybrid publication,
   compatibility hashes, recovery, and child isolation.
 - F4. Help and dashboard tests prove that optional account and xAI controls are
   hidden from the normal entry points while the explicit account command still
@@ -135,31 +146,25 @@ requests and must never be added to the automated test suite.
 Run these with a separate `CLODEX_HOME`, `CLAUDE_CONFIG_DIR`, daemon port, and
 private Claude binary. Do not restart or modify the production daemon.
 
-- G1. **[LIVE]** Start on Fable, resume the same thread on Sol, then resume it
-  on Fable. Each answer must see the earlier visible messages.
-- G2. **[LIVE]** From a Claude parent, run `clodex-sol` and verify that the child
-  reaches OpenAI and returns its visible answer.
-- G3. **[LIVE]** From a Sol parent, run a Fable child and verify that the child
-  reaches Anthropic and returns its visible answer.
-- G4. **[LIVE]** Run one direct Terra request and verify the OpenAI route.
-- G5. **[LIVE]** Confirm from sanitized daemon logs and local connection data
-  that Claude requests go to Anthropic and Sol/Terra/Luna requests go to
-  OpenAI. Do not infer routing from model text alone.
-- G6. Open the candidate dashboard, inspect all five normal views, close it,
-  and verify that the candidate daemon remains running.
-- G7. **[LIVE, PASSED 2026-08-28]** From one Claude parent, start one tiny native Claude
-  child and one tiny `clodex-sol` child in parallel. Verify both exact short
-  replies, both provider routes in sanitized logs, and both results returning to
-  the parent. The candidate returned `PARALLEL_FABLE_OK` and
-  `PARALLEL_SOL_OK`; sanitized logs recorded concurrent Anthropic and OpenAI
-  completions.
-- G8. **[LIVE, PASSED 2026-08-29]** Low-cost manual `/compact` tests avoided
-  flooding the context window. Portable passed across provider switch, daemon
-  restart, and resume. Hybrid created a readable/native pair and resumed through
-  Fable and Sol. OpenAI-locked created a durable native checkpoint, resumed Sol
-  after a daemon restart, and blocked an incompatible Fable switch on its first
-  attempt. Full-window automatic compaction remains an automated test because
-  forcing it live is unnecessarily expensive.
+- G1. **[LIVE, PASSED 2026-09-01]** Fable 5.1 Hybrid `/compact` stored matching
+  Anthropic and OpenAI private checkpoints without filling the context window.
+- G2. **[LIVE, PASSED 2026-09-01]** Recall survived switching between Fable and
+  Sol after compaction and after a candidate daemon restart.
+- G3. **[LIVE, PASSED 2026-09-01]** A Fable parent ran a Sol child through
+  OpenAI and received its visible answer.
+- G4. **[LIVE, PASSED 2026-09-01]** A Sol parent ran a Fable child through
+  Anthropic and received its visible answer.
+- G5. **[LIVE, PASSED 2026-09-01]** Direct Terra returned `TERRA_351_OK`. The
+  sanitized route log recorded provider `openai-oauth`, model `terra`, a
+  translated route, and status `200`; a process-scoped socket resolved to
+  `chatgpt.com`.
+- G6. **[LIVE, PASSED 2026-09-01]** Tool use passed. Process-scoped network
+  checks confirmed Claude traffic reached Anthropic and GPT traffic reached
+  OpenAI; routing was not inferred from model text.
+- G7. **[LIVE, PASSED 2026-09-01]** The dashboard and Secondwind shadow mode
+  passed without failures. Secondwind was restored to `off`.
+- G8. **[PASSED 2026-09-01]** The candidate stayed isolated and was stopped
+  afterward. Production remained untouched; no promotion was performed.
 
 ## H. Cleanup and release
 

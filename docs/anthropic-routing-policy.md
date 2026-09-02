@@ -21,7 +21,7 @@ Anthropic requests keep the complete client `anthropic-beta` header unchanged.
 Configured provider `anthropic-beta` values are operator authority. Clodex normalizes
 and sends those values exactly. Client values are not forwarded by default.
 
-Five request capabilities can preserve an exact client beta:
+Six request capabilities can preserve an exact client beta:
 
 - `context-1m-2025-08-07` requires the exact token, a requested `[1m]` model id,
   and a route that advertises at least one million context tokens.
@@ -29,12 +29,18 @@ Five request capabilities can preserve an exact client beta:
   exact token and a forwarded tool-search or `defer_loading` tool.
 - `context-management-2025-06-27` requires the exact token and a strictly
   validated `clear_thinking_20251015` or `clear_tool_uses_20250919` edit.
+- `compact-2026-01-12` requires the exact token and either a strictly validated
+  server-compaction edit or an exact stored compaction block.
 - `interleaved-thinking-2025-05-14` requires the exact token, enabled thinking
   with a safe integer budget of at least 1,024, and a named client tool or a
   recognized Anthropic server-tool type.
 - `thinking-token-count-2026-05-13` requires the exact token on a streamed
   Messages request with omitted thinking display. Enabled thinking also requires
   a safe integer budget of at least 1,024; adaptive thinking does not.
+
+Clodex's dedicated server-compaction request removes inherited context edits,
+including `clear_thinking`, and sends one standalone compact edit. Anthropic
+rejects the special paused compaction flow when those edits are combined.
 
 The destination path must be `/v1/messages` or `/v1/messages/count_tokens`.
 The relay recomputes the result from the final URL and body on every send, including

@@ -54,8 +54,9 @@ does not use it. Clodex never installs a system-wide trusted certificate.
 ## Setup on macOS
 
 The current checkout requires Bun 1.4.0 or newer and a pristine private Claude
-Code **2.1.251 or newer** binary used only by the Claudex launcher. Your normal
-`claude` installation and settings stay separate and can be updated normally.
+Code **2.1.257 or newer** binary used only by the Claudex launcher. This
+candidate is validated with **2.1.258**. Your normal `claude` installation and
+settings stay separate and can be updated normally.
 Clodex requires that private binary at
 `~/.local/share/claudex/current/claude`, or at the absolute path in
 `CLODEX_CLAUDE_PATH`. It never falls back to the normal `claude` command.
@@ -64,7 +65,7 @@ itself, and disables self-updates in every private Claude process. A separate
 shell launcher is not required for isolation.
 
 ```bash
-cd /Users/kv/Documents/clodex
+cd /path/to/clodex
 bun install --frozen-lockfile
 bun run check:ci
 bun run install:global
@@ -111,11 +112,22 @@ response and its tool work are complete. Clodex does not interrupt or move an
 in-progress provider turn.
 
 In hybrid mode, every main or child agent keeps separate readable history and
-native checkpoint state. Ordinary Claude turns maintain a hidden OpenAI
-checkpoint without running a GPT answer. At a visible compact boundary, Clodex
-creates the readable summary first and then its matching native checkpoint.
-Provider-private reasoning never crosses providers. This allows a thread to
-use Fable, then Sol, then Fable again after completed turns.
+provider-private checkpoint state. At a visible compact boundary, Anthropic
+returns a readable continuation plus an exact Claude-private block when its
+50,000-token trigger is reached; Clodex also creates the matching OpenAI
+checkpoint when available. Ordinary Claude turns maintain a hidden OpenAI
+checkpoint without running a GPT answer. Private state never crosses providers.
+This allows a thread to use Fable, then Sol, then Fable again after completed
+turns.
+
+Fable 5.1 uses its full 1,000,000-token window. Sol, Terra, and Luna keep Codex
+CLI's 272,000-token working policy and compact at their own smaller limit.
+
+An Anthropic private checkpoint is bound to Claude Code's validated stable
+account UUID when present. Callers without that UUID fall back to an exact
+credential fingerprint. An access-token refresh within the same Claude account
+keeps native recovery; a different account UUID fails closed to the readable
+summary.
 
 Clodex reuses Claude Code's Agent and Workflow tools rather than adding another
 dispatcher:
@@ -137,10 +149,11 @@ apply.
 
 Clodex does not patch the stock Workflow runner or raise its timeouts, token
 budgets, or agent caps. Long silent Workflow behavior was not live-validated on
-the pristine 2.1.251 client. Release smoke covered both parent directions with
-an Opus child and a Sol child. Isolated route logs and process-scoped socket
-captures proved that Claude traffic reached Anthropic and GPT traffic reached
-OpenAI.
+the pristine 2.1.258 client. Candidate smoke passed both child-provider
+directions, direct Terra routing, tools, the dashboard, and Secondwind shadow
+mode. Process-scoped network checks confirmed that Claude traffic reached
+Anthropic and OpenAI traffic reached OpenAI. The candidate stayed isolated and
+was stopped after testing; no production promotion was performed.
 
 See [native compaction](native-codex-compaction.md) for hybrid, portable, and
 OpenAI-locked behavior.

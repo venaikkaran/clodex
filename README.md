@@ -37,8 +37,9 @@ that every runtime artifact matches the checkout.
 ## Quick start
 
 Clodex launches a separate, pristine Claude Code binary without changing it.
-This release requires Claude Code **2.1.251 or newer**. Your normal `claude`
-installation and settings stay separate and can be updated independently.
+This release requires Claude Code **2.1.257 or newer** and is validated with
+**2.1.258**. Your normal `claude` installation and settings stay separate and
+can be updated independently.
 
 Clodex never finds Claude through `PATH`. Put the reviewed private binary at
 the stable pin below, or set `CLODEX_CLAUDE_PATH` to its absolute path:
@@ -112,7 +113,7 @@ through Claude Code's supported configuration files.
 | Correct per-model context windows in Claude Code | Yes |
 | Persistent shared daemon and OpenAI WebSocket continuation | Yes |
 | Stable prompt-cache routing and explicit cache breakpoints | Yes |
-| Selectable readable or native OpenAI compaction | Hybrid is the default; policy is per launch and per agent branch |
+| Selectable readable and provider-native compaction | Hybrid is the default; policy is per launch and per agent branch |
 | In-process Secondwind tool-output optimization | Built in; defaults off |
 
 Clodex can also expose a local Anthropic-compatible endpoint, but
@@ -173,26 +174,34 @@ share, API-equivalent cost, and the current OpenAI login's rate windows.
 
 ### Context and compaction modes
 
-OpenAI native compaction sends Responses input items to OpenAI's compaction
-transport. OpenAI returns opaque state that Clodex must replay unchanged. It is
-not the same as asking a model to summarize the conversation, and Claude cannot
-read that private state.
+Portable and Hybrid ask Anthropic for server compaction. Once the input reaches
+50,000 tokens, Anthropic returns a readable continuation and an exact
+Claude-private block; below that point, the result remains readable only.
+Clodex can replay the private block only to the same compatible Claude route
+and credential identity. It uses Claude Code's validated stable account UUID
+when present, or the exact credential fingerprint when a caller has no UUID.
+An access-token refresh within the same Claude account therefore keeps native
+checkpoint recovery; a different account UUID fails closed to the readable
+continuation. OpenAI native compaction instead returns opaque OpenAI state that
+Clodex must also replay unchanged. Provider-private state never crosses between
+Anthropic and OpenAI; the readable continuation is what makes switching safe.
 
 Clodex therefore offers three modes for each new launch:
 
 | Mode | Automatic long-context handling | Claude `/compact` | Model switching |
 | --- | --- | --- | --- |
-| `hybrid` (default) | Claude keeps its full readable window; hidden OpenAI checkpoints roll at the active native route's smaller limit | Creates the readable summary first, then a matching native checkpoint when available | Allowed at completed turn boundaries; an oversized GPT switch requires a matching rolling checkpoint |
-| `portable` | Readable Claude Code context only; native OpenAI compaction is disabled | Readable Claude Code summary | Allowed |
-| `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; readable on other providers; unsupported OpenAI routes return an error | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
+| `hybrid` (default) | Claude keeps its full readable window and matching Claude-private state; hidden OpenAI checkpoints roll at the active native route's smaller limit | Creates one readable continuation plus provider-private Claude and OpenAI checkpoints when available | Allowed at completed turn boundaries; an oversized GPT switch requires a matching rolling checkpoint |
+| `portable` | Anthropic server compaction keeps a readable continuation and may restore its exact Claude-private block; native OpenAI compaction is disabled | Readable continuation; Claude-private state when the 50,000-token trigger is reached | Allowed through the readable continuation |
+| `openai-locked` | Native OpenAI checkpoints on compatible GPT routes | Native on compatible OpenAI OAuth; on a Claude route, switch to Sol, Terra, or Luna before `/compact` | Allowed until the manual native checkpoint succeeds; then only a compatible OpenAI route may continue that agent branch |
 
-> **Release validation (2026-08-30):** A short Opus thread created a rolling
-> Sol checkpoint, `/compact` created the readable-plus-native pair, and the
-> same facts survived Opus → Sol → Opus switching and a daemon restart. A Luna
-> thread produced Opus-readable memory plus a Luna native checkpoint. Both
-> child-agent directions, dashboard status, and Secondwind mode controls also
-> passed. Fable showed its 1M window and reached Anthropic; the paid reply was
-> unavailable because that account's weekly Fable allowance was exhausted.
+> **Candidate validation (2026-09-01):** Claude Code 2.1.258 passed real Fable
+> 5.1 Hybrid compaction without filling its context window. It stored matching
+> Anthropic and OpenAI private checkpoints. Recall survived model switching and
+> a daemon restart. Tools, both child-provider directions, direct Terra routing,
+> the dashboard, and Secondwind shadow mode passed. Process-scoped network
+> checks confirmed that Claude and OpenAI traffic reached the correct provider
+> hosts. The full automated gate and build passed in an isolated candidate; no
+> production promotion was performed.
 
 Choose a mode for one launch with:
 
@@ -209,12 +218,18 @@ failure returns an error and leaves it unlocked. The lock belongs only to that
 main or child agent branch, not the whole Claude session and not the daemon.
 
 In hybrid mode, Claude's readable history remains the portable source of truth.
-After ordinary Claude turns, Clodex quietly maintains an OpenAI checkpoint when
-the native route reaches its own threshold. This does not shorten Claude's 1M
-window or run a normal GPT answer. A visible `/compact` uses one frozen history:
-it creates the readable summary first, then its matching native checkpoint. A
-native failure leaves the valid readable summary usable. Clodex never replaces
-conversation content with an empty marker.
+At a visible `/compact`, Anthropic returns that readable continuation and, when
+its 50,000-token trigger is reached, an exact Claude-private block. Clodex
+stores the private block only for the same Claude model, credential identity,
+effort, endpoint, system, tools, session, and agent. Credential identity is the
+validated stable Claude account UUID when present, otherwise the exact
+credential fingerprint. A token refresh in the same account keeps recovery; a
+different account UUID uses the readable continuation instead. Clodex then
+creates the matching OpenAI checkpoint when available. After ordinary Claude
+turns, it also maintains an OpenAI checkpoint when the native route reaches its
+own threshold. This does not shorten Claude's 1M window or run a normal GPT
+answer. A native failure leaves the valid readable continuation usable. Clodex
+never replaces conversation content with an empty marker.
 
 The OpenAI account must match. Models may share opaque state only when OpenAI
 supplies the same compatibility hash. Without that hash, the model and resolved
@@ -230,8 +245,8 @@ chain sends an in-band `compaction_trigger`, while a cold/manual request sends
 the full current context plus that trigger through the normal Responses
 transport. The public standalone compact endpoint remains an explicit test or
 custom-transport seam; ChatGPT OAuth does not depend on it.
-Fable 5 uses its 1,000,000-token Claude window. Standard Sol, Terra, and Luna
-follow Codex CLI's 272,000-token working policy: native compaction at 244,800
+Fable 5.1 uses its full 1,000,000-token Claude window. Standard Sol, Terra, and
+Luna follow Codex CLI's 272,000-token working policy: native compaction at 244,800
 tokens and a 258,400-token hard usable stop. Hybrid rolling checkpoints arm at
 226,400 tokens so a later switch still has 32,000 tokens for host instructions
 and tools. Only genuine 1M Claude identities receive the client `[1m]` suffix.
@@ -559,12 +574,17 @@ clodex --version    # version
   successful manual native checkpoint is pinned because deleting it would make
   its Claude marker unusable; Clodex refuses a new locked checkpoint instead of
   silently evicting an old one when its quota is full.
+- `~/.clodex/anthropic-compaction-checkpoints` contains exact Claude-private
+  compaction blocks. They are reused only by an exact matching Claude route and
+  validated account UUID, or by an exact credential fingerprint when no UUID is
+  available. A different account UUID or another mismatch continues from the
+  readable summary instead.
 - `~/.clodex/http-proxy` contains the private local certificate authority used
   only by Clodex-launched processes. Keep all of `~/.clodex` private. Clodex
   creates sensitive directories as `0700` and sensitive files as `0600`.
 - For a backup, stop the daemon first and copy `~/.clodex` to encrypted storage.
-  Back up the credential store separately. Opaque OpenAI checkpoints are not a
-  portable export and still require their matching OpenAI account and route.
+  Back up the credential store separately. Provider-private checkpoints are not
+  a portable export and still require their matching account identity and route.
 - Do not delete a locked checkpoint while its agent branch matters. Make a
   readable handoff in a new portable turn before retiring native state.
 
@@ -574,7 +594,7 @@ clodex --version    # version
   because Claude Code applies its own pricing table.
 - Clodex does not patch or replace Claude Code's Workflow runner, and it does
   not raise its timeouts or limits. Long silent Workflow behavior was not live
-  validated on the pristine 2.1.251 candidate. Use normal named Agent children
+  validated on the pristine 2.1.258 candidate. Use normal named Agent children
   for the tested path; a two-child parallel smoke is still pending.
 - Claude Code reads model picker metadata when a Claudex process starts. Restart
   Claudex after changing a model's context window or effort capabilities.

@@ -218,6 +218,8 @@ const TOOL_SEARCH_BETAS: readonly string[] = [
 ];
 
 const CONTEXT_MANAGEMENT_BETA = 'context-management-2025-06-27';
+/** Server-side compaction capability beta; admitted only for its exact wire shape. */
+export const ANTHROPIC_COMPACTION_BETA = 'compact-2026-01-12';
 const INTERLEAVED_THINKING_BETA = 'interleaved-thinking-2025-05-14';
 const THINKING_TOKEN_COUNT_BETA = 'thinking-token-count-2026-05-13';
 const ANTHROPIC_SERVER_TOOL_TYPES: ReadonlySet<string> = new Set([
@@ -249,6 +251,12 @@ const CLEAR_TOOL_USES_KEYS = new Set([
   'clear_at_least',
   'clear_tool_inputs',
   'exclude_tools',
+]);
+const SERVER_COMPACTION_KEYS = new Set([
+  'type',
+  'trigger',
+  'pause_after_compaction',
+  'instructions',
 ]);
 
 /** The Anthropic-protocol endpoint paths a capability beta may ride on. */
@@ -396,6 +404,20 @@ function validClearToolUsesEdit(value: ProviderDataValue): boolean {
     || Array.isArray(value.exclude_tools) && value.exclude_tools.every(isString);
 }
 
+function validServerCompactionEdit(value: ProviderDataValue): boolean {
+  if (!isObject(value) || Array.isArray(value) || value.type !== 'compact_20260112') return false;
+  if (!Object.keys(value).every(key => SERVER_COMPACTION_KEYS.has(key))) return false;
+  if ('trigger' in value) {
+    const trigger = value.trigger;
+    if (!isObject(trigger) || Array.isArray(trigger)
+      || !validCount(trigger, 'input_tokens')
+      || !isNumber(trigger.value)
+      || trigger.value < 50_000) return false;
+  }
+  if ('pause_after_compaction' in value && !isBoolean(value.pause_after_compaction)) return false;
+  return !('instructions' in value) || isString(value.instructions);
+}
+
 function requestUsesSupportedContextManagement(body: AnthropicRequest): boolean {
   const context = body.context_management;
   if (
@@ -409,6 +431,31 @@ function requestUsesSupportedContextManagement(body: AnthropicRequest): boolean 
     if (edit.type === 'clear_tool_uses_20250919') return validClearToolUsesEdit(edit);
     return false;
   });
+}
+
+function requestUsesServerCompaction(body: AnthropicRequest): boolean {
+  const hasStoredBlock = body.messages.some(message => (
+    message.role === 'assistant'
+    && Array.isArray(message.content)
+    && message.content.some(block => (
+      block.type === 'compaction'
+      && isString(block.content)
+      && block.content.trim().length > 0
+    ))
+  ));
+  const context = body.context_management;
+  if (
+    !isObject(context) || Array.isArray(context)
+    || !Object.keys(context).every(key => key === 'edits')
+    || !Array.isArray(context.edits) || context.edits.length === 0
+  ) return hasStoredBlock;
+  const hasCompactionEdit = context.edits.some(edit => validServerCompactionEdit(edit));
+  return (hasCompactionEdit || hasStoredBlock)
+    && context.edits.every(edit => (
+      validServerCompactionEdit(edit)
+      || edit && isObject(edit) && !Array.isArray(edit)
+        && edit.type === 'clear_tool_uses_20250919' && validClearToolUsesEdit(edit)
+    ));
 }
 
 function requestUsesInterleavedThinking(body: AnthropicRequest): boolean {
@@ -466,6 +513,10 @@ export function resolveCapabilityBetaTokens(
     inbound.has(CONTEXT_MANAGEMENT_BETA)
     && requestUsesSupportedContextManagement(capability.body)
   ) admitted.push(CONTEXT_MANAGEMENT_BETA);
+  if (
+    inbound.has(ANTHROPIC_COMPACTION_BETA)
+    && requestUsesServerCompaction(capability.body)
+  ) admitted.push(ANTHROPIC_COMPACTION_BETA);
   if (
     inbound.has(INTERLEAVED_THINKING_BETA)
     && requestUsesInterleavedThinking(capability.body)

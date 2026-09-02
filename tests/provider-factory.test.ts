@@ -162,11 +162,12 @@ describe('getReasoningCapabilities', () => {
     'claude-opus-4-7',
     'claude-opus-4-8-20260501',
     'claude-opus-5',
-    'claude-fable-5',
+    'claude-fable-5-1',
     'claude-sonnet-5-20260101',
   ])('advertises xhigh for documented Claude family %s', modelId => {
-    expect(getReasoningCapabilities('@ai-sdk/anthropic', modelId).levels)
-      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    const capabilities = getReasoningCapabilities('@ai-sdk/anthropic', modelId);
+    expect(capabilities.levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(capabilities.defaultLevel).toBe('high');
   });
 
   it.each([

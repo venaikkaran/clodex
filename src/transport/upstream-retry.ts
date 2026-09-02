@@ -1,5 +1,7 @@
 const UPSTREAM_MAX_RETRIES_ENV = 'CLODEX_UPSTREAM_MAX_RETRIES';
+export const UPSTREAM_MAX_RETRIES_HEADER = 'x-clodex-upstream-max-retries';
 export const MAX_UPSTREAM_MAX_RETRIES = 5;
+export const DEFAULT_PASSTHROUGH_RETRIES = 1;
 const reportedValues = new Set<string>();
 
 function reportOnce(raw: string, message: string, warn: (message: string) => void): void {
@@ -37,4 +39,12 @@ export function upstreamMaxRetries(
     return MAX_UPSTREAM_MAX_RETRIES;
   }
   return value;
+}
+
+/** Keep raw Anthropic replay to one stale-socket recovery, not a generic retry loop. */
+export function passthroughUpstreamRetries(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const configured = upstreamMaxRetries(env);
+  return configured === undefined ? DEFAULT_PASSTHROUGH_RETRIES : Math.min(configured, 1);
 }

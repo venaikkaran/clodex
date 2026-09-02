@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  ANTHROPIC_COMPACTION_BETA,
   classifyAnthropicCapabilityEndpoint,
   classifyAnthropicDestination,
   normalizeBetaTokens,
@@ -139,6 +140,80 @@ describe('negative-only Anthropic policy', () => {
         model: 'claude-sonnet-4-6',
         messages: [],
         context_management: contextManagement,
+      },
+    })).toEqual([]);
+  });
+
+  it('admits server compaction only for its documented edit shape', () => {
+    const base = {
+      url: 'https://example.test/v1/messages',
+      clientBeta: [ANTHROPIC_COMPACTION_BETA],
+      advertisedModelId: 'claude-fable-5',
+      body: {
+        model: 'claude-fable-5',
+        messages: [],
+        context_management: {
+          edits: [{
+            type: 'compact_20260112',
+            trigger: { type: 'input_tokens', value: 50_000 },
+            pause_after_compaction: true,
+          }],
+        },
+      },
+    };
+    expect(resolveCapabilityBetaTokens(base)).toEqual([ANTHROPIC_COMPACTION_BETA]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        model: 'claude-fable-5',
+        messages: [{
+          role: 'assistant' as const,
+          content: [{ type: 'compaction', content: 'durable summary', encrypted_content: 'opaque' }],
+        }],
+      },
+    })).toEqual([ANTHROPIC_COMPACTION_BETA]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        model: 'claude-fable-5',
+        messages: [{ role: 'assistant' as const, content: [{ type: 'compaction', content: null }] }],
+      },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        ...base.body,
+        context_management: {
+          edits: [{ type: 'compact_20260112', trigger: { type: 'input_tokens', value: 49_999 } }],
+        },
+      },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        ...base.body,
+        context_management: { edits: [{ type: 'compact_20260112', pause_after_compaction: 'yes' }] },
+      },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        ...base.body,
+        context_management: { edits: [
+          { type: 'clear_thinking_20251015', keep: 'all' },
+          { type: 'compact_20260112' },
+        ] },
+      },
+    })).toEqual([]);
+    expect(resolveCapabilityBetaTokens({
+      ...base,
+      body: {
+        ...base.body,
+        messages: [{
+          role: 'assistant' as const,
+          content: [{ type: 'compaction', content: 'durable summary' }],
+        }],
+        context_management: { edits: [{ type: 'clear_thinking_20251015', keep: 'all' }] },
       },
     })).toEqual([]);
   });

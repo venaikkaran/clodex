@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.5.0 (2026-09-01)
+
+- Require pristine Claude Code 2.1.257 or newer and validate 2.1.258. Advertise
+  Fable 5.1 with its full 1,000,000-token context window.
+- Use Anthropic server compaction in Portable and Hybrid modes. Keep its
+  readable continuation portable while storing any returned Claude-private
+  block only for an exact matching route and validated stable Claude account
+  UUID, with exact credential fingerprint fallback when no UUID is available.
+- Keep OpenAI native checkpoints private to OpenAI. Hybrid pairs readable
+  continuity with provider-private checkpoints, while Sol, Terra, and Luna use
+  Codex CLI's 272,000-token working policy.
+- Reject `/compact` on a Claude route in OpenAI-locked mode with a clear request
+  to switch to Sol, Terra, or Luna first.
+- Preserve complete continuation text, recover one stale Anthropic connection,
+  and honor each Claude launch's explicit zero-retry setting.
+- Send Anthropic's special paused compaction request as one standalone compact
+  edit, without an inherited `clear_thinking` edit that Anthropic rejects.
+
 ## 3.4.0 (2026-08-30)
 
 - Give Fable, Opus, Sonnet, Sol, Terra, Luna, and Haiku explicit readable and

@@ -1,14 +1,27 @@
-# Native OpenAI/Codex compaction
+# Native provider compaction
 
-> **Release validation (2026-08-30):** Short live threads proved rolling and
-> visible Hybrid pairs without filling a context window. Opus produced readable
-> memory plus a Sol checkpoint; Luna produced Opus-readable memory plus a Luna
-> checkpoint. Recall survived Opus → Sol → Opus switching and daemon restart.
-> Fable's 1M identity and Anthropic route were verified, but its paid reply was
-> quota-limited during this run.
+> **Candidate validation (2026-09-01):** Real Fable 5.1 Hybrid compaction stored
+> matching Anthropic and OpenAI private checkpoints without filling the context
+> window. Recall survived model switching and a daemon restart. Tools, both
+> child-provider directions, and direct Terra routing also passed.
 
-OpenAI native compaction is a Responses API feature. It is not a prompt that
-asks a model to summarize a chat.
+Clodex supports Anthropic server compaction and OpenAI native compaction. Both
+are provider operations, not ordinary prompts that ask another model to
+summarize a chat.
+
+Portable and Hybrid request Anthropic server compaction. Once the input reaches
+50,000 tokens, Anthropic returns a readable continuation plus an exact
+provider-private compaction block; below that point, it returns readable text
+only. Clodex stores a returned block unchanged and restores it only when the
+Claude model, credential identity, effort, endpoint, system, tools, session,
+and agent still match. Credential identity uses Claude Code's validated stable
+account UUID when present, or the exact credential fingerprint when a caller
+has no UUID. An access-token refresh within the same Claude account keeps native
+recovery; a different account UUID fails closed to readable text. The private
+block is never sent to OpenAI.
+
+OpenAI native compaction is a Responses API feature. It returns opaque OpenAI
+state that Claude cannot read.
 
 Clodex gives OpenAI a complete, ordered Responses input sequence. It can
 contain user and assistant messages, reasoning items, tool calls, tool results,
@@ -52,10 +65,11 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 
 - Every manual or automatic Claude compact boundary covers one completed
   conversation prefix for that main or child agent.
-- Claude's readable summary is the canonical cross-provider checkpoint.
-- Clodex creates that readable summary first, then waits for the native half
-  before returning the readable result. It publishes a pair only when both
-  halves cover the same frozen prefix and are durable.
+- Claude's readable continuation is the canonical cross-provider checkpoint.
+- Anthropic server compaction returns that continuation and, when its trigger
+  is reached, an exact Claude-private block. Clodex then creates the matching
+  OpenAI checkpoint when available. Both provider-private checkpoints cover the
+  same frozen prefix.
 - Ordinary Claude turns also maintain a hidden native-only rolling checkpoint.
   This lets Claude use its full 1M window while a later GPT switch can resume
   inside the smaller OpenAI working window.
@@ -65,10 +79,10 @@ hybrid, `p` for portable, or `l` for OpenAI locked, then press `Enter`.
 - Hidden rolling work never runs a normal GPT answer. It compacts the previous
   opaque checkpoint plus only the new visible tail.
 
-This is the normal daily-use mode. Claude continues from the readable summary
-plus new turns. A compatible GPT route uses a matching opaque checkpoint when
-one exists. Optional OpenAI or checkpoint failure never makes a valid readable
-compact fail.
+This is the normal daily-use mode. Claude can restore its exact private block;
+other compatible routes continue from the readable text plus new turns. A GPT
+route uses a matching opaque OpenAI checkpoint when one exists. Optional
+OpenAI or checkpoint failure never makes a valid readable compact fail.
 
 Compaction model choice is fixed and sequential:
 
@@ -90,8 +104,9 @@ and can move only downward until the next visible compact boundary.
 
 ### Portable
 
-- Native OpenAI compaction and native checkpoint recovery are disabled.
-- Claude `/compact` creates a readable Claude Code summary.
+- Native OpenAI compaction and OpenAI checkpoint recovery are disabled.
+- Claude `/compact` uses Anthropic server compaction. It returns readable text
+  for switching and may also restore its exact Claude-private block later.
 - The branch may switch providers and models.
 
 Use this when easy handoff matters more than OpenAI's native context quality.
@@ -102,8 +117,8 @@ compaction and checkpoint loading.
 
 - Compatible GPT routes may create automatic native checkpoints.
 - On a compatible GPT route, Claude `/compact` requests native OpenAI
-  compaction instead of a readable summary. On other routes, it cannot create
-  a native lock.
+  compaction instead of a readable summary. On a Claude route, Clodex returns a
+  clear error asking you to switch to Sol, Terra, or Luna before `/compact`.
 - The branch locks only after native compaction succeeds and Clodex durably
   stores the marker and opaque state.
 - A provider, validation, or storage failure returns a clear error. It does not
@@ -164,9 +179,9 @@ depth and concurrency still apply.
 
 ## Context windows, automatic trigger, and overflow recovery
 
-Fable 5 uses a 1,000,000-token Claude window and Claude's readable compaction.
-Standard Sol, Terra, and Luna use the same limits as Codex CLI: a 272,000-token
-working window, native compaction at 244,800 tokens (90 percent), and a
+Fable 5.1 uses its full 1,000,000-token Claude window and Anthropic server
+compaction. Standard Sol, Terra, and Luna use the same limits as Codex CLI: a
+272,000-token working window, native compaction at 244,800 tokens (90 percent), and a
 258,400-token hard usable stop (95 percent). The trigger uses the raw working
 window; request admission uses the hard usable stop. Hidden Hybrid rolling
 checkpoints arm earlier, at 226,400 tokens, to preserve the switch guard's
@@ -198,9 +213,18 @@ because a readable fallback would violate the selected policy.
 
 ## Durable checkpoints
 
-Native and paired checkpoints live under `~/.clodex/responses-checkpoints`. A
+OpenAI native and paired checkpoints live under
+`~/.clodex/responses-checkpoints`. A
 file can contain retained messages, tool state, a readable summary, and opaque
 OpenAI state. A paired record binds both halves to the same transcript cursor.
+
+Exact Anthropic blocks live under
+`~/.clodex/anthropic-compaction-checkpoints`. They are private files with the
+same `0700` directory and `0600` file protections. Clodex keeps at most 16
+generations and reuses one only for its exact matching Claude identity and
+validated account UUID. Callers without that UUID must match the exact
+credential fingerprint. Different account UUIDs fail closed to readable
+fallback.
 
 - The directory is mode `0700`; checkpoint files are mode `0600`.
 - Symlinked stores and malformed files are rejected.
@@ -250,17 +274,21 @@ bun run scripts/probe-openai-compaction.ts
 ```
 
 Automated tests do not prove that a provider currently accepts the protocol.
-Paid routing, switching, both child-provider directions, Hybrid rolling and
-manual compaction, restart resume, dashboard status, and Secondwind controls
-passed for this release. Portable and OpenAI-locked mode behavior remains
-covered by the prior live release test and the automated suite. Long silent
-Workflows and paid context-filling were not run. Run the guarded live probe only
-when current provider validation is worth that cost, and record the exact
-account, model, and direction tested.
+For this candidate, the full gate passed 1,880 main tests, 6 listener-isolation
+tests, 31 environment-isolation tests, 35 HTTP proxy-server tests, and 13
+outbound-proxy tests: 1,965 tests total, followed by a clean build.
+
+Paid validation covered Fable 5.1 Hybrid compaction, switching, restart recall,
+tools, both child-provider directions, and the dashboard. Secondwind shadow
+mode passed without failures and was restored to `off`. The test used a short
+cached transcript instead of filling either provider's context window. Portable
+and OpenAI-locked behavior remains covered by the prior live release test and
+the automated suite. Long silent Workflows were not run.
 
 ## Protocol references
 
 - [OpenAI compaction guide](https://developers.openai.com/api/docs/guides/compaction)
+- [Anthropic compaction guide](https://platform.claude.com/docs/en/build-with-claude/compaction)
 - [OpenAI Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)
 - [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 - [Codex remote compaction source](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact_remote_v2.rs)

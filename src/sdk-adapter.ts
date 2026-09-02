@@ -376,12 +376,25 @@ export interface TranslateRequestOptions {
   openAiPrivateStateTarget?: OpenAiPrivateStateTarget;
 }
 
-const CLAUDE_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CLAUDE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function validClaudeSessionId<Value>(value: Value): string | undefined {
+function validClaudeUuid<Value>(value: Value): string | undefined {
   if (!isString(value)) return undefined;
   const trimmed = value.trim();
-  return CLAUDE_SESSION_ID_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
+  return CLAUDE_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
+}
+
+function claudeMetadataUserId(
+  body: Pick<AnthropicRequest, 'metadata'>,
+): JsonObject | undefined {
+  const userId = body.metadata?.user_id;
+  if (!isString(userId)) return undefined;
+  try {
+    const parsed: JsonValue = JSON.parse(userId);
+    return isJsonObject(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Extract Claude Code's stable session UUID without accepting arbitrary metadata. */
@@ -389,17 +402,15 @@ export function extractClaudeSessionId(
   body: Pick<AnthropicRequest, 'metadata'>,
   headerFallback?: string,
 ): string | undefined {
-  const userId = body.metadata?.user_id;
-  if (isString(userId)) {
-    try {
-      const parsed: { session_id?: ProviderDataValue } = JSON.parse(userId);
-      const fromMetadata = validClaudeSessionId(parsed.session_id);
-      if (fromMetadata) return fromMetadata;
-    } catch {
-      // Malformed or non-JSON metadata is ignored; the header remains usable.
-    }
-  }
-  return validClaudeSessionId(headerFallback);
+  return validClaudeUuid(claudeMetadataUserId(body)?.session_id)
+    ?? validClaudeUuid(headerFallback);
+}
+
+/** Extract Claude Code's stable account UUID for provider-private state isolation. */
+export function extractClaudeAccountUuid(
+  body: Pick<AnthropicRequest, 'metadata'>,
+): string | undefined {
+  return validClaudeUuid(claudeMetadataUserId(body)?.account_uuid);
 }
 
 /** Opaque prompt-cache partition derived from a Claude session UUID. */

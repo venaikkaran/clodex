@@ -41,6 +41,10 @@ import { applyAnthropicRequestEffort } from '../models/anthropic-effort.js';
 import { decodeRequestBody } from '../transport/http-utils.js';
 import { ensureHttpProxyCertificates } from './ca.js';
 import {
+  passthroughUpstreamRetries,
+  UPSTREAM_MAX_RETRIES_HEADER,
+} from '../transport/upstream-retry.js';
+import {
   hasOneMContextSuffix,
   normalizeRouteLookupId,
   stripOneMContextSuffix,
@@ -55,6 +59,7 @@ import {
 import { HTTP_PROXY_MODEL_PREFIX, type ResolvedHttpProxyAlias } from './routes.js';
 import {
   anthropicEffortFromRequest,
+  extractClaudeAccountUuid,
   extractClaudeSessionId,
   isClaudeCodeCompactRequest,
   stripOpenAiPrivateStateForAnthropic,
@@ -93,16 +98,22 @@ import {
 } from '../anthropic-beta-policy.js';
 import type { CompactionMode } from '../compaction-mode.js';
 import { resolveContextWindow } from '../models/context-window.js';
-import { getResponsesCheckpointsPath } from '../config/paths.js';
 import {
-  AnthropicTerminalResponseError,
+  getAnthropicCompactionCheckpointsPath,
+  getResponsesCheckpointsPath,
+} from '../config/paths.js';
+import {
   beginDualCompaction,
   cancelDualCompaction,
   dualCompactionCursorFromAnthropicRequest,
   parseAnthropicTerminalResponse,
-  readableSummaryFromAnthropicResponse,
   runDualCompaction,
 } from '../oauth/dual-compaction.js';
+import {
+  loadAnthropicCompactionCheckpoint,
+  saveAnthropicCompactionCheckpoint,
+  type AnthropicCompactionIdentity,
+} from '../oauth/anthropic-compaction-store.js';
 import type { OpenAiCompactionIdentity } from '../oauth/responses-compaction-compatibility.js';
 import {
   formatAnthropicModelEntry,
@@ -121,6 +132,18 @@ import {
   resolveCompactionPolicy,
   type NativeCompactionModel,
 } from '../models/compaction-policy.js';
+import {
+  ANTHROPIC_SERVER_COMPACTION_BETA,
+  AnthropicServerCompactionError,
+  anthropicCompactionUsage,
+  anthropicCompactionEnvelopeInRequest,
+  claudeCodeCompactionResponseBody,
+  hydrateAnthropicCompactionRequest,
+  parseAnthropicServerCompactionResponse,
+  prepareAnthropicServerCompactionRequest,
+  stripThinkingAfterPortableCompaction,
+  type AnthropicServerCompactionResult,
+} from '../server/anthropic-compaction.js';
 
 const ANTHROPIC_HOST = 'api.anthropic.com';
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
@@ -128,7 +151,21 @@ const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_USAGE_SSE_BLOCK_BYTES = 64 * 1024;
 const MAX_LAUNCH_TICKET_BYTES = 4 * 1024;
 const CLAUDE_PRECOMPACT_RATIO = 0.9;
+const RETRYABLE_PASSTHROUGH_CODE = 'ECONNRESET';
+
+function upstreamUnreachableDetail(err: Error): string {
+  return err.message || nodeErrorCode(err) || err.name || 'connection failed';
+}
+
+function createPassthroughAgent(): https.Agent {
+  return new https.Agent({
+    keepAlive: true,
+    timeout: https.globalAgent.options.timeout ?? 5_000,
+  });
+}
+
 const HYBRID_NATIVE_STATUS_HEADER = 'x-clodex-hybrid-native-status';
+const ANTHROPIC_COMPACTION_STATUS_HEADER = 'x-clodex-anthropic-compaction-status';
 const HYBRID_ROLLING_FAILURE_COOLDOWN_MS = 30_000;
 
 type ResponseUsage = {
@@ -784,6 +821,7 @@ function forwardRawAnthropicRequest(
   rewrittenBody = false,
   responseModelOverride?: string,
   onSuccessfulResponse?: () => void,
+  anthropicBetaOverride?: string,
 ): Promise<void> {
   return new Promise(resolve => {
     const startedAt = Date.now();
@@ -840,27 +878,45 @@ function forwardRawAnthropicRequest(
       settled = true;
       resolve();
     };
+    const retryBudget = req.headers[UPSTREAM_MAX_RETRIES_HEADER] === '0'
+      ? 0
+      : passthroughUpstreamRetries();
     const errorType = (err: Error): string => nodeErrorCode(err) ?? err.name;
-    const upstream = https.request({
-      protocol: 'https:',
-      hostname: origin.hostname,
-      port: origin.port || 443,
-      method: req.method,
-      path: req.url,
-      headers: [
+    let upstream: http.ClientRequest | undefined;
+    let attempt = 0;
+    // Only a reset before headers on a reused socket is replayable here. A
+    // fresh socket or a partial response may have reached Anthropic already.
+    const isRetryableUpstreamFailure = (err: Error, request: http.ClientRequest): boolean =>
+      attempt <= retryBudget
+      && !headersReceived
+      && !failed
+      && !clientDisconnected
+      && !isLocalShutdown()
+      && request.reusedSocket
+      && nodeErrorCode(err) === RETRYABLE_PASSTHROUGH_CODE;
+    const sendAttempt = (): void => {
+      attempt += 1;
+      const request = https.request({
+        protocol: 'https:',
+        hostname: origin.hostname,
+        port: origin.port || 443,
+        method: req.method,
+        path: req.url,
+        headers: [
         ...requestHeadersWithoutProxyHeaders(
           req,
           rewrittenBody ? rawBody : undefined,
           true,
           responseModelOverride !== undefined || onSuccessfulResponse !== undefined,
+          anthropicBetaOverride,
         ),
-        'Host',
-        origin.host,
-      ],
-      servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
-      rejectUnauthorized,
-      agent,
-    }, upstreamRes => {
+          'Host',
+          origin.host,
+        ],
+        servername: net.isIP(origin.hostname) ? undefined : origin.hostname,
+        rejectUnauthorized,
+        agent,
+      }, upstreamRes => {
       headersReceived = true;
       statusCode = upstreamRes.statusCode ?? 502;
       lastActivityAt = Date.now();
@@ -890,6 +946,7 @@ function forwardRawAnthropicRequest(
             statusCode,
             durationMs: now - startedAt,
             timeToFirstByteMs: now - startedAt,
+            attempt: attempt > 1 ? attempt : undefined,
           });
         }
         lastActivityAt = now;
@@ -916,7 +973,7 @@ function forwardRawAnthropicRequest(
         }
         done();
       });
-      upstreamRes.once('error', err => {
+        upstreamRes.once('error', err => {
         if (clientDisconnected || failed) {
           done();
           return;
@@ -934,10 +991,61 @@ function forwardRawAnthropicRequest(
           chunks,
           errorType: errorType(err),
           terminationSource: 'upstream_failure',
+          attempt,
+          reusedSocket: request.reusedSocket,
         });
         done();
       });
-    });
+      });
+      upstream = request;
+      request.once('error', err => {
+        if (clientDisconnected) {
+          done();
+          return;
+        }
+        if (isRetryableUpstreamFailure(err, request)) {
+          const retriedAt = Date.now();
+          writeLifecycle('response_retried', {
+            phase: responsePhase(),
+            durationMs: retriedAt - startedAt,
+            idleMs: retriedAt - lastActivityAt,
+            errorType: errorType(err),
+            terminationSource: 'upstream_failure',
+            attempt,
+            reusedSocket: true,
+          });
+          lastActivityAt = retriedAt;
+          sendAttempt();
+          return;
+        }
+        if (failed) {
+          done();
+          return;
+        }
+        failed = true;
+        stopProgress();
+        const now = Date.now();
+        writeLifecycle('response_failed', {
+          statusCode: 502,
+          phase: responsePhase(),
+          durationMs: now - startedAt,
+          timeToFirstByteMs: firstByteAt === undefined ? undefined : firstByteAt - startedAt,
+          idleMs: now - lastActivityAt,
+          bytes,
+          chunks,
+          errorType: errorType(err),
+          terminationSource: isLocalShutdown() ? 'local_shutdown' : 'upstream_failure',
+          attempt,
+          reusedSocket: request.reusedSocket,
+        });
+        const detail = upstreamUnreachableDetail(err);
+        onErrorResponse?.(502, `Anthropic upstream unreachable: ${detail}`);
+        if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain' });
+        res.end(`Anthropic upstream unreachable: ${detail}`);
+        done();
+      });
+      request.end(rawBody);
+    };
     res.once('finish', () => {
       stopProgress();
       if (failed || clientDisconnected) return;
@@ -945,9 +1053,10 @@ function forwardRawAnthropicRequest(
       writeLifecycle('response_completed', {
         statusCode,
         durationMs: now - startedAt,
-            timeToFirstByteMs: firstByteAt === undefined ? undefined : firstByteAt - startedAt,
+        timeToFirstByteMs: firstByteAt === undefined ? undefined : firstByteAt - startedAt,
         bytes,
         chunks,
+        attempt: attempt > 1 ? attempt : undefined,
       });
     });
     res.once('close', () => {
@@ -965,34 +1074,11 @@ function forwardRawAnthropicRequest(
         chunks,
         terminationSource: isLocalShutdown() ? 'local_shutdown' : 'downstream_client',
       });
-      upstream.destroy();
-      upstream.socket?.destroy();
+      upstream?.destroy();
+      upstream?.socket?.destroy();
       done();
     });
-    upstream.once('error', err => {
-      if (clientDisconnected) {
-        done();
-        return;
-      }
-      failed = true;
-      stopProgress();
-      const now = Date.now();
-      writeLifecycle('response_failed', {
-        statusCode: 502,
-        phase: responsePhase(),
-        durationMs: now - startedAt,
-        idleMs: now - lastActivityAt,
-        bytes,
-        chunks,
-        errorType: errorType(err),
-        terminationSource: 'upstream_failure',
-      });
-      onErrorResponse?.(502, `Anthropic upstream unreachable: ${err.message}`);
-      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain' });
-      res.end(`Anthropic upstream unreachable: ${err.message}`);
-      done();
-    });
-    upstream.end(rawBody);
+    sendAttempt();
   });
 }
 
@@ -1002,6 +1088,17 @@ interface BufferedAnthropicResponse {
   rawHeaders: string[];
   headers: http.IncomingHttpHeaders;
   body: Buffer;
+}
+
+/** A compact request can only move to another model before Anthropic starts responding. */
+class BufferedAnthropicRequestError extends Error {
+  readonly responseStarted: boolean;
+
+  constructor(error: Error, responseStarted: boolean) {
+    super(error.message, { cause: error });
+    this.name = 'BufferedAnthropicRequestError';
+    this.responseStarted = responseStarted;
+  }
 }
 
 function bufferRawAnthropicRequest(
@@ -1015,6 +1112,10 @@ function bufferRawAnthropicRequest(
   anthropicBetaOverride?: string,
 ): Promise<BufferedAnthropicResponse> {
   return new Promise((resolve, reject) => {
+    let responseStarted = false;
+    const rejectRequest = (error: Error) => {
+      reject(new BufferedAnthropicRequestError(error, responseStarted));
+    };
     const upstream = https.request({
       protocol: 'https:',
       hostname: origin.hostname,
@@ -1036,6 +1137,7 @@ function bufferRawAnthropicRequest(
       rejectUnauthorized,
       agent,
     }, response => {
+      responseStarted = true;
       const chunks: Buffer[] = [];
       let size = 0;
       response.on('data', (chunk: Buffer) => {
@@ -1053,9 +1155,9 @@ function bufferRawAnthropicRequest(
         headers: response.headers,
         body: Buffer.concat(chunks),
       }));
-      response.once('error', reject);
+      response.once('error', rejectRequest);
     });
-    upstream.once('error', reject);
+    upstream.once('error', rejectRequest);
     upstream.end(rawBody);
   });
 }
@@ -1157,6 +1259,112 @@ function applyNativeAnthropicEffort(
   };
 }
 
+function incomingHeaderValue(
+  req: http.IncomingMessage,
+  name: string,
+): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function anthropicCredentialFingerprint(req: http.IncomingMessage): string | undefined {
+  const credential = incomingHeaderValue(req, 'authorization')
+    ?? incomingHeaderValue(req, 'x-api-key');
+  return credential
+    ? createHash('sha256').update(credential).digest('hex')
+    : undefined;
+}
+
+function jsonIdentityValue(
+  value: AnthropicRequest['system'] | AnthropicRequest['tools'],
+): JsonValue | undefined {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function anthropicCompactionIdentity(
+  req: http.IncomingMessage,
+  request: AnthropicRequest,
+  modelId: string,
+  endpoint: string,
+  sessionId: string,
+  agentId?: string,
+): AnthropicCompactionIdentity {
+  return {
+    sessionId,
+    agentId,
+    modelId,
+    effort: anthropicEffortFromRequest(request),
+    endpoint,
+    accountId: extractClaudeAccountUuid(request) ?? anthropicCredentialFingerprint(req),
+    system: jsonIdentityValue(request.system),
+    tools: jsonIdentityValue(request.tools),
+  };
+}
+
+type AnthropicCheckpointRestore = {
+  request: AnthropicRequest;
+  status?: 'portable' | 'restored' | 'corrupt-fallback';
+};
+
+function restoreAnthropicCompactionCheckpoint(context: {
+  req: http.IncomingMessage;
+  request: AnthropicRequest;
+  endpoint: string;
+  sessionId?: string;
+  agentId?: string;
+}): AnthropicCheckpointRestore {
+  const envelope = anthropicCompactionEnvelopeInRequest(context.request);
+  if (!envelope) return { request: context.request };
+  if (!context.sessionId) {
+    return { request: stripThinkingAfterPortableCompaction(context.request), status: 'portable' };
+  }
+  const loaded = loadAnthropicCompactionCheckpoint({
+    directory: getAnthropicCompactionCheckpointsPath(),
+    identity: anthropicCompactionIdentity(
+      context.req,
+      context.request,
+      context.request.model,
+      context.endpoint,
+      context.sessionId,
+      context.agentId,
+    ),
+    summary: envelope.summary,
+  });
+  if (loaded.status === 'found') {
+    const hydrated = hydrateAnthropicCompactionRequest(
+      context.request,
+      loaded.checkpoint.rawBlock,
+      loaded.checkpoint.summaryHash,
+    );
+    if (hydrated) return { request: hydrated, status: 'restored' };
+  }
+  return {
+    request: stripThinkingAfterPortableCompaction(context.request),
+    status: loaded.status === 'corrupt' ? 'corrupt-fallback' : 'portable',
+  };
+}
+
+function clientReadableCompactionResponse(
+  response: BufferedAnthropicResponse,
+  parsed: AnthropicServerCompactionResult,
+  responseModel: string,
+): BufferedAnthropicResponse {
+  if (!parsed.block) return response;
+  const contentTypeHeader = response.headers['content-type'];
+  const contentType = Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader;
+  const body = Buffer.from(claudeCodeCompactionResponseBody(
+    decodedBufferedAnthropicBody(response),
+    contentType,
+    parsed.summary,
+    responseModel,
+  ));
+  return {
+    ...response,
+    body,
+    rawHeaders: rewrittenResponseHeaders(response.rawHeaders, body.length),
+  };
+}
+
 function cancelDualCompactionQuietly(
   reservation: ReturnType<typeof beginDualCompaction> | undefined,
 ): void {
@@ -1184,7 +1392,7 @@ class BufferedCompactionError extends Error {
 }
 
 function readableCompactionFallbackEligible(
-  error: BufferedCompactionError | AnthropicTerminalResponseError,
+  error: BufferedCompactionError | AnthropicServerCompactionError,
 ): boolean {
   return isCompactionFallbackError(
     error instanceof BufferedCompactionError ? error.response.statusCode : undefined,
@@ -1195,6 +1403,9 @@ function readableCompactionFallbackEligible(
 interface ReadableCompactionResult {
   response: BufferedAnthropicResponse;
   summary: string;
+  block?: JsonObject;
+  request: AnthropicRequest;
+  modelId: string;
   effortDiagnostic?: string;
 }
 
@@ -1211,11 +1422,24 @@ async function handleHybridClaudeCompaction(context: {
   anthropicRejectUnauthorized: boolean;
   anthropicAgent?: https.Agent;
   effortPolicy: UnsupportedEffortPolicy;
+  nativeAnthropicRoute: boolean;
+  inferenceLogPath?: string;
+  requestId?: string;
   reportEffortDiagnostic: (diagnostic: string | undefined) => string | undefined;
   compactionModeForLaunchTicket?: HttpProxyOptions['compactionModeForLaunchTicket'];
 }): Promise<boolean> {
-  if (context.compactionModeForLaunchTicket?.(context.launchTicket) !== 'hybrid'
-    || !isClaudeCodeCompactRequest(context.request)) return false;
+  const mode = context.compactionModeForLaunchTicket?.(context.launchTicket);
+  if (!mode || !isClaudeCodeCompactRequest(context.request)
+    || mode === 'openai-locked' && !context.nativeAnthropicRoute) return false;
+  if (mode === 'openai-locked') {
+    sendCompactionError(
+      context.res,
+      400,
+      'This session uses OpenAI native compaction. Please switch to Sol, Terra, or Luna before running /compact.',
+      'invalid_request_error',
+    );
+    return true;
+  }
 
   const policy = resolveCompactionPolicy(context.activeModelId);
   if (!policy) {
@@ -1231,6 +1455,8 @@ async function handleHybridClaudeCompaction(context: {
   const responseModel = context.request.model;
   const frozenRequest = stripOpenAiPrivateStateForAnthropic(context.request);
   const cursorInput = dualCompactionCursorFromAnthropicRequest(frozenRequest);
+  const sessionId = context.claudeSessionId;
+  const anthropicEndpoint = new URL(context.req.url ?? '/', context.anthropicOrigin).toString();
   const createReadable = async (): Promise<ReadableCompactionResult> => {
     let lastFailure: Error | undefined;
     for (const [index, candidate] of policy.readable.entries()) {
@@ -1239,28 +1465,105 @@ async function handleHybridClaudeCompaction(context: {
         { ...frozenRequest, model: modelId },
         context.effortPolicy,
       );
-      const readableRequest = prepared.request;
+      let readableRequest = prepareAnthropicServerCompactionRequest(prepared.request);
+      if (sessionId) {
+        readableRequest = restoreAnthropicCompactionCheckpoint({
+          req: context.req,
+          request: readableRequest,
+          endpoint: anthropicEndpoint,
+          sessionId,
+          agentId: context.claudeAgentId,
+        }).request;
+      }
       const readableBeta = resolveCapabilityBetaTokens({
         url: new URL(context.req.url ?? '/', context.anthropicOrigin).toString(),
         body: readableRequest,
         clientBeta: [
           ...normalizeBetaTokens(context.req.headers[ANTHROPIC_BETA_HEADER]),
           CONTEXT_1M_BETA,
+          ANTHROPIC_SERVER_COMPACTION_BETA,
         ],
         requestedModelId: `${modelId}[1m]`,
         advertisedModelId: `${modelId}[1m]`,
         advertisedContextWindow: resolveContextWindow(modelId),
       }).join(',');
-      const response = await bufferRawAnthropicRequest(
-        context.req,
-        Buffer.from(JSON.stringify(readableRequest)),
-        context.anthropicOrigin,
-        context.anthropicRejectUnauthorized,
-        context.anthropicAgent,
-        true,
-        responseModel,
-        readableBeta,
-      );
+      const traceId = context.requestId ? `${context.requestId}:compact:${index}` : undefined;
+      const startedAt = Date.now();
+      if (traceId && context.inferenceLogPath) {
+        writeInferenceRequestLog(context.inferenceLogPath, {
+          requestId: traceId,
+          claudeSessionId: sessionId,
+          modelId,
+          effort: anthropicEffortFromRequest(readableRequest),
+          provider: 'anthropic',
+          route: 'passthrough',
+          stream: Boolean(readableRequest.stream),
+        });
+      }
+      let response: BufferedAnthropicResponse;
+      try {
+        response = await bufferRawAnthropicRequest(
+          context.req,
+          Buffer.from(JSON.stringify(readableRequest)),
+          context.anthropicOrigin,
+          context.anthropicRejectUnauthorized,
+          context.anthropicAgent,
+          true,
+          responseModel,
+          readableBeta,
+        );
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        if (traceId && context.inferenceLogPath) {
+          writeInferenceResponseLifecycleLog(context.inferenceLogPath, {
+            event: 'response_failed',
+            requestId: traceId,
+            claudeSessionId: sessionId,
+            modelId,
+            provider: 'anthropic',
+            route: 'passthrough',
+            durationMs: Date.now() - startedAt,
+            errorType: nodeErrorCode(failure),
+          });
+        }
+        lastFailure = failure;
+        if (failure instanceof BufferedAnthropicRequestError
+          && !failure.responseStarted
+          && index + 1 < policy.readable.length) continue;
+        throw failure;
+      }
+      if (traceId && context.inferenceLogPath) {
+        const contentTypeHeader = response.headers['content-type'];
+        const contentType = Array.isArray(contentTypeHeader)
+          ? contentTypeHeader[0]
+          : contentTypeHeader;
+        const usage = anthropicCompactionUsage(
+          decodedBufferedAnthropicBody(response),
+          contentType,
+        );
+        if (usage) {
+          writeInferenceResponseLifecycleLog(context.inferenceLogPath, {
+            event: 'response_usage',
+            requestId: traceId,
+            claudeSessionId: sessionId,
+            modelId,
+            provider: 'anthropic',
+            route: 'passthrough',
+            usageStage: 'message_delta',
+            ...usage,
+          });
+        }
+        writeInferenceResponseLifecycleLog(context.inferenceLogPath, {
+          event: response.statusCode >= 400 ? 'response_failed' : 'response_completed',
+          requestId: traceId,
+          claudeSessionId: sessionId,
+          modelId,
+          provider: 'anthropic',
+          route: 'passthrough',
+          statusCode: response.statusCode,
+          durationMs: Date.now() - startedAt,
+        });
+      }
       if (response.statusCode >= 400) {
         const failure = new BufferedCompactionError(response);
         lastFailure = failure;
@@ -1269,21 +1572,27 @@ async function handleHybridClaudeCompaction(context: {
         throw failure;
       }
       try {
+        const contentTypeHeader = response.headers['content-type'];
+        const contentType = Array.isArray(contentTypeHeader)
+          ? contentTypeHeader[0]
+          : contentTypeHeader;
+        const parsed = parseAnthropicServerCompactionResponse(
+          decodedBufferedAnthropicBody(response),
+          contentType,
+        );
         return {
-          response,
-          summary: readableSummaryFromAnthropicResponse(
-            decodedBufferedAnthropicBody(response),
-            Array.isArray(response.headers['content-type'])
-              ? response.headers['content-type'][0]
-              : response.headers['content-type'],
-          ),
+          response: clientReadableCompactionResponse(response, parsed, responseModel),
+          summary: parsed.summary,
+          block: parsed.block,
+          request: readableRequest,
+          modelId,
           effortDiagnostic: prepared.diagnostic,
         };
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         lastFailure = error;
         if (index + 1 < policy.readable.length
-          && error instanceof AnthropicTerminalResponseError
+          && error instanceof AnthropicServerCompactionError
           && readableCompactionFallbackEligible(error)) continue;
         throw error;
       }
@@ -1291,8 +1600,9 @@ async function handleHybridClaudeCompaction(context: {
     throw lastFailure ?? new Error('Readable compaction has no configured model');
   };
 
-  const sessionId = context.claudeSessionId;
-  let nativeStatus = sessionId ? 'unavailable' : 'session-unavailable';
+  let nativeStatus = mode === 'hybrid'
+    ? sessionId ? 'unavailable' : 'session-unavailable'
+    : 'not-requested';
   let reservation: ReturnType<typeof beginDualCompaction> | undefined;
   const createNative = () => context.adapter!.compactForHybrid!({
     body: frozenRequest,
@@ -1326,7 +1636,33 @@ async function handleHybridClaudeCompaction(context: {
     const reported = context.reportEffortDiagnostic(readable.effortDiagnostic);
     if (reported) context.res.setHeader(EFFORT_RESOLUTION_HEADER, reported);
 
-    if (sessionId && context.adapter?.compactForHybrid) {
+    let anthropicStatus = readable.block
+      ? sessionId ? 'checkpoint-unavailable' : 'session-unavailable'
+      : 'readable-fallback';
+    if (readable.block && sessionId) {
+      try {
+        saveAnthropicCompactionCheckpoint({
+          directory: getAnthropicCompactionCheckpointsPath(),
+          identity: anthropicCompactionIdentity(
+            context.req,
+            readable.request,
+            readable.modelId,
+            anthropicEndpoint,
+            sessionId,
+            context.claudeAgentId,
+          ),
+          summary: readable.summary,
+          cursor: cursorInput,
+          rawBlock: readable.block,
+        });
+        anthropicStatus = 'stored';
+      } catch {
+        anthropicStatus = 'checkpoint-failed';
+      }
+    }
+    context.res.setHeader(ANTHROPIC_COMPACTION_STATUS_HEADER, anthropicStatus);
+
+    if (mode === 'hybrid' && sessionId && context.adapter?.compactForHybrid) {
       try {
         reservation = beginDualCompaction({
           directory: getResponsesCheckpointsPath(),
@@ -1339,7 +1675,7 @@ async function handleHybridClaudeCompaction(context: {
       }
     }
 
-    if (reservation && sessionId) {
+    if (mode === 'hybrid' && reservation && sessionId) {
       try {
         const native = await createNative();
         await runDualCompaction({
@@ -1361,7 +1697,7 @@ async function handleHybridClaudeCompaction(context: {
       }
     }
 
-    context.res.setHeader(HYBRID_NATIVE_STATUS_HEADER, nativeStatus);
+    if (mode === 'hybrid') context.res.setHeader(HYBRID_NATIVE_STATUS_HEADER, nativeStatus);
     await writeBufferedAnthropicResponse(context.res, readable.response, responseModel);
   } catch (error) {
     cancelDualCompactionQuietly(reservation);
@@ -1967,17 +2303,78 @@ async function createHttpProxyAdapter(options: HttpProxyOptions): Promise<{
   return { adapter, ownsAdapter };
 }
 
+interface FinalizedHttpProxyContext {
+  options: HttpProxyOptions;
+  address: AddressInfo;
+  certificates?: ReturnType<typeof ensureHttpProxyCertificates>;
+  getCatalog: () => HttpProxyCatalogState;
+  setCatalog: (catalog: HttpProxyCatalogState) => void;
+  adapter: ProxyHandle | null;
+  ownsAdapter: boolean;
+  rolling: ReturnType<typeof createHybridRollingCoordinator>;
+  shutdownController: AbortController;
+  markShuttingDown: () => void;
+  sockets: Set<Socket>;
+  proxyServer: http.Server;
+  mitmServer?: https.Server;
+  anthropicAgent?: https.Agent;
+}
+
+function finalizedHttpProxyHandle(context: FinalizedHttpProxyContext): HttpProxyHandle {
+  return {
+    host: context.options.host ?? '127.0.0.1',
+    port: context.address.port,
+    caCertPath: context.certificates?.caCertPath ?? '',
+    get modelIds() {
+      return context.getCatalog().modelIds;
+    },
+    supportsNativeCompactionModel: modelId => {
+      const route = lookupHttpProxyRoute(context.getCatalog(), modelId);
+      return route !== undefined && supportsOpenAiNativeCompactionRoute(route);
+    },
+    resolveNativeCompactionIdentity: (modelId, launchTicket, requestedEffort) => (
+      context.adapter?.resolveNativeCompactionIdentity?.(modelId, launchTicket, requestedEffort)
+        ?? Promise.resolve(undefined)
+    ),
+    inferenceLogPath: context.options.inferenceLogPath,
+    webSocketDiagnosticsLogPath: context.options.webSocketDiagnosticsLogPath,
+    waitForHybridCheckpoint: context.rolling.wait,
+    hybridRollingCheckpoints: context.rolling.snapshot,
+    replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases, nextReservedModelIds) => {
+      const nextCatalog = createHttpProxyCatalogState(
+        nextRoutes,
+        nextModelAliases,
+        nextReservedModelIds,
+      );
+      if ((context.adapter === null) !== (nextRoutes.length === 0)) {
+        throw new Error('Changing between passthrough-only and translated proxy mode requires a restart');
+      }
+      // Update the adapter before publishing the matching outer routing snapshot.
+      context.adapter?.replaceCatalog(nextRoutes, nextDefaultAliasId, nextModelAliases);
+      context.setCatalog(nextCatalog);
+    },
+    close: async () => {
+      context.markShuttingDown();
+      context.shutdownController.abort(new Error('Local proxy shutdown'));
+      for (const socket of context.sockets) socket.destroy();
+      await new Promise<void>(resolve => context.proxyServer.close(() => resolve()));
+      const mitmServer = context.mitmServer;
+      if (mitmServer) {
+        await new Promise<void>(resolve => mitmServer.close(() => resolve()));
+      }
+      context.anthropicAgent?.destroy();
+      if (context.ownsAdapter) await context.adapter?.close();
+    },
+  };
+}
+
 export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpProxyHandle> {
   const reportEffortDiagnostic = createEffortDiagnosticReporter();
   const certificates = options.endpointMode ? undefined : ensureHttpProxyCertificates();
-  let catalog = createHttpProxyCatalogState(
-    options.routes,
-    options.modelAliases,
-    options.reservedModelIds,
-  );
+  let catalog = createHttpProxyCatalogState(options.routes, options.modelAliases, options.reservedModelIds);
   const anthropicOrigin = new URL(options.anthropicOrigin ?? 'https://api.anthropic.com');
   const anthropicProxyUrl = outboundProxyUrlForTarget(anthropicOrigin.href);
-  let anthropicAgent: ReturnType<typeof outboundHttpProxyAgent>;
+  let anthropicAgent: https.Agent | undefined;
   const { adapter, ownsAdapter } = await createHttpProxyAdapter(options);
   const adapterAgent = adapter ? new http.Agent({ keepAlive: true }) : undefined;
   const rolling = createHybridRollingCoordinator(adapter);
@@ -2145,6 +2542,9 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
           anthropicRejectUnauthorized: options.anthropicRejectUnauthorized ?? true,
           anthropicAgent,
           effortPolicy: options.effortPolicy ?? DEFAULT_UNSUPPORTED_EFFORT_POLICY,
+          nativeAnthropicRoute: !route,
+          inferenceLogPath: options.inferenceLogPath,
+          requestId,
           reportEffortDiagnostic,
           compactionModeForLaunchTicket: options.compactionModeForLaunchTicket,
         })) return;
@@ -2233,6 +2633,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
 
       let anthropicBody = rawBody;
       let rewrittenAnthropicBody = false;
+      let anthropicBetaOverride: string | undefined;
       const responseModelOverride = requestedModel && hasOneMContextSuffix(requestedModel)
         ? requestedModel
         : undefined;
@@ -2272,6 +2673,30 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
             error: { type: 'invalid_request_error', message: error.message },
           }));
           return;
+        }
+      }
+      if (forwardedAnthropicRequest) {
+        const endpoint = new URL(req.url ?? '/', anthropicOrigin).toString();
+        const restored = restoreAnthropicCompactionCheckpoint({
+          req,
+          request: forwardedAnthropicRequest,
+          endpoint,
+          sessionId: claudeSessionId,
+          agentId: claudeAgentIdHeader,
+        });
+        if (restored.status) {
+          res.setHeader(ANTHROPIC_COMPACTION_STATUS_HEADER, restored.status);
+        }
+        if (restored.request !== forwardedAnthropicRequest) {
+          forwardedAnthropicRequest = restored.request;
+          anthropicBody = Buffer.from(JSON.stringify(restored.request));
+          rewrittenAnthropicBody = true;
+        }
+        if (restored.status === 'restored') {
+          anthropicBetaOverride = normalizeBetaTokens([
+            ...normalizeBetaTokens(req.headers[ANTHROPIC_BETA_HEADER]),
+            ANTHROPIC_SERVER_COMPACTION_BETA,
+          ]).join(',');
         }
       }
       const rollingRequest = messagesEndpoint === 'messages'
@@ -2332,6 +2757,7 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
         rewrittenAnthropicBody,
         responseModelOverride,
         rollingRequest ? () => rolling.schedule(rollingRequest) : undefined,
+        anthropicBetaOverride,
       );
       return;
     }
@@ -2553,49 +2979,22 @@ export async function startHttpProxy(options: HttpProxyOptions): Promise<HttpPro
   } else {
     anthropicAgent = outboundHttpProxyAgent(anthropicOrigin.href);
   }
+  anthropicAgent ??= createPassthroughAgent();
 
-  return {
-    host: options.host ?? '127.0.0.1',
-    port: address.port,
-    caCertPath: certificates?.caCertPath ?? '',
-    get modelIds() {
-      return catalog.modelIds;
-    },
-    supportsNativeCompactionModel: modelId => {
-      const route = lookupHttpProxyRoute(catalog, modelId);
-      return route !== undefined && supportsOpenAiNativeCompactionRoute(route);
-    },
-    resolveNativeCompactionIdentity: (modelId, launchTicket, requestedEffort) => (
-      adapter?.resolveNativeCompactionIdentity?.(modelId, launchTicket, requestedEffort)
-        ?? Promise.resolve(undefined)
-    ),
-    inferenceLogPath: options.inferenceLogPath,
-    webSocketDiagnosticsLogPath: options.webSocketDiagnosticsLogPath,
-    waitForHybridCheckpoint: rolling.wait,
-    hybridRollingCheckpoints: rolling.snapshot,
-    replaceCatalog: (nextRoutes, nextDefaultAliasId, nextModelAliases, nextReservedModelIds) => {
-      const nextCatalog = createHttpProxyCatalogState(
-        nextRoutes,
-        nextModelAliases,
-        nextReservedModelIds,
-      );
-      if ((adapter === null) !== (nextRoutes.length === 0)) {
-        throw new Error('Changing between passthrough-only and translated proxy mode requires a restart');
-      }
-      // Update the adapter before publishing the matching outer routing snapshot.
-      adapter?.replaceCatalog(nextRoutes, nextDefaultAliasId, nextModelAliases);
-      catalog = nextCatalog;
-    },
-    close: async () => {
-      shuttingDown = true;
-      shutdownController.abort(new Error('Local proxy shutdown'));
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>(resolve => proxyServer.close(() => resolve()));
-      if (mitmServer) {
-        await new Promise<void>(resolve => mitmServer.close(() => resolve()));
-      }
-      anthropicAgent?.destroy();
-      if (ownsAdapter) await adapter?.close();
-    },
-  };
+  return finalizedHttpProxyHandle({
+    options,
+    address,
+    certificates,
+    getCatalog: () => catalog,
+    setCatalog: nextCatalog => { catalog = nextCatalog; },
+    adapter,
+    ownsAdapter,
+    rolling,
+    shutdownController,
+    markShuttingDown: () => { shuttingDown = true; },
+    sockets,
+    proxyServer,
+    mitmServer,
+    anthropicAgent,
+  });
 }

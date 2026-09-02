@@ -228,7 +228,11 @@ async function startConfiguredHttpProxy(
   adapterHandle?: ProxyHandle,
   optimizeTranslatedRequest?: HttpProxyOptions['optimizeTranslatedRequest'],
   optimizeAdapterRequest?: HttpProxyOptions['optimizeAdapterRequest'],
-): Promise<{ handle: HttpProxyHandle; loaded: LoadedHttpProxyRoutes }> {
+): Promise<{
+  handle: HttpProxyHandle;
+  loaded: LoadedHttpProxyRoutes;
+  caWarning?: string;
+}> {
   const loaded = await loadHttpProxyRoutes();
   const handle = await startHttpProxy(buildConfiguredHttpProxyOptions(
     loaded,
@@ -242,11 +246,13 @@ async function startConfiguredHttpProxy(
     optimizeTranslatedRequest,
     optimizeAdapterRequest,
   ));
+  let caWarning: string | undefined;
   handle.caCertPath = ensureHttpProxyCaBundle(
     handle.caCertPath,
     process.env['NODE_EXTRA_CA_CERTS'],
+    message => { caWarning = message; },
   );
-  return { handle, loaded };
+  return caWarning ? { handle, loaded, caWarning } : { handle, loaded };
 }
 
 function waitForShutdown(): Promise<void> {
@@ -286,7 +292,7 @@ export async function runHttpProxyServerCommand(
     return 1;
   }
 
-  const { handle, loaded } = started;
+  const { handle, loaded, caWarning } = started;
   writeProxyLifecycleLog(inferenceLogPath, {
     event: 'proxy_started',
     pid: process.pid,
@@ -298,6 +304,7 @@ export async function runHttpProxyServerCommand(
   console.log(pc.bold(pc.green('clodex proxy-mode server running')));
   for (const line of formatHttpProxyEnvironmentLines(handle)) console.log(line);
   console.log(`  Request log: ${handle.inferenceLogPath}`);
+  if (caWarning) console.log(pc.yellow(`  clodex: ${caWarning}`));
   if (handle.webSocketDiagnosticsLogPath) {
     console.log(`  WebSocket diagnostics: ${handle.webSocketDiagnosticsLogPath}`);
     console.log(pc.yellow('  Diagnostic mode records request headers and metadata; credential headers are redacted.'));

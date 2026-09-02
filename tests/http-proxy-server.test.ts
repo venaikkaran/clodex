@@ -13,6 +13,7 @@ import { gzipSync } from 'node:zlib';
 import { ensureHttpProxyCaBundle, ensureHttpProxyCertificates } from '../src/http-proxy/ca.js';
 import { shouldInterceptConnect, startHttpProxy } from '../src/http-proxy/server.js';
 import { flushTraceLogs } from '../src/observability/trace-log.js';
+import { UPSTREAM_MAX_RETRIES_HEADER } from '../src/transport/upstream-retry.js';
 import { requireTcpAddress, type JsonObject } from './test-helpers.js';
 
 const testHome = mkdtempSync(join(tmpdir(), 'clodex-http-proxy-'));
@@ -99,10 +100,11 @@ async function requestMitm(
   let response = '';
   socket.on('data', chunk => { response += chunk.toString(); });
   const payload = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const hasAuthorization = Object.keys(headers).some(name => name.toLowerCase() === 'authorization');
   socket.write([
     `POST ${path} HTTP/1.1`,
     'Host: api.anthropic.com',
-    'Authorization: Bearer subscription-oauth-token',
+    ...(hasAuthorization ? [] : ['Authorization: Bearer subscription-oauth-token']),
     'Content-Type: application/json',
     `Content-Length: ${payload.length}`,
     'Connection: close',
@@ -113,6 +115,43 @@ async function requestMitm(
   socket.write(payload);
   await waitForSocketResponseEnd(socket);
   return response;
+}
+
+function keepAliveMessagesRequest(body: string): string {
+  return [
+    'POST /v1/messages HTTP/1.1',
+    'Host: api.anthropic.com',
+    'Content-Type: application/json',
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    'Connection: keep-alive',
+    '',
+    '',
+  ].join('\r\n') + body;
+}
+
+async function waitForResponseBodies(
+  socket: tls.TLSSocket,
+  read: () => string,
+  body: string,
+  count: number,
+): Promise<void> {
+  const markerCount = () => read().split(body).length - 1;
+  if (markerCount() >= count) return;
+  await new Promise<void>((resolve, reject) => {
+    const check = () => {
+      if (markerCount() >= count) finish();
+    };
+    const finish = (error?: Error) => {
+      clearInterval(poll);
+      clearTimeout(timer);
+      socket.off('data', check);
+      if (error) reject(error); else resolve();
+    };
+    const poll = setInterval(check, 10);
+    const timer = setTimeout(() => finish(new Error('timed out waiting for passthrough response')), 5_000);
+    socket.on('data', check);
+    check();
+  });
 }
 
 /**
@@ -304,6 +343,32 @@ it('preserves an existing custom CA in the child trust bundle', () => {
     expect(combined).toContain('corporate-test');
   });
 
+  it('reports an inherited CA path that cannot be loaded', () => {
+    const certificates = ensureHttpProxyCertificates();
+    const missingPath = join(testHome, 'missing-corporate-ca.pem');
+    const warnings: string[] = [];
+
+    expect(ensureHttpProxyCaBundle(certificates.caCertPath, missingPath, message => warnings.push(message)))
+      .toBe(certificates.caCertPath);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`NODE_EXTRA_CA_CERTS=${missingPath}`);
+    expect(warnings[0]).toContain('not part of the proxy CA bundle');
+    expect(warnings[0]).toContain(certificates.caCertPath);
+  });
+
+  it('reports an inherited empty CA without claiming built-in roots were removed', () => {
+    const certificates = ensureHttpProxyCertificates();
+    const emptyPath = join(testHome, 'empty-corporate-ca.pem');
+    writeFileSync(emptyPath, ' \n');
+    const warnings: string[] = [];
+
+    expect(ensureHttpProxyCaBundle(certificates.caCertPath, emptyPath, message => warnings.push(message)))
+      .toBe(certificates.caCertPath);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('is empty');
+    expect(warnings[0]).toContain("node's built-in roots are unaffected");
+  });
+
   it('intercepts only api.anthropic.com on port 443', () => {
     expect(shouldInterceptConnect('api.anthropic.com:443')).toBe(true);
     expect(shouldInterceptConnect('API.ANTHROPIC.COM.:443')).toBe(true);
@@ -327,7 +392,10 @@ it('preserves an existing custom CA in the child trust bundle', () => {
           type: 'message',
           role: 'assistant',
           model: 'claude-fable-5',
-          content: [{ type: 'text', text: 'ok' }],
+          content: [{
+            type: 'text',
+            text: '<summary>Preserve the current task, completed work, decisions, test evidence, risks, and exact next action for continuation.</summary>',
+          }],
           stop_reason: 'end_turn',
           usage: { input_tokens: 1, output_tokens: 1 },
         });
@@ -374,7 +442,9 @@ it('preserves an existing custom CA in the child trust bundle', () => {
             + 'REMINDER: Do NOT call any tools. Respond with plain text only',
         },
       ]);
-      expect(compact).toContain('200 OK');
+      expect(compact).toContain('400 Bad Request');
+      expect(compact).toContain('switch to Sol, Terra, or Luna before running /compact');
+      expect(anthropicRequests).toBe(0);
 
       const lowContext = await request([{ role: 'user', content: 'continue' }]);
       expect(lowContext).toContain('200 OK');
@@ -389,7 +459,243 @@ it('preserves an existing custom CA in the child trust bundle', () => {
 
       const child = await request([{ role: 'user', content: 'independent child' }], 'child-agent');
       expect(child).toContain('200 OK');
-      expect(anthropicRequests).toBe(3);
+      expect(anthropicRequests).toBe(2);
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
+
+  it('stores Anthropic native compaction privately and restores it on the same route', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const sessionId = randomUUID();
+    const accountUuid = randomUUID();
+    const differentAccountUuid = randomUUID();
+    const summary = '<summary>Preserve the active task, completed work, decisions, test evidence, risks, files changed, and exact next action.</summary>';
+    const secondSummary = '<summary>Keep the first checkpoint plus the newer user request, response, decisions, and exact next action.</summary>';
+    const encrypted = 'private-anthropic-checkpoint';
+    const secondEncrypted = 'private-anthropic-checkpoint-2';
+    const observed: Array<{ body: JsonObject; beta?: string }> = [];
+    let nativeResponses = 0;
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.once('end', () => {
+        // SAFETY: This test server only receives JSON object request bodies.
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as JsonObject;
+        observed.push({
+          body,
+          beta: Array.isArray(req.headers['anthropic-beta'])
+            ? req.headers['anthropic-beta'][0]
+            : req.headers['anthropic-beta'],
+        });
+        // SAFETY: The fixture uses an object for context_management when present.
+        const context = body.context_management as JsonObject | undefined;
+        const native = Array.isArray(context?.edits)
+          && context.edits.some(edit => (
+            edit instanceof Object && 'type' in edit
+              && edit.type === 'compact_20260112'
+          ));
+        const nativeSummary = nativeResponses === 0 ? summary : secondSummary;
+        const nativeEncrypted = nativeResponses === 0 ? encrypted : secondEncrypted;
+        if (native) nativeResponses += 1;
+        const response = JSON.stringify({
+          id: `msg_${observed.length}`,
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-fable-5-1',
+          content: native
+            ? [{ type: 'compaction', content: nativeSummary, encrypted_content: nativeEncrypted }]
+            : [{ type: 'text', text: 'continued with the restored checkpoint' }],
+          stop_reason: native ? 'compaction' : 'end_turn',
+          usage: {
+            input_tokens: 1,
+            output_tokens: 1,
+            iterations: native
+              ? [{ input_tokens: 50_100, output_tokens: 400 }]
+              : undefined,
+          },
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(response),
+          'Connection': 'close',
+        });
+        res.end(response);
+      });
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+      compactionModeForLaunchTicket: ticket => ticket === 'portable-ticket' ? 'portable' : undefined,
+    });
+    const authorization = `Basic ${Buffer.from('clodex:portable-ticket').toString('base64')}`;
+    const common = {
+      model: 'claude-fable-5-1',
+      system: 'stable system',
+      tools: [{ name: 'Read', input_schema: { type: 'object' } }],
+      output_config: { effort: 'high' },
+      metadata: { user_id: JSON.stringify({ session_id: sessionId, account_uuid: accountUuid }) },
+      max_tokens: 1024,
+      context_management: {
+        edits: [{ type: 'clear_thinking_20251015', keep: 'all' }],
+      },
+    };
+    const headers = {
+      'x-claude-code-session-id': sessionId,
+      'anthropic-beta': 'context-management-2025-06-27',
+    };
+
+    try {
+      const compact = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({
+          ...common,
+          messages: [{
+            role: 'user',
+            content: 'CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n'
+              + 'Summarize the conversation in a durable <summary> block.\n'
+              + 'REMINDER: Do NOT call any tools. Respond with plain text only',
+          }],
+          tool_choice: { type: 'any' },
+        }),
+        headers,
+        authorization,
+      );
+      expect(compact).toContain('200 OK');
+      expect(compact).toContain(summary);
+      expect(compact).not.toContain(encrypted);
+
+      const envelope = 'This session is being continued from a previous conversation that ran out of context. '
+        + 'The summary below covers the earlier portion of the conversation.\n\n'
+        + summary
+        + '\nContinue the conversation from where it left off without asking the user any further questions. '
+        + 'Resume directly — do not acknowledge the summary, do not recap what was happening, '
+        + 'do not preface with "I\'ll continue" or similar. Pick up the last task as if the break never happened.';
+
+      await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ ...common, messages: [{ role: 'user', content: envelope }] }),
+        { ...headers, Authorization: 'Bearer refreshed-subscription-oauth-token' },
+        authorization,
+      );
+      expect(observed.at(-1)!.body.messages).toEqual([{
+        role: 'assistant',
+        content: [{ type: 'compaction', content: summary, encrypted_content: encrypted }],
+      }]);
+
+      const mismatches = [
+        { body: { ...common, model: 'claude-opus-5' } },
+        { body: { ...common, output_config: { effort: 'max' } } },
+        { body: { ...common, system: 'different system' } },
+        { body: { ...common, tools: [{ name: 'Write', input_schema: { type: 'object' } }] } },
+        { body: common, headers: { ...headers, 'x-claude-code-agent-id': 'child-agent' } },
+        {
+          body: {
+            ...common,
+            metadata: {
+              user_id: JSON.stringify({
+                session_id: sessionId,
+                account_uuid: differentAccountUuid,
+              }),
+            },
+          },
+        },
+        { body: common, path: '/v1/messages?different-endpoint=1' },
+      ];
+      for (const mismatch of mismatches) {
+        await requestMitm(
+          proxy.port,
+          certificates.caCert,
+          mismatch.path ?? '/v1/messages',
+          JSON.stringify({ ...mismatch.body, messages: [{ role: 'user', content: envelope }] }),
+          mismatch.headers ?? headers,
+          authorization,
+        );
+        expect(JSON.stringify(observed.at(-1)!.body)).not.toContain(encrypted);
+      }
+
+      const continued = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({
+          ...common,
+          messages: [{ role: 'user', content: envelope }],
+        }),
+        headers,
+        authorization,
+      );
+      expect(continued).toContain('200 OK');
+      expect(JSON.stringify(observed[0]!.body)).toContain('compact_20260112');
+      expect(JSON.stringify(observed[0]!.body)).not.toContain('clear_thinking_20251015');
+      expect(JSON.stringify(observed[0]!.body)).not.toContain('"tool_choice"');
+      expect(observed[0]!.beta).not.toContain('context-management-2025-06-27');
+      expect(observed.at(-1)!.beta).toContain('compact-2026-01-12');
+      expect(observed.at(-1)!.body).not.toHaveProperty('context_management');
+      expect(observed.at(-1)!.body.messages).toEqual([{
+        role: 'assistant',
+        content: [{ type: 'compaction', content: summary, encrypted_content: encrypted }],
+      }]);
+
+      const secondCompact = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({
+          ...common,
+          messages: [
+            { role: 'user', content: envelope },
+            { role: 'assistant', content: 'new work after the first compact' },
+            {
+              role: 'user',
+              content: 'CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n'
+                + 'Summarize the conversation in a durable <summary> block.\n'
+                + 'REMINDER: Do NOT call any tools. Respond with plain text only',
+            },
+          ],
+        }),
+        headers,
+        authorization,
+      );
+      expect(secondCompact).toContain(secondSummary);
+      expect(secondCompact).not.toContain(secondEncrypted);
+      expect(observed.at(-1)!.body.messages).toEqual([
+        {
+          role: 'assistant',
+          content: [{ type: 'compaction', content: summary, encrypted_content: encrypted }],
+        },
+        { role: 'assistant', content: 'new work after the first compact' },
+        {
+          role: 'user',
+          content: 'CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n'
+            + 'Summarize the conversation in a durable <summary> block.\n'
+            + 'REMINDER: Do NOT call any tools. Respond with plain text only',
+        },
+      ]);
+
+      const secondEnvelope = envelope.replace(summary, secondSummary);
+      await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ ...common, messages: [{ role: 'user', content: secondEnvelope }] }),
+        headers,
+        authorization,
+      );
+      expect(observed.at(-1)!.body.messages).toEqual([{
+        role: 'assistant',
+        content: [{ type: 'compaction', content: secondSummary, encrypted_content: secondEncrypted }],
+      }]);
     } finally {
       await proxy.close();
       await new Promise<void>(resolve => origin.close(() => resolve()));
@@ -1216,6 +1522,228 @@ it('preserves an existing custom CA in the child trust bundle', () => {
       await new Promise<void>(resolve => origin.close(() => resolve()));
     }
   });
+
+  it('replays once when a reused Anthropic socket resets before response headers', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const inferenceLogPath = join(testHome, 'passthrough-retry.jsonl');
+    const originBody = JSON.stringify({ type: 'message', content: [] });
+    let originRequests = 0;
+    const requestsPerSocket = new WeakMap<net.Socket, number>();
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (req, res) => {
+      req.resume();
+      const seen = (requestsPerSocket.get(req.socket) ?? 0) + 1;
+      requestsPerSocket.set(req.socket, seen);
+      originRequests += 1;
+      if (seen === 2) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(originBody)),
+      });
+      res.end(originBody);
+    });
+    const originPort = await listen(origin);
+    const previousRetries = process.env['CLODEX_UPSTREAM_MAX_RETRIES'];
+    delete process.env['CLODEX_UPSTREAM_MAX_RETRIES'];
+    const proxy = await startHttpProxy({
+      routes: [],
+      inferenceLogPath,
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const secure = await connectMitm(proxy.port, certificates.caCert);
+      let response = '';
+      secure.on('data', chunk => { response += chunk.toString(); });
+      const firstBody = JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'first' }] });
+      const secondBody = JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'second' }] });
+      secure.write(keepAliveMessagesRequest(firstBody));
+      await waitForResponseBodies(secure, () => response, originBody, 1);
+      secure.write(keepAliveMessagesRequest(secondBody));
+      await waitForResponseBodies(secure, () => response, originBody, 2);
+      secure.destroy();
+
+      expect(originRequests).toBe(3);
+      const entries = (await readFlushedLog(inferenceLogPath)).trim()
+        .split('\n').map(line => JSON.parse(line));
+      expect(entries).toContainEqual(expect.objectContaining({
+        event: 'response_retried',
+        route: 'passthrough',
+        errorType: 'ECONNRESET',
+        attempt: 1,
+        reusedSocket: true,
+      }));
+    } finally {
+      if (previousRetries === undefined) delete process.env['CLODEX_UPSTREAM_MAX_RETRIES'];
+      else process.env['CLODEX_UPSTREAM_MAX_RETRIES'] = previousRetries;
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
+
+  it('does not replay a reused Anthropic socket when this Claude launch disables retries', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const originBody = JSON.stringify({ type: 'message', content: [] });
+    const receivedRetryHeaders: Array<string | string[] | undefined> = [];
+    let originRequests = 0;
+    const requestsPerSocket = new WeakMap<net.Socket, number>();
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (req, res) => {
+      req.resume();
+      receivedRetryHeaders.push(req.headers[UPSTREAM_MAX_RETRIES_HEADER]);
+      const seen = (requestsPerSocket.get(req.socket) ?? 0) + 1;
+      requestsPerSocket.set(req.socket, seen);
+      originRequests += 1;
+      if (seen === 2) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(originBody)),
+      });
+      res.end(originBody);
+    });
+    const originPort = await listen(origin);
+    const previousRetries = process.env['CLODEX_UPSTREAM_MAX_RETRIES'];
+    process.env['CLODEX_UPSTREAM_MAX_RETRIES'] = '1';
+    const proxy = await startHttpProxy({
+      routes: [],
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const secure = await connectMitm(proxy.port, certificates.caCert);
+      let response = '';
+      secure.on('data', chunk => { response += chunk.toString(); });
+      const firstBody = JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'first' }] });
+      const secondBody = JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'second' }] });
+      secure.write(keepAliveMessagesRequest(firstBody));
+      await waitForResponseBodies(secure, () => response, originBody, 1);
+      secure.write([
+        'POST /v1/messages HTTP/1.1',
+        'Host: api.anthropic.com',
+        'Content-Type: application/json',
+        `Content-Length: ${Buffer.byteLength(secondBody)}`,
+        `${UPSTREAM_MAX_RETRIES_HEADER}: 0`,
+        'Connection: keep-alive',
+        '',
+        '',
+      ].join('\r\n') + secondBody);
+      await waitForResponseBodies(secure, () => response, 'Anthropic upstream unreachable', 1);
+      secure.destroy();
+
+      expect(response).toContain('502 Bad Gateway');
+      expect(originRequests).toBe(2);
+      expect(receivedRetryHeaders).toEqual([undefined, undefined]);
+    } finally {
+      if (previousRetries === undefined) delete process.env['CLODEX_UPSTREAM_MAX_RETRIES'];
+      else process.env['CLODEX_UPSTREAM_MAX_RETRIES'] = previousRetries;
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
+
+  it('does not replay a reused Anthropic socket after response headers', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    const inferenceLogPath = join(testHome, 'passthrough-no-retry-after-headers.jsonl');
+    const originBody = JSON.stringify({ type: 'message', content: [] });
+    const partial = 'event: message_start\n\n';
+    let originRequests = 0;
+    const requestsPerSocket = new WeakMap<net.Socket, number>();
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, (req, res) => {
+      req.resume();
+      const seen = (requestsPerSocket.get(req.socket) ?? 0) + 1;
+      requestsPerSocket.set(req.socket, seen);
+      originRequests += 1;
+      if (seen === 2) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(partial);
+        setImmediate(() => req.socket.destroy());
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(originBody)),
+      });
+      res.end(originBody);
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      inferenceLogPath,
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const secure = await connectMitm(proxy.port, certificates.caCert);
+      let response = '';
+      secure.on('data', chunk => { response += chunk.toString(); });
+      secure.write(keepAliveMessagesRequest(JSON.stringify({
+        model: 'claude-test', messages: [{ role: 'user', content: 'first' }],
+      })));
+      await waitForResponseBodies(secure, () => response, originBody, 1);
+      secure.write(keepAliveMessagesRequest(JSON.stringify({
+        model: 'claude-test', messages: [{ role: 'user', content: 'second' }],
+      })));
+      await waitForResponseBodies(secure, () => response, partial, 1);
+      await waitForSocketResponseEnd(secure);
+
+      expect(originRequests).toBe(2);
+      const entries = (await readFlushedLog(inferenceLogPath)).trim()
+        .split('\n').map(line => JSON.parse(line));
+      expect(entries.some(entry => entry.event === 'response_retried')).toBe(false);
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
+
+  it('does not replay an ECONNRESET from a newly opened Anthropic socket', async () => {
+    const certificates = ensureHttpProxyCertificates();
+    let originRequests = 0;
+    const origin = https.createServer({
+      key: certificates.serverKey,
+      cert: certificates.serverCert,
+    }, req => {
+      originRequests += 1;
+      req.socket.destroy();
+    });
+    const originPort = await listen(origin);
+    const proxy = await startHttpProxy({
+      routes: [],
+      anthropicOrigin: `https://127.0.0.1:${originPort}`,
+      anthropicRejectUnauthorized: false,
+    });
+
+    try {
+      const response = await requestMitm(
+        proxy.port,
+        certificates.caCert,
+        '/v1/messages',
+        JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'do not duplicate' }] }),
+      );
+      expect(response).toContain('502 Bad Gateway');
+      expect(response).toContain('Anthropic upstream unreachable');
+      expect(originRequests).toBe(1);
+    } finally {
+      await proxy.close();
+      await new Promise<void>(resolve => origin.close(() => resolve()));
+    }
+  }, 20_000);
 
   it('logs Haiku passthrough status, error body, and system fallback preview', async () => {
     const certificates = ensureHttpProxyCertificates();

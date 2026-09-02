@@ -16,6 +16,7 @@ import {
   writeAnthropicStream,
   streamAnthropicResponse,
   supportsOpenAiPromptCacheBreakpoints,
+  extractClaudeAccountUuid,
   extractClaudeSessionId,
   claudeSessionPromptCacheKey,
   isClaudeCodeCompactRequest,
@@ -2312,6 +2313,17 @@ describe('translateRequest openai promptCacheKey', () => {
     }, headerSession)).toBe(bodySession);
     expect(extractClaudeSessionId({ metadata: { user_id: '{bad json' } }, headerSession)).toBe(headerSession);
     expect(extractClaudeSessionId({ metadata: { user_id: JSON.stringify({ session_id: 'not-a-uuid' }) } })).toBeUndefined();
+  });
+
+  it('extracts only a valid stable Claude account UUID', () => {
+    const accountUuid = '33333333-3333-4333-8333-333333333333';
+    expect(extractClaudeAccountUuid({
+      metadata: { user_id: JSON.stringify({ account_uuid: accountUuid }) },
+    })).toBe(accountUuid);
+    expect(extractClaudeAccountUuid({
+      metadata: { user_id: JSON.stringify({ account_uuid: 'not-a-uuid' }) },
+    })).toBeUndefined();
+    expect(extractClaudeAccountUuid({ metadata: { user_id: '{bad json' } })).toBeUndefined();
   });
 
   it('keeps a Claude session key stable across system/tool changes', () => {

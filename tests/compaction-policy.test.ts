@@ -30,6 +30,10 @@ describe('compaction policy', () => {
     }
   });
 
+  it('recognizes the former Fable id when resuming an existing session', () => {
+    expect(resolveCompactionModel('claude-fable-5[1m]')).toBe('fable');
+  });
+
   it('fails closed for unknown, partial, stale, and provider-qualified ids', () => {
     for (const modelId of [
       '',
